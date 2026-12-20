@@ -27,6 +27,7 @@ import mexc_btc_impulse_v175 as v175
 import mexc_paired_entry_v178 as paired
 import mexc_setup_optimizer_v179 as optimizer
 import mexc_rehabilitation_v180 as rehab
+from alfa_decision_audit import CycleAudit
 from mexc_microstructure_v164 import fresh as flow_fresh
 from mexc_direction import closed_prefix
 from mexc_equity_v165 import equity
@@ -696,8 +697,39 @@ def research_review(history,now):
     return {'min_n':30,'min_pf_strict':1.15,'automatic_paper':False,'routes':out,'review_ready_routes':sum(any(v['review_ready'] for v in vals) for vals in out.values())}
 
 
+def legacy_evidence_compatible(h):
+    return not (manual.is_manual(h) or any(h.get(k) for k in ('v1713_policy','v1715_policy','v1713_migrated','v1715_migrated','v172_quality','v175_btc_impulse')) or any((h.get('v167_expected') or {}).get(k) for k in ('v175_btc_impulse','v174_geometry_trend','v172_quality')))
+
 def old_evidence(h):
-    return not (rehab.marker(h) or manual.is_manual(h) or any(h.get(k) for k in ('v1713_policy','v1715_policy','v1713_migrated','v1715_migrated','v172_quality','v175_btc_impulse')) or any((h.get('v167_expected') or {}).get(k) for k in ('v175_btc_impulse','v174_geometry_trend','v172_quality')))
+    # V180 outcomes remain independent of historical A-policy evidence.
+    return not rehab.marker(h) and legacy_evidence_compatible(h)
+
+def pending_policy_reason(a):
+    # Check persistence of an already admitted order, not eligibility to train
+    # the legacy model. A valid V180 B/C receipt is not a legacy A label.
+    try:
+        z=a.get('sizing') or {}
+        if (dna.enabled() and not a.get('v171_runner')) or not (
+                compatible_reservation(a) and float(z.get('v168_net_tp_usd',0)) >=
+                (dna.minimum_tp(a) if a.get('v171_runner') else REFERENCE_MIN_TP)*recorded_scale(z)-1e-8):
+            return 'LIMIT_V168_POLICY_CHANGE'
+        if not legacy_evidence_compatible(a) or a.get('v1715_thesis') or a['symbol'] not in universe.ACTIVE_SYMBOLS:
+            return 'LIMIT_INCOMPATIBLE_POLICY'
+        activation=rehab.marker(a)
+        if activation:
+            ts=[activation.get('trained_before'),activation.get('confirmed_ts'),a.get('placed_ts'),a.get('expires_ts'),activation.get('expires_ts')]
+            counts=(activation.get('train_n'),activation.get('holdout_n'))
+            if not (rehab.enabled() and a.get('v171_runner') and a.get('order_type')=='LIMIT'
+                    and activation.get('version')==rehab.VERSION and activation.get('arm') in ('B','C')
+                    and all(isinstance(activation.get(k),str) and activation[k] for k in ('key','identity'))
+                    and all(type(t) is int for t in ts) and ts[0]<=ts[1]<=ts[2]<ts[3]<=ts[4]
+                    and all(type(n) is int for n in counts) and counts[0]>=optimizer.MIN_TRAIN and counts[1]>=optimizer.MIN_VALID
+                    and all(math.isfinite(float(activation[k])) and float(activation[k])>0 for k in ('contracts','contract_size','risk_usd'))
+                    and rehab.matching_size(z,activation)):
+                return 'LIMIT_INCOMPATIBLE_POLICY'
+        return None
+    except (KeyError,TypeError,ValueError,OverflowError,AttributeError):
+        return 'LIMIT_INCOMPATIBLE_POLICY'
 
 def cancel_pending(book,a,now,reason,**details):
     key=slot(a['symbol'])
@@ -795,6 +827,7 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None)
 
 def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None):
     now=int(state['updated_ts']);book.setdefault('started_ts',now)
+    audit=CycleAudit(now)
     if book.get('last_run_ts',-1)>=now:raise ValueError('Non-monotonic v16.8 time')
     specs={s['symbol']:s for s in sc.INSTRUMENTS};specs.update({r['symbol']:sc.instrument_spec(r['symbol']) for r in state['instruments'] if r['symbol'] not in specs});book['_v167_slots']=universe.slots(book,[slot(s['symbol']) for s in sc.INSTRUMENTS]);book['_v168_asof']=now
     book['consumed_signals']={k:v for k,v in book.get('consumed_signals',{}).items() if 0<=now-v<DAY}
@@ -822,11 +855,6 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
     for sym in sorted(data,key=lambda sym:bool((book.get(slot(sym)+'_active') or {}).get('phase')=='PENDING_LIMIT')):
         base=data[sym][0];k=slot(sym)
         a=book.get(k+'_active')
-        if a and a.get('phase')=='PENDING_LIMIT':
-            z=a.get('sizing') or {}
-            if (dna.enabled() and not a.get('v171_runner')) or not (compatible_reservation(a) and float(z.get('v168_net_tp_usd',0))>=(dna.minimum_tp(a) if a.get('v171_runner') else REFERENCE_MIN_TP)*recorded_scale(z)-1e-8):
-                book.setdefault(k+'_unfilled',[]).append({**{f:a.get(f) for f in ('symbol','signal_id','signal_event_key','placed_ts','entry','stop','tp','sizing','model_schema','v167_route','order_type')},'ts':now,'reason':'LIMIT_V168_POLICY_CHANGE','quality':'ADMIN_CANCEL'})
-                book[k+'_active']=None
         if book.get(k+'_active'):
             req_for_sym=selected_manual.get(sym)
             sc._advance_single_slot(k,sc._slot_group(base['cluster']),{'instruments':[deepcopy(base)]},book,now_ms=now,advance_only=True,manual_request=req_for_sym if (req_for_sym and req_for_sym.get('kind')!='CANCEL_PENDING') else None)
@@ -839,10 +867,10 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
     # If a verified lock lapses, already filled positions continue to be managed.
     for a in sorted(positions(book),key=lambda a:(a.get('placed_ts',0),a['symbol']),reverse=True):
         if a.get('phase')!='PENDING_LIMIT' or a['symbol'] not in data:continue
-        incompatible=not (old_evidence(a) and not a.get('v1715_thesis') and a['symbol'] in universe.ACTIVE_SYMBOLS and compatible_reservation(a))
+        reason=pending_policy_reason(a)
         excess=risk_slots(book,now)['unprotected_count']>MAX_UNPROTECTED
-        if (incompatible or excess) and pending_priority.safe_pending(a,data[a['symbol']][0],now):
-            limit_cancellations[a['symbol']]=cancel_pending(book,a,now,'LIMIT_INCOMPATIBLE_POLICY' if incompatible else 'LIMIT_RISK_SLOTS_CAP')
+        if (reason or excess) and pending_priority.safe_pending(a,data[a['symbol']][0],now):
+            limit_cancellations[a['symbol']]=cancel_pending(book,a,now,reason or 'LIMIT_RISK_SLOTS_CAP',**({'sizing':deepcopy(a.get('sizing'))} if reason=='LIMIT_V168_POLICY_CHANGE' else {}))
     for a in positions(book):
         if a.get('phase')!='PENDING_LIMIT':continue
         req_for_sym=selected_manual.get(a['symbol'])
@@ -893,6 +921,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
     dna_cache=dna.EvidenceCache(evidence_history,now) if dna.enabled() else None
     for sym,(base,raw,m1,m5,m15,h1,h4) in data.items():
         series=(m1,m5,m15,h1,h4)
+        audit.symbol(sym,base,series,flow_snaps[sym])
         event_index=None
         d=diag[sym]=dict(disposition='WATCH',candidates=0,rejections=[],target_options=[],entry_routes={},detected=0)
         if base.get('retired_symbol') or sym in universe.RETIRED_SYMBOLS or not allow_new or not (base.get('analysis_fresh') and base.get('quote_valid') and base.get('trend_tick_valid') and base.get('contract_spec') and 0<=now-base.get('quote_ts',0)<=60000):
@@ -929,10 +958,13 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
             route_diag=d['research24'] if name in RESEARCH_ROUTES else d['entry_routes']
             rejections=[] if name in RESEARCH_ROUTES else d['rejections']
             key=(name,rawc.get('signal_id'),rawc.get('order_type'),rawc.get('entry'),rawc.get('stop'),rawc.get('tp'))
-            if key in seen:continue
+            audit_id=audit.candidate(sym,name,rawc)
+            if key in seen:
+                audit.raw_result(audit_id,'DUPLICATE');continue
             seen.add(key);d['detected']+=1
             c=prepare(sc,base,rawc,history,unfilled,book['consumed_signals'],now,m1,m5,m15,h1,specs[sym])
             if c is None:
+                audit.raw_result(audit_id,'V168_ROUTE_REVALIDATION')
                 rejections.append('V168_ROUTE_REVALIDATION');
                 if route_diag.get(name) not in ('GEOMETRY_OK','SHADOW','ELIGIBLE'):route_diag[name]='V168_ROUTE_REVALIDATION'
                 continue
@@ -946,6 +978,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
                 market=dna.market_variant(c,series,now)
                 if market is not None:entry_variants.append(market)
                 if not entry_variants:
+                    audit.raw_result(audit_id,why)
                     route_diag[name]=why;rejections.append(why);continue
                 entry_variants=[x for x in entry_variants if prev.recover_ok(x,[{**h,'model_schema':x['model_schema']} for h in unfilled if h.get('v167_route')==name],now,m1,sc.atr,base['ask'] if x['side']==1 else base['bid'])]
             passive=None if use_dna else potential.passive_alternative(c,base,m1,m5,specs[sym],now)
@@ -956,6 +989,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
             if not targets:
                 route_diag[name]='SMC_NO_STRUCTURAL_TARGET' if name in smc.ROUTES+early.ROUTES else 'V168_TARGET_R_RANGE'
                 rejections.append(route_diag[name])
+            audit.raw_result(audit_id,'TARGET_VARIANTS' if targets else route_diag[name])
             for c in targets:
                 if use_dna:c=dna.tag(c)
                 c=gate.apply_ttl(c)
@@ -963,6 +997,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
                 z=size(c,{'_v168_asof':now,'_v167_slots':[]},cap,research=True)
                 option=dict(route=c['v167_route'],rr=c['rr'],tp=c['tp'],entry=c['entry'],stop=c['stop'],side=c['side'],order_type=c['order_type'],band=c.get('v168_tp_band'),barriers=c.get('v168_barrier_count',0),barrier_levels=c.get('v1684_barrier_levels',[])[:20],entry_zone=c.get('v1686_zone'),target_zone=c.get('v1686_target_zone'),target_kind=c.get('target_kind'),projection=c.get('v1688_projection'),stop_pct=100*c['risk']/c['entry'],research_only=name in RESEARCH_ROUTES,eligible=False,money_ok=False)
                 d['target_options'].append(option)
+                audit.target(audit_id,c,option)
                 # Learn on economically rejected, but structurally and contract-valid, ideas.
                 c['v1685_features']=potential.features(c,series,now)
                 if use_dna:
@@ -991,6 +1026,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
                             challenger['sizing']=cz;challenger['rank_score']=cm['v171_rank']
                             cm.update(net_tp_usd=cz['v168_net_tp_usd'],planned_loss_usd=cz['portfolio_reserved_risk_usd'])
                             pool.append(challenger)
+                            audit.target(audit_id,challenger,{'eligible':True})
                             option['v180_challenger']={'arm':activation['arm'],'status':'ELIGIBLE','holdout_n':activation['holdout_n']}
                             route_diag[name]='V180_CHALLENGER_ELIGIBLE'
                             break
@@ -1075,10 +1111,12 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
             if _sym in diag:
                 _rj=diag[_sym].setdefault('rejections',[])
                 if 'QUIET_HOURS_00_07' not in _rj:_rj.append('QUIET_HOURS_00_07')
+    audit_available=list(eligible);audit_after_gate=list(eligible)
     # v17.6: signal freshness + order-flow veto, main account only. Shadow probes keep the unfiltered candidates.
     if eligible:
         eligible,gate_report=gate.filter_pool(eligible,flow_snaps,book,now)
         for sym,items in gate_report.items():diag.setdefault(sym,{})['v176_gate']=items
+        audit_after_gate=list(eligible)
         eligible,p_report=v175.filter_pool(eligible,state.get('btc_macro'),book,now)
         for sym,items in p_report.items():diag.setdefault(sym,{})['v175_pressure']=items
     selected=admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable)
@@ -1112,6 +1150,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
         if a.get('phase')!='PENDING_LIMIT':update_reversal_risk(a,state.get('btc_macro'),now,inst=next((x for x in (state.get('instruments') or []) if x.get('symbol')==a.get('symbol')),None))
         diag.setdefault(a['symbol'],{}).update(disposition='PENDING_LIMIT' if a['phase']=='PENDING_LIMIT' else 'IN_TRADE',route=a.get('v167_route'),expected=a.get('v167_expected'))
     summary=dict(mode='PAPER_SEPARATE_ACCOUNT',started_ts=book['started_ts'],asof_ts=now,cycles=book['cycles'],initial_deposit=starting_balance(book),balance_usdt=bal,equity_usdt=eq,realised_usdt=net,policy_realised_usdt=net-float(book.get(CAPITAL_KEY,{}).get('pre_upgrade_realised_usdt',0.)),capital_migration=dict(book.get(CAPITAL_KEY,{})),trades=n,wins=wins,wr_pct=100*wins/n if n else None,pf=gp/gl if gl else None,scan_mdd_usdt=book['mdd'],reserved_usdt=used,risk_budget_usdt=cap['risk_usd'],risk_policy='V168_TWO_RISK_SLOTS',max_positions=MAX_POSITIONS,max_unprotected=MAX_UNPROTECTED,position_margin_usdt=POSITION_MARGIN,max_trade_risk_usdt=TRADE_RISK,portfolio_risk_usdt=PORTFOLIO_RISK,**slots,free_margin_usdt=max(0.,cap['deposit_usdt']-margin),reserved_notional_usdt=nom,margin_used_usdt=margin,notional_cap_usdt=cap['notional_usd'],over_cap=slots['unprotected_count']>MAX_UNPROTECTED or len(active)>MAX_POSITIONS or used>cap['risk_usd']+1e-6 or nom>cap['notional_usd']+1e-6 or margin>cap['deposit_usdt']+1e-6,open_count=len(active),open_positions=[{**{k:a.get(k) for k in ('symbol','side','entry','stop','tp','phase','pnl_usd','v167_route','v167_expected','v168_tp_band','v168_barrier_count','v171_runner','v171_asset_class','v171_entry','v171_locked','v177_two_step_limit','v177_limit_stage','v177_distal_entry','v177_prox_entry','v177_prox_risk','v177_repriced_ts','v177_reversal_risk','v177_reversal_risk_ts')},'planned_loss_usd':exposure(a,now)[0],'locked_profit_usd':locked_profit(a,now),'net_tp_usd':a['sizing']['v168_net_tp_usd']} for a in active],recent_closed=sorted(hist,key=lambda h:h['closed_ts'],reverse=True)[:3],weekly_closed_usdt=sum(h['net_usd'] for h in hist if h['closed_ts']>=cut) if covered else None,weekly_full=covered and book['started_ts']<=cut,v168=diag,shadow_open=len(book.get('v168_probes',{})),shadow_closed=len(book.get('v168_probe_history',[])),allow_new=allow_new,quiet_hours_active=quiet_hours,quiet_hours_window=f'{_q_start:02d}:00-{_q_end:02d}:00 Europe/Kyiv',admissions=book.get('admissions',0),extra_spread_bps=4)
+    summary['decision_audit']=audit.finish(diag,pool,audit_available,audit_after_gate,eligible,selected) or {'version':'ALFA_DECISION_COVERAGE_1','status':'INCOMPLETE'}
     summary['v178_paired_entry']=paired.summary(book)
     summary['v179_setup_optimizer']=optimizer.summary(book,ROUTES,now)
     summary['v180_rehabilitation']=rehab.summary(book,ROUTES,rows(book,'_history'),now)

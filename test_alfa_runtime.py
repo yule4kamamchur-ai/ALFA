@@ -98,7 +98,20 @@ class RuntimeTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmp, patch.dict(os.environ):
             root = Path(tmp) / '.alfa-state'
-            first = a.run_one(root, bootstrap=True, fetcher=fixture)
+            from alfa_decision_audit import capture_private
+            with capture_private() as trace:
+                first = a.run_one(root, bootstrap=True, fetcher=fixture)
+            coverage=first['main_summary']['decision_audit']
+            self.assertEqual(coverage['status'],'OBSERVED')
+            self.assertEqual(coverage['symbols'],7)
+            self.assertEqual(coverage['fresh_quotes'],7)
+            self.assertEqual(coverage['executable_size_unavailable'],7)
+            self.assertEqual(coverage['private_persistence'],'NOT_CONFIGURED')
+            self.assertEqual(len(trace),1)
+            self.assertEqual(len(trace[0]['market']),7)
+            self.assertNotIn('market',coverage)
+            self.assertNotIn('targets',coverage)
+            self.assertNotIn('raw_candidates',trace[0]['market'])
             before = (root / 'current').resolve()
             self.assertEqual(first['alfa_runtime']['project'], 'ALFA')
             self.assertEqual(first['alfa_runtime']['mode'], 'PAPER')
@@ -381,6 +394,83 @@ class TwoRiskSlotsTests(unittest.TestCase):
         self.assertIs(b[p.slot('SOL_USDT')+'_active'],second)
         self.assertEqual(summary['trades'],0)
 
+    def test_pending_policy_cancellation_waits_for_chronological_fill(self):
+        import mexc_multi_scanner as sc
+        p,b=self.p,self.book
+        a=self.put(self.candidate('LINK_USDT',order='LIMIT'),'PENDING_LIMIT')
+        a['sizing']['v168_net_tp_usd']=0.
+        now=self.NOW+60000
+        row={'symbol':a['symbol'],'cluster':'CRYPTO'}
+        def fill(k, group, state, book, **kw):
+            self.assertIs(book[k+'_active'],a)
+            a.update(phase='OPEN',opened_ts=now)
+        with patch.object(sc,'_advance_single_slot',side_effect=fill) as advance, patch.object(p,'update_reversal_risk'):
+            p.update(sc,b,{'updated_ts':now,'instruments':[row]},{},allow_new=False)
+        advance.assert_called_once()
+        self.assertIs(b[p.slot(a['symbol'])+'_active'],a)
+        self.assertEqual(a['phase'],'OPEN')
+        self.assertFalse(b.get(p.slot(a['symbol'])+'_unfilled'))
+
+    def test_invalid_pending_with_missing_fill_evidence_is_preserved(self):
+        import mexc_multi_scanner as sc
+        p,b=self.p,self.book
+        a=self.put(self.candidate('LINK_USDT',order='LIMIT'),'PENDING_LIMIT')
+        a['sizing']['v168_net_tp_usd']=0.
+        row={'symbol':a['symbol'],'cluster':'CRYPTO'}
+        with patch.object(sc,'_advance_single_slot'), patch.object(p.pending_priority,'safe_pending',return_value=False):
+            p.update(sc,b,{'updated_ts':self.NOW+60000,'instruments':[row]},{},allow_new=False)
+        self.assertIs(b[p.slot(a['symbol'])+'_active'],a)
+        self.assertEqual(p.risk_slots(b,self.NOW+60000)['unprotected_count'],1)
+
+    def test_existing_valid_challenger_pending_not_legacy_evidence(self):
+        import mexc_multi_scanner as sc
+        p,b=self.p,self.book
+        a=self.put(self.candidate('LINK_USDT',order='LIMIT'),'PENDING_LIMIT')
+        a['v171_runner']=True
+        z=a['sizing']
+        activation=dict(version=p.rehab.VERSION,key='test-context|B',arm='B',
+                        identity='test-independent',original_order_type='LIMIT',
+                        trained_before=a['placed_ts']-60000,confirmed_ts=a['placed_ts'],
+                        train_n=p.optimizer.MIN_TRAIN,holdout_n=p.optimizer.MIN_VALID,
+                        contracts=z['contracts'],contract_size=z['contract_size'],
+                        risk_usd=z['risk_usd'],expires_ts=a['expires_ts'])
+        a['v167_expected']['v180_activation']=activation
+        self.assertFalse(p.old_evidence(a))
+        row={'symbol':a['symbol'],'cluster':'CRYPTO'}
+        with patch.object(sc,'_advance_single_slot'), patch.object(p.rehab,'enabled',return_value=True), patch.object(p.dna,'minimum_tp',return_value=p.REFERENCE_MIN_TP), patch.object(p.pending_priority,'safe_pending',return_value=True), patch.object(p.pending_priority,'departure',return_value=None):
+            p.update(sc,b,{'updated_ts':self.NOW+60000,'instruments':[row]},{},allow_new=False)
+        self.assertIs(b[p.slot(a['symbol'])+'_active'],a)
+        self.assertFalse(b.get(p.slot(a['symbol'])+'_unfilled'))
+
+    def test_pending_policy_preserves_real_chronological_quote_fill(self):
+        import mexc_multi_scanner as sc
+        p,b=self.p,self.book
+        a=self.put(self.candidate('LINK_USDT',order='LIMIT'),'PENDING_LIMIT')
+        a.update(alpha_limit_strict=True)
+        a['sizing']['v168_net_tp_usd']=0.
+        now=self.NOW+60000
+        row={'symbol':a['symbol'],'cluster':'CRYPTO','quote_valid':True,
+             'quote_ts':now,'trend_tick_valid':True,'tick':.01,
+             'bid':99.98,'ask':99.99,'price':99.99,
+             'candles_1m':[{'t':self.NOW//1000,'o':100.2,'h':100.3,'l':100.1,'c':100.2,'v':12.}]}
+        with patch.object(p,'update_reversal_risk'):
+            p.update(sc,b,{'updated_ts':now,'instruments':[row]},{},allow_new=False)
+        self.assertEqual(a['phase'],'OPEN')
+        self.assertEqual(a['opened_ts'],now)
+        self.assertIs(b[p.slot(a['symbol'])+'_active'],a)
+        self.assertFalse(b.get(p.slot(a['symbol'])+'_unfilled'))
+
+    def test_invalid_challenger_pending_cancelled_only_when_safe(self):
+        import mexc_multi_scanner as sc
+        p,b=self.p,self.book
+        a=self.put(self.candidate('LINK_USDT',order='LIMIT'),'PENDING_LIMIT')
+        a['v167_expected']['v180_activation']={'version':'unknown'}
+        row={'symbol':a['symbol'],'cluster':'CRYPTO'}
+        with patch.object(sc,'_advance_single_slot'), patch.object(p.pending_priority,'safe_pending',return_value=True):
+            p.update(sc,b,{'updated_ts':self.NOW+60000,'instruments':[row]},{},allow_new=False)
+        self.assertIsNone(b[p.slot(a['symbol'])+'_active'])
+        self.assertEqual(b[p.slot(a['symbol'])+'_unfilled'][-1]['quality'],'ADMIN_CANCEL')
+
     def test_reference_gate_unchanged_and_sub_reference_size_compatible(self):
         p,b=self.p,self.book
         weak=self.candidate('LINK_USDT');weak['tp']=103.6;weak['rr']=1.8;weak['fee_rate']=.005
@@ -394,6 +484,39 @@ class TwoRiskSlotsTests(unittest.TestCase):
         self.assertGreaterEqual(p.reference_sizing(z)['v168_net_tp_usd'],7.)
         self.assertTrue(p.compatible_reservation({'sizing':z}))
 
+
+class DecisionCoverageTests(unittest.TestCase):
+    def test_stage_counts_and_private_trace_no_mutations(self):
+        from alfa_decision_audit import CycleAudit, capture_private
+        from copy import deepcopy
+        now=1800000000000
+        candidates=[{'symbol':'LINK_USDT','signal_id':f'private-{i}','entry':100+i} for i in range(5)]
+        opts=[{'eligible':True} for _ in range(4)]+[{'reason':'INSUFFICIENT_DATA'}]
+        before=deepcopy((candidates,opts))
+        with capture_private() as trace:
+            audit=CycleAudit(now)
+            audit.symbol('LINK_USDT',{'quote_valid':True,'quote_ts':now,'bid':99.,'ask':101.},[[],[],[],[],[]],{})
+            for candidate,opt in zip(candidates,opts):
+                raw=audit.candidate('LINK_USDT','R',candidate)
+                audit.raw_result(raw,'TARGET_VARIANTS')
+                audit.target(raw,candidate,opt)
+            result=audit.finish({'LINK_USDT':{'entry_routes':{'R':'ELIGIBLE'}}},
+                candidates[:4],candidates[:3],candidates[:2],candidates[:1],candidates[:1])
+        self.assertEqual(result['target_outcomes'],{'ADMITTED':1,'BTC_PRESSURE_FILTER':1,
+            'SIGNAL_GATE_FILTER':1,'ADMISSION_UNAVAILABLE':1,'INSUFFICIENT_DATA':1})
+        self.assertNotIn('private-',json.dumps(result))
+        self.assertEqual(trace[0]['targets'][0]['geometry']['signal_id'],'private-0')
+        self.assertIsNone(trace[0]['market']['LINK_USDT']['executable_size'])
+        self.assertEqual((candidates,opts),before)
+        self.assertEqual(result['trade_count_missing'],1)
+
+    def test_observation_failure_does_not_change_trade_decisions(self):
+        from alfa_decision_audit import CycleAudit
+        audit=CycleAudit(100)
+        audit.symbol('X',{},[],{})
+        result=audit.finish({},[],[],[],[],[])
+        self.assertEqual(result['status'],'INCOMPLETE')
+        self.assertEqual(result['observer_errors'],1)
 
 if __name__ == '__main__':
     unittest.main()

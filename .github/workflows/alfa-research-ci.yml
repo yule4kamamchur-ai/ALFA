@@ -33,4 +33,4 @@ jobs:
           "$RUNNER_TEMP/alfa-research/bin/python" -m pip check
       - name: Synthetic-only chronological validation and optimizer smoke tests
         run: |
-          "$RUNNER_TEMP/alfa-research/bin/python" -m unittest -v research.test_quality
+          "$RUNNER_TEMP/alfa-research/bin/python" -m unittest -v research.test_quality research.test_residual_veto research.test_alfa_limit_replay_v4

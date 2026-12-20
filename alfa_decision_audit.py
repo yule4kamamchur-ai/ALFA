@@ -1,0 +1,119 @@
+"""Passive PAPER decision coverage. Public summary contains counts only.
+
+Private research trace is opt-in, in-process, and never sent to runtime files,
+GitHub, logs or the dashboard. No market requests or trading inputs are changed.
+"""
+from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
+import math
+
+_PRIVATE = ContextVar('alfa_private_decision_trace', default=None)
+VERSION = 'ALFA_DECISION_COVERAGE_1'
+
+@contextmanager
+def capture_private():
+    """For a trusted local research caller only; persistence is its responsibility."""
+    trace = []
+    token = _PRIVATE.set(trace)
+    try:
+        yield trace
+    finally:
+        _PRIVATE.reset(token)
+
+def _num(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+def _fields(row, names):
+    return {k: row.get(k) if type(row.get(k)) in (str, bool) or _num(row.get(k)) else None for k in names}
+
+def _safe(fn):
+    # Observability must not become an additional trading gate.
+    def wrapped(self, *args, **kwargs):
+        try:
+            return fn(self, *args, **kwargs)
+        except Exception:
+            self.errors += 1
+            return None
+    return wrapped
+
+class CycleAudit:
+    def __init__(self, now):
+        self.now = now
+        self.private = _PRIVATE.get()
+        self.counts = Counter({k:0 for k in ('symbols','fresh_quotes','missing_fresh_quotes','trade_count_observed','trade_count_missing','executable_size_unavailable','closed_m1_observed','closed_m1_missing','raw_candidates')})
+        self.raw_reasons = Counter()
+        self.targets = []
+        self.raw = []
+        self.market = {}
+        self.errors = 0
+
+    @_safe
+    def symbol(self, sym, base, series, flow):
+        self.counts['symbols'] += 1
+        q = base.get('quote_ts')
+        bid, ask = base.get('bid'), base.get('ask')
+        fresh = (base.get('quote_valid') is True and type(q) is int and
+                 0 <= self.now-q <= 60000 and _num(bid) and _num(ask) and 0 < bid <= ask)
+        self.counts['fresh_quotes' if fresh else 'missing_fresh_quotes'] += 1
+        # Current flow collector saves imbalance, not absolute executable size.
+        self.counts['trade_count_observed' if type(flow.get('trade_count')) is int else 'trade_count_missing'] += 1
+        self.counts['executable_size_unavailable'] += 1
+        self.counts['closed_m1_observed' if series[0] else 'closed_m1_missing'] += 1
+        if self.private is not None:
+            self.market[sym] = dict(quote=_fields(base, ('quote_ts','price','bid','ask','quote_valid','analysis_fresh','trend_tick_valid','tick')),
+                quote_fresh=fresh, spread=ask-bid if fresh else None,
+                executable_size=None, flow=_fields(flow, ('depth_ts','depth_received_ts','trade_ts','trade_received_ts','trade_count','depth_qty_imbalance','trade_imbalance')),
+                closed_bar_coverage={tf:dict(count=len(bars),first_ts=bars[0].ts if bars else None,last_ts=bars[-1].ts if bars else None)
+                    for tf,bars in zip(('M1','M5','M15','H1','H4'),series)})
+
+    @_safe
+    def candidate(self, sym, route, raw):
+        self.counts['raw_candidates'] += 1
+        idx = self.counts['raw_candidates']
+        if self.private is not None:
+            self.raw.append(dict(id=f'{self.now}:{sym}:raw:{idx}',symbol=sym,route=route,
+                geometry=_fields(raw, ('signal_id','signal_event_key','side','order_type','entry','stop','tp','status')),
+                result='UNRESOLVED'))
+        return idx
+
+    @_safe
+    def raw_result(self, idx, reason):
+        self.raw_reasons[str(reason or 'UNKNOWN')] += 1
+        if self.private is not None and idx:
+            self.raw[idx-1]['result'] = str(reason or 'UNKNOWN')
+
+    @_safe
+    def target(self, raw_id, candidate, option):
+        # Keep references until final selection. Do not change either object.
+        self.targets.append((raw_id,candidate,option))
+
+    @_safe
+    def finish(self, diag, pool, available, after_gate, after_pressure, selected):
+        pools = [set(map(id, x)) for x in (pool,available,after_gate,after_pressure,selected)]
+        route_counts, outcomes, detail = Counter(), Counter(), []
+        for d in diag.values():
+            route_counts.update(str(v or 'UNKNOWN') for v in (d.get('entry_routes') or {}).values())
+        for i,(raw,c,o) in enumerate(self.targets,1):
+            ident = id(c)
+            if ident in pools[4]: reason='ADMITTED'
+            elif ident in pools[3]: reason='NOT_SELECTED'
+            elif ident in pools[2]: reason='BTC_PRESSURE_FILTER'
+            elif ident in pools[1]: reason='SIGNAL_GATE_FILTER'
+            elif ident in pools[0]: reason='ADMISSION_UNAVAILABLE'
+            else: reason=str(o.get('reason') or 'NOT_ELIGIBLE')
+            outcomes[reason] += 1
+            if self.private is not None:
+                sym=c.get('symbol')
+                detail.append(dict(id=f'{self.now}:{sym}:target:{i}',raw_id=f'{self.now}:{sym}:raw:{raw}' if raw else None,
+                    symbol=sym, route=c.get('v167_route'), outcome=reason,
+                    geometry=_fields(c,('signal_id','signal_event_key','side','order_type','entry','stop','tp','risk','rr')),
+                    sizing=_fields(c.get('sizing') or {},('contracts','contract_size','position_usdt','portfolio_reserved_risk_usd','v168_net_tp_usd')),
+                    costs=_fields(c,('fee_rate','slippage_rate','entry_fee_rate','exit_fee_rate','entry_slip_rate','exit_slip_rate','spread_cost_rate'))))
+        if self.private is not None:
+            self.private.append(dict(version=VERSION,asof_ts=self.now,market=self.market,
+                raw_candidates=self.raw,targets=detail,route_results={sym:dict(d.get('entry_routes') or {}) for sym,d in diag.items()}))
+        return dict(version=VERSION,asof_ts=self.now,status='INCOMPLETE' if self.errors else 'OBSERVED',
+            **dict(self.counts),route_status_counts=dict(route_counts),raw_dispositions=dict(self.raw_reasons),
+            target_count=len(self.targets),target_outcomes=dict(outcomes),pool_count=len(pool),
+            admitted_count=len(selected),private_persistence='NOT_CONFIGURED',observer_errors=self.errors)
