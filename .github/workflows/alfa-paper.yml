@@ -1,0 +1,63 @@
+name: ALFA PAPER market cycle
+on:
+  workflow_dispatch:
+    inputs:
+      bootstrap:
+        type: boolean
+        default: false
+        description: Allow a new ALFA ledger only if its branch genuinely does not exist
+      persist:
+        type: boolean
+        default: false
+        description: Save the verified result to the private alfa-runtime branch
+  # Planned only after healthy manual validation, costs, access and cadence are verified.
+  # schedule:
+  #   - cron: '2-57/5 * * * *'
+permissions: {}
+concurrency:
+  group: alfa-paper-private-state
+  queue: max
+  cancel-in-progress: false
+jobs:
+  paper:
+    if: >-
+      github.repository == 'yule4kamamchur-ai/ALFA' &&
+      github.repository_id == '1503999681' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.repository.private == true &&
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify runner and offline PAPER boundary
+        run: |
+          python3 -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version'
+          python3 -m unittest -q test_alfa_runtime
+      - name: Restore only the verified private ALFA ledger
+        id: restore
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ALFA_BOOTSTRAP: ${{ inputs.bootstrap }}
+        run: bash ops/alfa_private_git.sh restore
+      - name: Run exactly one PAPER cycle using public GET data
+        env:
+          ALFA_NEW_LEDGER: ${{ steps.restore.outputs.new_ledger }}
+        run: |
+          set -euo pipefail
+          args=(--state-dir "$RUNNER_TEMP/alfa-private/.alfa-state")
+          if [[ "$ALFA_NEW_LEDGER" == true ]]; then args+=(--bootstrap); fi
+          python3 alfa_runtime.py "${args[@]}"
+      - name: Persist only after a successful, explicitly requested cycle
+        if: ${{ success() && inputs.persist }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ALFA_PERSIST: 'true'
+        run: bash ops/alfa_private_git.sh persist
