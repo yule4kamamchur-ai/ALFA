@@ -29,6 +29,7 @@ import mexc_setup_optimizer_v179 as optimizer
 import mexc_rehabilitation_v180 as rehab
 from alfa_decision_audit import CycleAudit
 import alfa_relative_research as relative_research
+import alfa_alt_trend_research as alt_trend
 from mexc_microstructure_v164 import fresh as flow_fresh
 from mexc_direction import closed_prefix
 from mexc_equity_v165 import equity
@@ -919,6 +920,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
     probe_unfilled=[h for h in book.get('v168_probe_unfilled',[]) if old_evidence(h)]
     transfers=[(h,source) for h,source in transfers if old_evidence(h)]
     relative_prepared=[]
+    alt_trend_frames={}
     evidence_history=history+probe_history
     dna_cache=dna.EvidenceCache(evidence_history,now) if dna.enabled() else None
     for sym,(base,raw,m1,m5,m15,h1,h4) in data.items():
@@ -926,6 +928,16 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
         audit.symbol(sym,base,series,flow_snaps[sym])
         event_index=None
         d=diag[sym]=dict(disposition='WATCH',candidates=0,rejections=[],target_options=[],entry_routes={},detected=0)
+        # Observe each symbol even while new entries are disabled; stale data
+        # stays explicitly UNKNOWN. Exceptions cannot affect the trading path.
+        alt_trend_frames[sym]={'status':'UNKNOWN'}
+        try:
+            if (not base.get('retired_symbol') and sym not in universe.RETIRED_SYMBOLS
+                and base.get('analysis_fresh') and base.get('quote_valid')
+                and base.get('trend_tick_valid') and 0<=now-base.get('quote_ts',0)<=60000):
+                alt_trend_frames[sym]=alt_trend.market_frame(m15,now)
+        except Exception:
+            pass
         if base.get('retired_symbol') or sym in universe.RETIRED_SYMBOLS or not allow_new or not (base.get('analysis_fresh') and base.get('quote_valid') and base.get('trend_tick_valid') and base.get('contract_spec') and 0<=now-base.get('quote_ts',0)<=60000):
             d['entry_routes']=dict.fromkeys(ALL_ROUTES,'DATA_UNAVAILABLE' if allow_new else 'DRAIN_ONLY');continue
         if not 0<float(base['bid'])<=float(base['ask']) or not math.isfinite(float(base['ask'])):
@@ -973,6 +985,10 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
             if route_diag.get(name) not in ('SHADOW','ELIGIBLE'):route_diag[name]='GEOMETRY_OK'
             c["v178_origin"]=paired.origin(c)
             c["v178_context"]=paired.context(htf_ctx,local,base.get("relative_alpha"),base.get("v178_relative"),c["side"],state.get("btc_macro"))
+            try:
+                c["v178_context"]["alt_trend_v1"]=alt_trend.trend_verdict(alt_trend_frames.get(sym),c["side"],c["v178_context"],now)
+            except Exception:
+                pass
             relative_prepared.append({"side":c["side"],"v178_context":c["v178_context"]})
             entry_variants=[c]
             use_dna=dna.enabled() and name not in RESEARCH_ROUTES
@@ -1159,6 +1175,11 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
         summary['relative_research']=relative_research.summarize(relative_prepared,selected,active,{sym:row[0] for sym,row in data.items()},now)
     except Exception:
         summary['relative_research']={'mode':'OBSERVATION_ONLY','status':'INCOMPLETE'}
+    try:
+        summary['alt_trend_research']=alt_trend.summarize(relative_prepared,selected,alt_trend_frames,{sym:row[0] for sym,row in data.items()},now)
+        summary['alt_trend_research']['prospective']=alt_trend.prospective_summary((book.get('v178_pairs') or {}).get('results',[]),now)
+    except Exception:
+        summary['alt_trend_research']={'mode':'OBSERVATION_ONLY','status':'INCOMPLETE'}
     summary['v178_paired_entry']=paired.summary(book)
     summary['v179_setup_optimizer']=optimizer.summary(book,ROUTES,now)
     summary['v180_rehabilitation']=rehab.summary(book,ROUTES,rows(book,'_history'),now)

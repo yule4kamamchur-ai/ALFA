@@ -109,6 +109,11 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(coverage['private_persistence'],'NOT_CONFIGURED')
             self.assertEqual(first['main_summary']['relative_research']['mode'],'OBSERVATION_ONLY')
             self.assertIn('prepared',first['main_summary']['relative_research'])
+            observed=first['main_summary']['alt_trend_research']
+            self.assertEqual(observed['mode'],'OBSERVATION_ONLY')
+            self.assertEqual(len(observed['symbols']),7)
+            self.assertFalse(observed['prospective']['automatic_promotion'])
+            self.assertTrue(all(set(v)=={'LONG','SHORT'} for v in observed['symbols'].values()))
             self.assertTrue(all('absolute_label' in row['relative_alpha'] for row in first['instruments'] if row.get('relative_alpha',{}).get('available')))
             self.assertEqual(len(trace),1)
             self.assertEqual(len(trace[0]['market']),7)
