@@ -131,5 +131,120 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(json.loads(entries[0].read_text())['source'], 'ALFA_PAPER')
 
 
+class LedgerRecoveryRegressionTests(unittest.TestCase):
+    START = 1_797_752_700_000
+    PROFILE = 'V168_PROFIT_5_7'
+
+    def generation(self, when, cycles, *, close=False):
+        closed = ([{'symbol': 'SOL_USDT', 'side': -1, 'trade_id': 'SOL:recovery-fixture',
+                    'opened_ts': self.START - 120_000, 'closed_ts': self.START - 60_000,
+                    'net_usd': -12.0}] if close else [])
+        cash = 88.0 if close else 100.0
+        summary = {'mode': 'PAPER_SEPARATE_ACCOUNT', 'started_ts': self.START - 180_000,
+                   'asof_ts': when, 'initial_deposit': 100, 'cycles': cycles,
+                   'balance_usdt': cash, 'equity_usdt': cash, 'trades': len(closed),
+                   'wins': 0, 'realised_usdt': cash - 100.0, 'open_count': 0}
+        state = {'main_profile': self.PROFILE, 'main_status': 'OK', 'main_summary': dict(summary),
+                 'updated_ts': when, 'last_attempt_ts': when, 'instruments': [],
+                 'manual_control': {'mode': 'DISABLED'},
+                 'health': {'status': 'OK', 'fresh_quotes': 1, 'fresh_analysis_count': 1},
+                 'closed_history': closed,
+                 **{key: {'active_positions': []} for key in ('oil_slot', 'cm_slot', 'metal_slot')}}
+        memory = {'last_run_ts': when, 'parallel_v164': {'books': {self.PROFILE: {
+            'last_run_ts': when, 'started_ts': summary['started_ts'], 'cycles': cycles,
+            'last_summary': dict(summary), '_v167_slots': ['v168_sol_usdt'],
+            'v168_sol_usdt_history': closed,
+        }}}}
+        return state, memory
+
+    def seed(self, root, *, orphan=False):
+        from mexc_dashboard_events_v1717 import event_index
+
+        root.mkdir()
+        (root / '.lock').write_bytes(b'')
+        identity = a._identity(root, True)
+        state, memory = self.generation(self.START, 2, close=True)
+        state['alfa_runtime'] = identity
+        snapshots = root / 'snapshots'
+        snapshots.mkdir()
+        a._reconcile_closures(root, state)
+        if orphan:
+            return None
+        previous = snapshots / f'{self.START}-000000000000'
+        previous.mkdir()
+        for name, value in ((a.STATE, state), (a.MEMORY, memory), (a.EVENTS, event_index(state))):
+            (previous / name).write_text(json.dumps(value), encoding='utf-8')
+        (root / 'current').symlink_to(Path('snapshots') / previous.name, target_is_directory=True)
+        return previous
+
+    def bytes_at(self, root, previous=None):
+        paths = [root / 'identity.json', root / '.lock', *(root / 'closure_events').iterdir()]
+        if previous is not None:
+            paths.extend(previous / name for name in (a.STATE, a.MEMORY, a.EVENTS))
+        return {path: path.read_bytes() for path in paths}
+
+    def assert_retained(self, root, previous, before):
+        self.assertEqual(self.bytes_at(root, previous), before)
+        self.assertEqual(list((root / 'snapshots').iterdir()), [previous])
+        self.assertEqual((root / 'current').resolve(), previous)
+
+    def test_existing_valid_empty_memory_fails_before_scanner_or_outbox(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / '.alfa-state'
+            previous = self.seed(root)
+            (previous / a.MEMORY).write_bytes(b'{}')
+            before = self.bytes_at(root, previous)
+            with patch.object(a, '_reconcile_closures') as reconcile, patch.object(a, '_write_json') as publish:
+                engine = unittest.mock.Mock()
+                with self.assertRaisesRegex(ValueError, 'parallel PAPER container'):
+                    a.run_one(root, run=engine, fetcher=fixture)
+                engine.assert_not_called()
+                reconcile.assert_not_called()
+                publish.assert_not_called()
+            self.assert_retained(root, previous, before)
+
+    def test_consistent_staged_zero_ledger_cannot_overwrite_established_ledger(self):
+        from ops.alfa_ledger_guard import validate_pair
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / '.alfa-state'
+            previous = self.seed(root)
+            before = self.bytes_at(root, previous)
+            state, memory = self.generation(self.START + 120_000, 3)
+            validate_pair(state, memory)
+            staged = []
+
+            def engine(output, memory_path, **kwargs):
+                staged.append(output.parent)
+                output.write_text(json.dumps(state), encoding='utf-8')
+                memory_path.write_text(json.dumps(memory), encoding='utf-8')
+
+            with patch.object(a, '_write_json', wraps=a._write_json) as publish:
+                with self.assertRaisesRegex(ValueError, 'trade counts or cash policy reset'):
+                    a.run_one(root, run=engine, fetcher=fixture)
+                publish.assert_not_called()
+            self.assertEqual(len(staged), 1)
+            self.assertFalse(staged[0].exists())
+            self.assert_retained(root, previous, before)
+
+    def test_orphaned_outbox_blocks_bootstrap_without_ledger_or_outbox_writes(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / '.alfa-state'
+            self.seed(root, orphan=True)
+            self.assertTrue(list((root / 'closure_events').iterdir()))
+            before = self.bytes_at(root)
+            with patch.object(a, '_reconcile_closures') as reconcile, patch.object(a, '_write_json') as publish:
+                engine = unittest.mock.Mock()
+                with self.assertRaisesRegex(ValueError, 'Restore it; do not reset ALFA'):
+                    a.run_one(root, bootstrap=True, run=engine, fetcher=fixture)
+                engine.assert_not_called()
+                reconcile.assert_not_called()
+                publish.assert_not_called()
+            self.assertEqual(self.bytes_at(root), before)
+            self.assertEqual(list((root / 'snapshots').iterdir()), [])
+            self.assertFalse((root / 'current').exists())
+            self.assertFalse((root / 'current').is_symlink())
+
+
 if __name__ == '__main__':
     unittest.main()
