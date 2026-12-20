@@ -214,7 +214,7 @@ MAX_POSITIONS=len(universe.ACTIVE_SYMBOLS)  # one position per active symbol
 MAX_UNPROTECTED=2
 PORTFOLIO_RISK=MAX_RISK
 COLLATERAL_SLOTS=MAX_UNPROTECTED+1  # leave room for a replacement after profit lock
-POSITION_MARGIN=TRADE_ALLOCATION/COLLATERAL_SLOTS  # new position collateral incl. costs
+POSITION_MARGIN=33.33  # exact new-admission USD cent ceiling incl. stressed costs
 TRADE_RISK=PORTFOLIO_RISK/MAX_UNPROTECTED
 ALLOCATION_POLICY='ALFA_TWO_RISK_SLOTS_V1'
 CAPITAL_KEY='v172_capital' 
@@ -448,6 +448,7 @@ def size(c,book,cap=None,*,research=False):
     target_risk=dna.RISK_TARGET*k
     if planned>risk_limit+1e-8 or planned+used>cap['risk_usd']+1e-8:return fail('V172_RISK_OVER_15')
     trade_margin=z['notional']/lev+z['qty']*loss_cost
+    if not research and max(trade_margin,z['notional']/lev+(z['notional']/e)*loss_cost)>POSITION_MARGIN:return fail('V168_MARGIN')
     if trade_margin>allocation+1e-8 or z['notional']+nom>cap['notional_usd']+1e-8 or trade_margin+margin>cap['deposit_usdt']+1e-8:return fail('V168_MARGIN')
     if spec.get('maxVol') is not None and z['contracts']>float(spec['maxVol'])+1e-8:return fail('BUDGET_ROUNDING_ERROR')
     activation=rehab.marker(c)
