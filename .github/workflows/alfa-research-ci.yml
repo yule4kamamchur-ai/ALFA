@@ -1,0 +1,36 @@
+name: ALFA offline research toolkit
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'research/**'
+      - '.github/workflows/alfa-research-ci.yml'
+  pull_request:
+    paths:
+      - 'research/**'
+      - '.github/workflows/alfa-research-ci.yml'
+permissions:
+  contents: read
+concurrency:
+  group: alfa-research-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  research:
+    if: github.repository == 'yule4kamamchur-ai/ALFA' && github.repository_id == '1503999681'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Install isolated hash-verified research dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/alfa-research"
+          "$RUNNER_TEMP/alfa-research/bin/python" -m pip install --only-binary=:all: --require-hashes -r research/requirements.lock.txt
+          "$RUNNER_TEMP/alfa-research/bin/python" -m pip check
+      - name: Synthetic-only chronological validation and optimizer smoke tests
+        run: |
+          "$RUNNER_TEMP/alfa-research/bin/python" -m unittest -v research.test_quality
