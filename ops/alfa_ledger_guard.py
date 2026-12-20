@@ -150,6 +150,7 @@ def validate_pair(state, memory):
             'unindexed primary position or history')
     hot=[]
     actual=[]
+    primary_symbols=set()
     for k in slots:
         history=book.get(k+'_history',[])
         require(isinstance(history,list),'primary slot history')
@@ -160,7 +161,14 @@ def validate_pair(state, memory):
             hot.append(row)
         item=book.get(k+'_active')
         if item is not None:
-            actual.append(active_view(item))
+            view=active_view(item)
+            raw=view[1]
+            require(isinstance(raw,str) and raw.isascii() and k=='v168_'+raw.lower(),
+                    'primary position symbol does not match its canonical slot')
+            sym=raw.lower()
+            require(sym not in primary_symbols,'primary symbol is already active')
+            primary_symbols.add(sym)
+            actual.append(view)
     visible=[]
     for name in ('oil_slot','cm_slot','metal_slot'):
         xs=mapping(state.get(name),'published primary slot').get('active_positions')
