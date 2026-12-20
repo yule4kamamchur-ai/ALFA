@@ -6,7 +6,34 @@ Supports:
 """
 from __future__ import annotations
 import math
+from decimal import Decimal
 from mexc_geometry import POLICY, compute_net_be_price, compute_tp1_price, stale_tighten_stop, structural_trail
+
+
+def _native_exact_one_tick_quote(active, item, side, entry, tick):
+    """Repair the exact on-grid boundary only; all existing successes stay unchanged."""
+    if (type(active.get('side')) is not int or side not in (-1, 1) or active.get('alpha_profile') != 'V168_PROFIT_5_7' or
+            active.get('order_type') != 'LIMIT' or active.get('v178_pair') or
+            not active.get('symbol') or item.get('symbol') != active.get('symbol') or
+            item.get('trend_tick_valid') is not True or
+            item.get('quote_valid') is not True or type(item.get('quote_ts')) is not int):
+        return False
+    bid, ask = item.get('bid'), item.get('ask')
+    stored_tick, market_tick = active.get('tick'), item.get('tick')
+    values = (active.get('entry'), entry, tick, stored_tick, market_tick, bid, ask)
+    if (not all(type(v) in (int, float) and 0 < v < math.inf for v in values) or
+            stored_tick != tick or market_tick != tick or bid > ask):
+        return False
+    # Decimal spelling plus integer ratios: no epsilon/nearest-grid rounding.
+    numerator, denominator = Decimal(str(tick)).as_integer_ratio()
+    def index(value):
+        n, d = Decimal(str(value)).as_integer_ratio()
+        return divmod(n * denominator, d * numerator)
+    bid_index, bid_remainder = index(bid)
+    ask_index, ask_remainder = index(ask)
+    entry_index, entry_remainder = index(entry)
+    quote_index = ask_index if side == 1 else bid_index
+    return bid_remainder == ask_remainder == entry_remainder == 0 and side * (quote_index - entry_index) == -1
 
 
 def _advance_v1712(active, item, now, *, round_price, legacy_cursor=0):
@@ -251,7 +278,9 @@ def _advance_v1712(active, item, now, *, round_price, legacy_cursor=0):
             return finish('LIMIT_EXPIRED', entry, expires)
         if quote_ok and quote_ts >= cursor and quote_ts > start:
             fill_quote = float(item.get('ask' if side == 1 else 'bid') or quote)
-            if side * (fill_quote - entry) <= (-tick if active.get("alpha_limit_strict") else 0):
+            strict = active.get('alpha_limit_strict')
+            touched = side * (fill_quote - entry) <= (-tick if strict else 0)
+            if touched or (strict is True and m1 and _native_exact_one_tick_quote(active, item, side, entry, tick)):
                 fill(quote_ts)
                 cursor = max(cursor, quote_ts)
                 if side * (quote - stop) <= 0:
