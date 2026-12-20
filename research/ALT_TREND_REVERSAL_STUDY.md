@@ -1,5 +1,9 @@
 # Own-alt trend / BTC-residual / reversal research — 2026-12-20
 
+> Historical research report. The owner subsequently authorized the isolated
+> PAPER pilot described in [ALT_TREND_PAPER_PILOT.md](ALT_TREND_PAPER_PILOT.md).
+> The original evidence and thresholds are preserved below.
+
 ## Frozen V1 hypothesis and implementation
 
 The existing admission remains the baseline. V1 is an observation-only

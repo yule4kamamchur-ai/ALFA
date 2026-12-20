@@ -30,6 +30,7 @@ import mexc_rehabilitation_v180 as rehab
 from alfa_decision_audit import CycleAudit
 import alfa_relative_research as relative_research
 import alfa_alt_trend_research as alt_trend
+import alfa_alt_trend_pilot as alt_trend_pilot
 from mexc_microstructure_v164 import fresh as flow_fresh
 from mexc_direction import closed_prefix
 from mexc_equity_v165 import equity
@@ -1138,6 +1139,16 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
         audit_after_gate=list(eligible)
         eligible,p_report=v175.filter_pool(eligible,state.get('btc_macro'),book,now)
         for sym,items in p_report.items():diag.setdefault(sym,{})['v175_pressure']=items
+    # Only new PAPER orders: all entry routes and MARKET replacements traverse
+    # the same extra filter; existing OPEN/PENDING_LIMITs advanced above.
+    # Shadow baseline watch_pool stays eligible for unfiltered experiments.
+    audit_after_pressure=list(eligible)
+    pilot_active=alt_trend_pilot.enabled()
+    eligible,pilot_reasons,pilot_report=alt_trend_pilot.filter_pool(
+        eligible,alt_trend_frames,now,active=pilot_active)
+    if pilot_active:
+        alt_trend_pilot.apply_diagnostics(audit_after_pressure,eligible,pilot_reasons,diag)
+        for c in eligible:alt_trend_pilot.annotate_pass(c,now)
     selected=admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable)
     for sym,record in limit_cancellations.items():
         diag.setdefault(sym,{})['limit_cancelled']={k:record[k] for k in ('reason','ts','entry','replacement_symbol','distance_r','distance_atr') if k in record}
@@ -1169,8 +1180,14 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
         if a.get('phase')!='PENDING_LIMIT':update_reversal_risk(a,state.get('btc_macro'),now,inst=next((x for x in (state.get('instruments') or []) if x.get('symbol')==a.get('symbol')),None))
         diag.setdefault(a['symbol'],{}).update(disposition='PENDING_LIMIT' if a['phase']=='PENDING_LIMIT' else 'IN_TRADE',route=a.get('v167_route'),expected=a.get('v167_expected'))
     summary=dict(mode='PAPER_SEPARATE_ACCOUNT',started_ts=book['started_ts'],asof_ts=now,cycles=book['cycles'],initial_deposit=starting_balance(book),balance_usdt=bal,equity_usdt=eq,realised_usdt=net,policy_realised_usdt=net-float(book.get(CAPITAL_KEY,{}).get('pre_upgrade_realised_usdt',0.)),capital_migration=dict(book.get(CAPITAL_KEY,{})),trades=n,wins=wins,wr_pct=100*wins/n if n else None,pf=gp/gl if gl else None,scan_mdd_usdt=book['mdd'],reserved_usdt=used,risk_budget_usdt=cap['risk_usd'],risk_policy='V168_TWO_RISK_SLOTS',max_positions=MAX_POSITIONS,max_unprotected=MAX_UNPROTECTED,position_margin_usdt=POSITION_MARGIN,max_trade_risk_usdt=TRADE_RISK,portfolio_risk_usdt=PORTFOLIO_RISK,**slots,free_margin_usdt=max(0.,cap['deposit_usdt']-margin),reserved_notional_usdt=nom,margin_used_usdt=margin,notional_cap_usdt=cap['notional_usd'],over_cap=slots['unprotected_count']>MAX_UNPROTECTED or len(active)>MAX_POSITIONS or used>cap['risk_usd']+1e-6 or nom>cap['notional_usd']+1e-6 or margin>cap['deposit_usdt']+1e-6,open_count=len(active),open_positions=[{**{k:a.get(k) for k in ('symbol','side','entry','stop','tp','phase','pnl_usd','v167_route','v167_expected','v168_tp_band','v168_barrier_count','v171_runner','v171_asset_class','v171_entry','v171_locked','v177_two_step_limit','v177_limit_stage','v177_distal_entry','v177_prox_entry','v177_prox_risk','v177_repriced_ts','v177_reversal_risk','v177_reversal_risk_ts')},'planned_loss_usd':exposure(a,now)[0],'locked_profit_usd':locked_profit(a,now),'net_tp_usd':a['sizing']['v168_net_tp_usd']} for a in active],recent_closed=sorted(hist,key=lambda h:h['closed_ts'],reverse=True)[:3],weekly_closed_usdt=sum(h['net_usd'] for h in hist if h['closed_ts']>=cut) if covered else None,weekly_full=covered and book['started_ts']<=cut,v168=diag,shadow_open=len(book.get('v168_probes',{})),shadow_closed=len(book.get('v168_probe_history',[])),allow_new=allow_new,quiet_hours_active=quiet_hours,quiet_hours_window=f'{_q_start:02d}:00-{_q_end:02d}:00 Europe/Kyiv',admissions=book.get('admissions',0),extra_spread_bps=4)
-    summary['decision_audit']=audit.finish(diag,pool,audit_available,audit_after_gate,eligible,selected) or {'version':'ALFA_DECISION_COVERAGE_1','status':'INCOMPLETE'}
-    # Read-only research; do not feed the observations into the current strategy.
+    pilot_report['admitted']=len(selected) if pilot_active else 0
+    try:
+        pilot_report['actual_paper']=alt_trend_pilot.paper_results(hist,active)
+    except Exception:
+        pilot_report['actual_paper']={'status':'INCOMPLETE'}
+    summary['alt_trend_paper_pilot']=pilot_report
+    summary['decision_audit']=audit.finish(diag,pool,audit_available,audit_after_gate,audit_after_pressure,selected,after_pilot=eligible,pilot_reasons=pilot_reasons) or {'version':'ALFA_DECISION_COVERAGE_1','status':'INCOMPLETE'}
+    # Continue measuring the unfiltered research challengers alongside the explicit PAPER pilot.
     try:
         summary['relative_research']=relative_research.summarize(relative_prepared,selected,active,{sym:row[0] for sym,row in data.items()},now)
     except Exception:

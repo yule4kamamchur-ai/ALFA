@@ -103,15 +103,18 @@ class CycleAudit:
         self.targets.append((raw_id,candidate,option))
 
     @_safe
-    def finish(self, diag, pool, available, after_gate, after_pressure, selected):
-        pools = [set(map(id, x)) for x in (pool,available,after_gate,after_pressure,selected)]
+    def finish(self, diag, pool, available, after_gate, after_pressure, selected, *, after_pilot=None, pilot_reasons=None):
+        if after_pilot is None:after_pilot=after_pressure
+        pilot_reasons=pilot_reasons or {}
+        pools = [set(map(id, x)) for x in (pool,available,after_gate,after_pressure,after_pilot,selected)]
         route_counts, outcomes, detail = Counter(), Counter(), []
         for d in diag.values():
             route_counts.update(str(v or 'UNKNOWN') for v in (d.get('entry_routes') or {}).values())
         for i,(raw,c,o) in enumerate(self.targets,1):
             ident = id(c)
-            if ident in pools[4]: reason='ADMITTED'
-            elif ident in pools[3]: reason='NOT_SELECTED'
+            if ident in pools[5]: reason='ADMITTED'
+            elif ident in pools[4]: reason='NOT_SELECTED'
+            elif ident in pools[3]: reason=pilot_reasons.get(ident,'ALFA_ALT_TREND_CONTEXT_UNAVAILABLE')
             elif ident in pools[2]: reason='BTC_PRESSURE_FILTER'
             elif ident in pools[1]: reason='SIGNAL_GATE_FILTER'
             elif ident in pools[0]: reason='ADMISSION_UNAVAILABLE'

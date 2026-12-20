@@ -10,6 +10,7 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 import alfa_runtime as a
+from test_alfa_alt_trend_pilot import PilotTests  # include in every existing offline CI/runtime check
 
 SYMBOLS = ('BTC_USDT', 'SOL_USDT', 'LINK_USDT', 'LTC_USDT', 'APT_USDT',
            'ORDI_USDT', 'SUI_USDT', 'NEAR_USDT')
@@ -111,6 +112,11 @@ class RuntimeTests(unittest.TestCase):
             self.assertIn('prepared',first['main_summary']['relative_research'])
             observed=first['main_summary']['alt_trend_research']
             self.assertEqual(observed['mode'],'OBSERVATION_ONLY')
+            pilot=first['main_summary']['alt_trend_paper_pilot']
+            self.assertEqual(pilot['mode'],'PAPER_ENTRY_FILTER')
+            self.assertEqual(pilot['checked'],pilot['passed']+pilot['blocked_conflict']+pilot['blocked_unknown'])
+            self.assertLessEqual(pilot['admitted'],pilot['passed'])
+            self.assertEqual(pilot['actual_paper']['closed'],0)
             self.assertEqual(len(observed['symbols']),7)
             self.assertFalse(observed['prospective']['automatic_promotion'])
             self.assertTrue(all(set(v)=={'LONG','SHORT'} for v in observed['symbols'].values()))
