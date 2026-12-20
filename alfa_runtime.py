@@ -15,6 +15,9 @@ from urllib.parse import parse_qsl, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 
+from ops.alfa_ledger_guard import allow_initial_bootstrap, validate_existing_archive, validate_pair, validate_transition
+from mexc_dashboard_events_v1717 import event_index
+
 BASE = Path(__file__).resolve().parent
 STATE = 'multi_scanner_state.json'
 MEMORY = 'multi_scanner_memory.json'
@@ -228,10 +231,17 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
             raise ValueError('ALFA snapshot directory must be owned')
         snapshots.mkdir(mode=0o700, exist_ok=True)
         previous = _current(root, identity)
-        if previous is None and (not bootstrap or any(snapshots.iterdir())):
+        if previous is None and not allow_initial_bootstrap(root, snapshots, bootstrap):
             raise ValueError('Missing committed ALFA snapshot. Restore it; do not reset ALFA.')
         if previous is not None:
-            _reconcile_closures(root, _json(previous / STATE))
+            previous_state, previous_memory = _json(previous / STATE), _json(previous / MEMORY)
+            book, _, _, _ = validate_pair(previous_state, previous_memory)
+            validate_existing_archive(previous_memory, book, previous/'research_archive')
+            if _json(previous / EVENTS) != event_index(previous_state):
+                raise ValueError('ALFA existing dashboard events do not match their generation')
+            _reconcile_closures(root, previous_state)
+        else:
+            previous_state = previous_memory = None
         stage = snapshots / f'.stage-{uuid4().hex}'
         stage.mkdir(mode=0o700)
         pending_link = None
@@ -253,11 +263,17 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
                 raise ValueError('Market data not ready; retained the previous ALFA snapshot')
             if state.get('main_status') != 'OK' or summary.get('mode') != 'PAPER_SEPARATE_ACCOUNT' or summary.get('initial_deposit') != 100 or state.get('manual_control', {}).get('mode') != 'DISABLED':
                 raise ValueError('Engine did not confirm independent 100-USDT PAPER mode')
-            if type(when) is not int or when < 10**12 or when <= (0 if previous is None else _json(previous / STATE).get('updated_ts')) or summary.get('asof_ts') != when:
+            if type(when) is not int or when < 10**12 or when <= (0 if previous is None else previous_state['updated_ts']) or summary.get('asof_ts') != when:
                 raise ValueError('ALFA market state is stale or mismatched')
+            staged_memory = _json(memory)
+            if previous_state is None:
+                _, initial, _, _ = validate_pair(state, staged_memory)
+                if initial['cycles'] != 1 or initial['trades'] != 0 or initial['balance_usdt'] != 100:
+                    raise ValueError('Bootstrap did not create a new independent ALFA PAPER ledger')
+            else:
+                validate_transition(previous_state, previous_memory, state, staged_memory, archive_dir=stage/'research_archive')
             state['alfa_runtime'] = identity
             _write_json(stage / STATE, state)
-            from mexc_dashboard_events_v1717 import event_index
             _write_json(stage / EVENTS, event_index(state))
             dest = snapshots / f'{when}-{uuid4().hex[:12]}'
             stage.rename(dest)

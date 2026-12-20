@@ -10,6 +10,11 @@ import shutil
 import subprocess
 import sys
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ops.alfa_ledger_guard import validate_existing_archive, validate_pair, validate_transition
+from mexc_dashboard_events_v1717 import event_index
+
 IDENTITY = ('ALFA', 'PAPER', 1)
 NAMES = ('multi_scanner_state.json', 'multi_scanner_memory.json', 'multi_scanner_events.json')
 STAMP = re.compile(r'[0-9]{13}-[0-9a-f]{12}', re.ASCII)
@@ -79,9 +84,11 @@ def inspect(identity_path: Path, snap: Path) -> tuple[dict, int]:
             or summary.get('asof_ts') != asof or event.get('updated_ts') != asof
             or (state.get('manual_control') or {}).get('mode') != 'DISABLED'):
         raise ValueError('The ALFA snapshot does not identify the same committed 100 USDT PAPER generation')
-    mem = snap / NAMES[1]
-    if mem.is_symlink() or not mem.is_file() or not 0 < mem.stat().st_size <= FILE_LIMIT:
-        raise ValueError('Missing or invalid ALFA memory')
+    memory = data(snap / NAMES[1])
+    book, _, _, _ = validate_pair(state, memory)
+    validate_existing_archive(memory, book, snap/'research_archive')
+    if event != event_index(state):
+        raise ValueError('ALFA dashboard event index does not match its generation')
     return owner, asof
 
 
@@ -136,6 +143,9 @@ def export(root: Path, transport: Path) -> int:
         last_owner, prior_asof = inspect(transport / 'identity.json', previous)
         if last_owner != owner or asof <= prior_asof:
             raise ValueError('ALFA state is not a monotonic advance of the same ledger')
+        validate_transition(data(previous / NAMES[0]), data(previous / NAMES[1]),
+                            data(current / NAMES[0]), data(current / NAMES[1]), consecutive=False,
+                            archive_dir=current/'research_archive')
         shutil.rmtree(previous)
     else:
         shutil.copyfile(root / 'identity.json', transport / 'identity.json')
