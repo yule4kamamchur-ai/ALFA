@@ -5,18 +5,15 @@ on:
       bootstrap:
         type: boolean
         default: false
-        description: Allow a new ALFA ledger only if its branch genuinely does not exist
+        description: Reserved; public runs refuse ledger resets
       persist:
         type: boolean
         default: false
-        description: Save the verified result to the private alfa-runtime branch
-  # Planned only after healthy manual validation, costs, access and cadence are verified.
-  # schedule:
-  #   - cron: '2-57/5 * * * *'
+        description: Save the verified result to the public alfa-runtime branch
+  # External dispatch only; do not add a parallel native schedule.
 permissions: {}
 concurrency:
   group: alfa-paper-private-state
-  queue: max
   cancel-in-progress: false
 jobs:
   paper:
@@ -24,7 +21,8 @@ jobs:
       github.repository == 'yule4kamamchur-ai/ALFA' &&
       github.repository_id == '1503999681' &&
       github.ref == 'refs/heads/main' &&
-      github.event.repository.private == true &&
+      github.event.repository.private == false &&
+      inputs.bootstrap == false &&
       github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -41,7 +39,7 @@ jobs:
         run: |
           python3 -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version'
           python3 -m unittest -q test_alfa_runtime
-      - name: Restore only the verified private ALFA ledger
+      - name: Restore only the verified public ALFA PAPER ledger
         id: restore
         env:
           GH_TOKEN: ${{ github.token }}

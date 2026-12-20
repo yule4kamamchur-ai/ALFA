@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Git transport for the exact private ALFA repo. Never invoke on BZU.
+# Git transport for the exact public ALFA PAPER repo. Never invoke on BZU.
 set -euo pipefail
 umask 077
 repo='yule4kamamchur-ai/ALFA'
 repo_id='1503999681'
 branch='refs/heads/alfa-runtime'
-: "${GH_TOKEN:?GitHub workflow token required for private ALFA transport}"
+: "${GH_TOKEN:?GitHub workflow token required for public ALFA PAPER transport}"
 : "${RUNNER_TEMP:?GitHub runner temp required}"
 
 [ "${GITHUB_REPOSITORY:-}" = "$repo" ]
@@ -15,13 +15,13 @@ branch='refs/heads/alfa-runtime'
 ALFA_TRANSPORT="$RUNNER_TEMP/alfa-transport"
 ALFA_STATE_ROOT="$RUNNER_TEMP/alfa-private/.alfa-state"
 
-assert_private() {
+assert_public() {
   local observed
   observed=$(gh api --hostname github.com --method GET "repos/$repo" \
     --jq '[.full_name, (.id|tostring), .visibility, (.private|tostring)] | join("|")')
-  [ "$observed" = "$repo|$repo_id|private|true" ]
+  [ "$observed" = "$repo|$repo_id|public|false" ]
 }
-assert_private
+assert_public
 
 askpass=$(mktemp "$RUNNER_TEMP/alfa-git-auth.XXXXXX")
 trap 'rm -f -- "$askpass"' EXIT
@@ -57,9 +57,8 @@ case "${1:-}" in
         printf '%s\n' 'new_ledger=false' >> "$GITHUB_OUTPUT"
         ;;
       2)
-        [ "${ALFA_BOOTSTRAP:-false}" = true ] || { echo 'ALFA state missing; no automatic reset.' >&2; exit 2; }
-        mkdir -m 0700 -p -- "$(dirname "$ALFA_STATE_ROOT")"
-        printf '%s\n' 'new_ledger=true' >> "$GITHUB_OUTPUT"
+        echo 'ALFA state missing; public runtime never resets the ledger.' >&2
+        exit 2
         ;;
       *) echo 'Could not distinguish ALFA state loss from GitHub access failure.' >&2; exit 2;;
     esac
@@ -75,7 +74,7 @@ case "${1:-}" in
       -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
       -c core.hooksPath=/dev/null commit --quiet -m 'ALFA PAPER: persist verified state [skip ci]'
     # One normal fast-forward reference update. Never force or rewrite history.
-    assert_private
+    assert_public
     git -C "$ALFA_TRANSPORT" push --atomic origin "HEAD:$branch"
     ;;
   *) echo 'Expected restore or persist' >&2; exit 2;;
