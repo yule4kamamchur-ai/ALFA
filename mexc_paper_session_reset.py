@@ -9,12 +9,13 @@ import mexc_universe_v1718 as universe
 import mexc_manual_v17165 as manual
 
 KEY = 'v172_financial_session'
-RESET_ID = 'PAPER_CLEAN_START_20261207'
+RESET_ID = 'ALFA_PAPER_CLEAN_START_20261220_V1'
+RESET_INSTANCE = '87ce9395a35a493788c238a09162ebd1'
 FIELDS = ('trades','wins','net_usd','net_r','gross_profit','gross_loss')
 
 
 def requested():
-    return os.getenv('BZU_PAPER_FINANCIAL_RESET','false').lower() == 'true'
+    return os.getenv('ALFA_OWNER_SESSION_RESET','false').lower() == 'true'
 
 
 def session_history(book, history):
@@ -37,7 +38,11 @@ def attempt(sc, book, data, now):
         return {'status':'ALREADY_RESET'}
     # Validate every remaining OPEN position before changing anything.
     for a in p.positions(book):
-        if a.get('phase') == 'PENDING_LIMIT':continue
+        if a.get('phase') == 'PENDING_LIMIT':
+            import mexc_pending_priority as pending
+            if not pending.safe_pending(a,data.get(a['symbol'],({},))[0],now):
+                return {'status':'WAITING_PENDING_EVIDENCE','symbol':a['symbol']}
+            continue
         r=data.get(a['symbol'],({},))[0]
         try:
             bid,ask=float(r['bid']),float(r['ask']);ts=int(r['quote_ts'])

@@ -277,6 +277,26 @@ class LedgerRecoveryRegressionTests(unittest.TestCase):
             self.assertFalse(staged[0].exists())
             self.assert_retained(root, previous, before)
 
+    def test_owner_clean_start_preserves_ledger_and_next_cycle(self):
+        import mexc_paper_session_reset as reset
+        with TemporaryDirectory() as tmp, patch.dict(os.environ):
+            root=Path(tmp)/'.alfa-state'
+            self.seed(root)
+            owner=json.loads((root/'identity.json').read_text())['instance']
+            with patch.object(reset,'RESET_INSTANCE',owner):
+                state=a.run_one(root,fetcher=fixture)
+                summary=state['main_summary']
+                self.assertEqual(summary['financial_session']['id'],reset.RESET_ID)
+                self.assertEqual((summary['balance_usdt'],summary['trades'],summary['cycles'],summary['open_count']),(100,0,0,0))
+                self.assertEqual(state['closed_history'],[])
+                mem=json.loads((root/'current'/a.MEMORY).read_text())
+                book=mem['parallel_v164']['books'][self.PROFILE]
+                self.assertEqual(book['v168_sol_usdt_history'][0]['net_usd'],-12)
+                self.assertEqual(len(list((root/'closure_events').iterdir())),1)
+                again=a.run_one(root,fetcher=fixture)
+                self.assertEqual(again['main_summary']['financial_session'],summary['financial_session'])
+                self.assertEqual(again['main_summary']['cycles'],1)
+
     def test_orphaned_outbox_blocks_bootstrap_without_ledger_or_outbox_writes(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp) / '.alfa-state'
@@ -331,6 +351,28 @@ class TwoRiskSlotsTests(unittest.TestCase):
                  v168_checked_quote=105. if c['side']==1 else 95., pnl_usd=0.)
         self.book[self.p.slot(c['symbol'])+'_active'] = a
         return a
+
+    def test_clean_start_manual_open_settlement_and_stale_rejection(self):
+        from copy import deepcopy
+        import mexc_paper_session_reset as reset
+        import mexc_multi_scanner as sc
+        p,b=self.p,self.book
+        active=self.put(self.candidate('LINK_USDT'))
+        b['started_ts']=self.NOW-300000
+        row={'symbol':active['symbol'],'cluster':'CRYPTO','bid':100.9,'ask':101.0,'quote_ts':self.NOW-1,'quote_valid':True,'analysis_fresh':True}
+        before=deepcopy(b)
+        self.assertEqual(reset.attempt(sc,b,{active['symbol']:(row,)},self.NOW)['status'],'WAITING_FRESH_QUOTE')
+        self.assertEqual(b,before)
+        row['quote_ts']=self.NOW
+        with patch.object(sc,'advance',return_value=None):
+            receipt=reset.attempt(sc,b,{active['symbol']:(row,)},self.NOW)
+        self.assertEqual(receipt['status'],'RESET_DONE')
+        self.assertEqual(p.positions(b),[])
+        closed=b[p.slot(active['symbol'])+'_history'][0]
+        self.assertEqual(closed['exit'],row['bid'])
+        self.assertEqual(closed['financial_reset_id'],reset.RESET_ID)
+        self.assertEqual(p.account_equity(b),(100,100))
+        self.assertEqual(reset.attempt(sc,b,{},self.NOW)['status'],'ALREADY_RESET')
 
     def test_two_slots_and_aggregate_cap(self):
         p, b = self.p, self.book

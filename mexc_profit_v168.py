@@ -889,6 +889,13 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
         if info:
             reason=info.pop('reason')
             limit_cancellations[a['symbol']]=cancel_pending(book,a,now,reason,**info)
+    # One owner-authorized ALFA session cutover; never admit in the cutover cycle.
+    reset_status=None
+    if paper_session.requested() and book.get(paper_session.KEY,{}).get('id') != paper_session.RESET_ID:
+        allow_new=False
+        reset_status=paper_session.attempt(sc,book,data,now)
+        if reset_status['status']!='RESET_DONE':
+            raise ValueError('ALFA clean start awaiting confirmed market evidence: '+str(reset_status))
     replaceable=None;candidate_book=book
     remaining=[a for a in positions(book) if a.get('phase')=='PENDING_LIMIT']
     if allow_new and len(remaining)==1 and not risk_slots(book,now)['free_slots']:
@@ -1182,7 +1189,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
     summary=dict(mode='PAPER_SEPARATE_ACCOUNT',started_ts=book['started_ts'],asof_ts=now,cycles=book['cycles'],initial_deposit=starting_balance(book),balance_usdt=bal,equity_usdt=eq,realised_usdt=net,policy_realised_usdt=net-float(book.get(CAPITAL_KEY,{}).get('pre_upgrade_realised_usdt',0.)),capital_migration=dict(book.get(CAPITAL_KEY,{})),trades=n,wins=wins,wr_pct=100*wins/n if n else None,pf=gp/gl if gl else None,scan_mdd_usdt=book['mdd'],reserved_usdt=used,risk_budget_usdt=cap['risk_usd'],risk_policy='V168_TWO_RISK_SLOTS',max_positions=MAX_POSITIONS,max_unprotected=MAX_UNPROTECTED,position_margin_usdt=POSITION_MARGIN,max_trade_risk_usdt=TRADE_RISK,portfolio_risk_usdt=PORTFOLIO_RISK,**slots,free_margin_usdt=max(0.,cap['deposit_usdt']-margin),reserved_notional_usdt=nom,margin_used_usdt=margin,notional_cap_usdt=cap['notional_usd'],over_cap=slots['unprotected_count']>MAX_UNPROTECTED or len(active)>MAX_POSITIONS or used>cap['risk_usd']+1e-6 or nom>cap['notional_usd']+1e-6 or margin>cap['deposit_usdt']+1e-6,open_count=len(active),open_positions=[{**{k:a.get(k) for k in ('symbol','side','entry','stop','tp','phase','pnl_usd','v167_route','v167_expected','v168_tp_band','v168_barrier_count','v171_runner','v171_asset_class','v171_entry','v171_locked','v177_two_step_limit','v177_limit_stage','v177_distal_entry','v177_prox_entry','v177_prox_risk','v177_repriced_ts','v177_reversal_risk','v177_reversal_risk_ts')},'planned_loss_usd':exposure(a,now)[0],'locked_profit_usd':locked_profit(a,now),'net_tp_usd':a['sizing']['v168_net_tp_usd']} for a in active],recent_closed=sorted(hist,key=lambda h:h['closed_ts'],reverse=True)[:3],weekly_closed_usdt=sum(h['net_usd'] for h in hist if h['closed_ts']>=cut) if covered else None,weekly_full=covered and book['started_ts']<=cut,v168=diag,shadow_open=len(book.get('v168_probes',{})),shadow_closed=len(book.get('v168_probe_history',[])),allow_new=allow_new,quiet_hours_active=quiet_hours,quiet_hours_window=f'{_q_start:02d}:00-{_q_end:02d}:00 Europe/Kyiv',admissions=book.get('admissions',0),extra_spread_bps=4)
     pilot_report['admitted']=len(selected) if pilot_active else 0
     try:
-        pilot_report['actual_paper']=alt_trend_pilot.paper_results(hist,active)
+        pilot_report['actual_paper']=alt_trend_pilot.paper_results(paper_session.session_history(book,hist),active)
     except Exception:
         pilot_report['actual_paper']={'status':'INCOMPLETE'}
     summary['alt_trend_paper_pilot']=pilot_report
@@ -1215,5 +1222,8 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
     summary['v175_pressure']=v175.summary(book,state.get('btc_macro'),now)
     summary['money_scale']=RISK_SCALE
     summary['selection_policy']='QUALITY_FIRST_MARKET_LIMIT'
+    if reset_status:
+        book[paper_session.KEY]['prior_cycles']=book['cycles']
     paper_session.present(book,summary,hist,now)
+    if reset_status:summary['session_reset_receipt']=reset_status
     book['last_summary']=summary;return summary

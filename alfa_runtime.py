@@ -122,6 +122,7 @@ def _paper_environment() -> None:
     for key in list(os.environ):
         if key.startswith(('BZU_', 'MEXC_', 'TELEGRAM_', 'GH_')) or key in {'GITHUB_TOKEN', 'GITHUB_PAT'}:
             os.environ.pop(key, None)
+    os.environ.pop('ALFA_OWNER_SESSION_RESET', None)
     os.environ.update(PROFILE)
 
 
@@ -212,7 +213,7 @@ def _reconcile_closures(root: Path, state: dict) -> None:
         path = outbox / f'{digest}.json'
         if path.exists():
             continue
-        fields = ('symbol','side','setup','v167_route','opened_ts','closed_ts','entry','exit','initial_stop','final_stop','tp','net_usd','net_r','reason','close_origin')
+        fields = ('symbol','side','setup','v167_route','opened_ts','closed_ts','entry','exit','initial_stop','final_stop','tp','net_usd','net_r','reason','close_origin','financial_reset_id','reason_ua')
         _write_json(path, {'schema': 1, 'event_id': digest, 'trade_id': trade_id,
                            'source': 'ALFA_PAPER', **{k: row[k] for k in fields if k in row}})
 
@@ -236,11 +237,11 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
             raise ValueError('Missing committed ALFA snapshot. Restore it; do not reset ALFA.')
         if previous is not None:
             previous_state, previous_memory = _json(previous / STATE), _json(previous / MEMORY)
-            book, _, _, _ = validate_pair(previous_state, previous_memory)
+            book, _, _, previous_hot = validate_pair(previous_state, previous_memory)
             validate_existing_archive(previous_memory, book, previous/'research_archive')
             if _json(previous / EVENTS) != event_index(previous_state):
                 raise ValueError('ALFA existing dashboard events do not match their generation')
-            _reconcile_closures(root, previous_state)
+            _reconcile_closures(root, {'closed_history':previous_hot})
         else:
             previous_state = previous_memory = None
         stage = snapshots / f'.stage-{uuid4().hex}'
@@ -251,6 +252,9 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
                 _copy_previous(previous, stage)
             if run is None:
                 _paper_environment()
+                from mexc_paper_session_reset import RESET_INSTANCE, RESET_ID, KEY
+                if previous is not None and identity.get('instance') == RESET_INSTANCE and book.get(KEY,{}).get('id') != RESET_ID:
+                    os.environ['ALFA_OWNER_SESSION_RESET']='true'
                 from mexc_multi_scanner import run_cycle as run
             run(stage / STATE, stage / MEMORY, notify=False, fetcher=fetcher, manual_requests=())
             state = _json(stage / STATE)
@@ -281,7 +285,10 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
             pending_link = root / f'.current-{uuid4().hex}.tmp'
             pending_link.symlink_to(Path('snapshots') / dest.name, target_is_directory=True)
             os.replace(pending_link, root / 'current')
-            _reconcile_closures(root, state)
+            # The public session view hides pre-cutover rows; the durable outbox must not.
+            primary=staged_memory['parallel_v164']['books']['V168_PROFIT_5_7']
+            all_hot=[h for k in primary['_v167_slots'] for h in primary.get(k+'_history',[])]
+            _reconcile_closures(root, {'closed_history':all_hot})
             # Keep current plus prior good snapshot. Never prune an unknown entry or the outbox.
             keep = {dest.name, previous.name if previous else ''}
             for older in snapshots.iterdir():

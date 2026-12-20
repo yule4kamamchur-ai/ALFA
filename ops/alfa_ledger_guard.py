@@ -132,14 +132,23 @@ def validate_pair(state, memory):
             'primary generation timestamp/profile')
     require(all(k in public and k in summary and public[k]==summary[k] for k in CONSERVATION),
             'state/memory summary mismatch')
+    from mexc_paper_session_reset import KEY, RESET_ID, RESET_INSTANCE
+    sess=book.get(KEY)
+    base={}
+    start=book.get('started_ts'); prior_cycles=0
+    if sess is not None:
+        sess=mapping(sess,'financial session')
+        if 'alfa_runtime' in state:require(state['alfa_runtime'].get('instance')==RESET_INSTANCE,'foreign session owner')
+        require(sess.get('id')==RESET_ID and ts(sess.get('started_ts')) and start<=sess['started_ts']<=when and count(sess.get('prior_cycles')), 'unapproved financial session reset')
+        start=sess['started_ts']; prior_cycles=sess['prior_cycles'];base=mapping(sess.get('baseline'),'session baseline')
+        require(count(base.get('trades')) and count(base.get('wins')) and base['wins']<=base['trades'] and money(base.get('net_usd')), 'invalid session baseline')
+        require(public.get('financial_session',{}).get('id')==RESET_ID and public['financial_session'].get('started_ts')==start, 'session publication mismatch')
     require(public['mode']=='PAPER_SEPARATE_ACCOUNT' and public['initial_deposit']==100 and
-            ts(book.get('started_ts')) and book['started_ts']==public['started_ts']<=when and
-            count(book.get('cycles')) and count(public['cycles']) and book['cycles']==public['cycles'] and book['cycles']>0 and
+            ts(book.get('started_ts')) and start==public['started_ts']<=when and
+            count(book.get('cycles')) and count(public['cycles']) and book['cycles']-prior_cycles==public['cycles'] and book['cycles']>0 and
             count(public['trades']) and count(public['wins']) and public['wins']<=public['trades'] and
             count(public['open_count']) and money(public['balance_usdt']) and money(public['realised_usdt']),
             'invalid primary accounting metadata')
-    # This independent ALFA runtime explicitly disables inherited session resets.
-    require('v172_financial_session' not in book, 'unapproved financial session reset')
     slots=book.get('_v167_slots')
     require(isinstance(slots,list) and slots and all(isinstance(k,str) and SLOT.fullmatch(k) for k in slots)
             and len(set(slots))==len(slots), 'primary slot index')
@@ -182,8 +191,8 @@ def validate_pair(state, memory):
     retained=len(hot); closed=[a['net_usd'] for a in hot]
     cold=arc.get('trades',0); cold_wins=arc.get('wins',0); cold_net=arc.get('net',0)
     require(count(cold) and count(cold_wins) and cold_wins<=cold and money(cold_net) and
-            retained+cold==public['trades'] and sum(v>0 for v in closed)+cold_wins==public['wins'] and
-            near(sum(closed)+cold_net,public['realised_usdt']),
+            retained+cold-base.get('trades',0)==public['trades'] and sum(v>0 for v in closed)+cold_wins-base.get('wins',0)==public['wins'] and
+            near(round(sum(closed)+cold_net-base.get('net_usd',0),2),public['realised_usdt']),
             'closed-history or archive totals mismatch')
     require(cold==sum(v[4]+len(v[2]) for v in layout.values()),'primary archived counts do not match staging and manifest')
     for _,_,staging,_,_ in layout.values():
@@ -193,6 +202,8 @@ def validate_pair(state, memory):
     cap=mapping(book.get('v172_capital',{}),'primary capital metadata')
     seed=cap.get('starting_balance_usdt',100)
     offset=cap.get('pre_upgrade_realised_usdt',0)
+    if sess is not None:
+        require(near(offset,base['net_usd']) and cap.get('effective_ts')==start, 'session capital baseline mismatch')
     require(seed==100 and money(offset) and near(seed + sum(closed) + cold_net - offset,public['balance_usdt']),
             'cash does not reconcile with primary ledger')
     require(near(public['balance_usdt']+sum(a[9] for a in actual),public['equity_usdt']),
@@ -206,7 +217,7 @@ def validate_pair(state, memory):
            **{s:1 for s in ('SOL_USDT','LINK_USDT','LTC_USDT','APT_USDT','ORDI_USDT',
                            'SUI_USDT','NEAR_USDT','ATOM_USDT')}}
     require(all(row['symbol'] in order for row in hot),'unmapped primary close symbol')
-    grouped=sorted(hot,key=lambda h:(order[h['symbol']],h['closed_ts']))
+    grouped=sorted([h for h in hot if not sess or h['closed_ts']>start],key=lambda h:(order[h['symbol']],h['closed_ts']))
     published=sorted(grouped,key=lambda h:h['closed_ts'],reverse=True)[:120]
     expected=[_close_signature(row) for row in published]
     got=[_close_signature(row) for row in visible_history]
@@ -230,10 +241,18 @@ def validate_existing_archive(memory,book,archive_dir):
 def validate_transition(before_state,before_memory,state,memory,*,consecutive=True,archive_dir=None):
     before, b, before_active,old_hot = validate_pair(before_state,before_memory)
     after, a, active, hot = validate_pair(state,memory)
-    require(a['asof_ts']>b['asof_ts'] and a['started_ts']==b['started_ts'] and a['cycles']>b['cycles'] and (not consecutive or a['cycles']==b['cycles']+1)
-            and a['trades']>=b['trades'] and 0<=a['wins']-b['wins']<=a['trades']-b['trades']
-            and before.get('v172_capital',{})==after.get('v172_capital',{}),
-            'generation, trade counts or cash policy reset')
+    from mexc_paper_session_reset import KEY, RESET_ID, RESET_INSTANCE
+    old_session=before.get(KEY); new_session=after.get(KEY)
+    cutover=old_session is None and new_session is not None
+    require(a['asof_ts']>b['asof_ts'] and after['started_ts']==before['started_ts'] and after['cycles']>before['cycles'] and (not consecutive or after['cycles']==before['cycles']+1),'generation or underlying cycle reset')
+    if cutover:
+        require(before_state.get('alfa_runtime',{}).get('instance')==RESET_INSTANCE and new_session.get('id')==RESET_ID and new_session['started_ts']==a['asof_ts'] and new_session['prior_cycles']==after['cycles'] and a['cycles']==a['trades']==a['wins']==a['open_count']==0 and near(a['realised_usdt'],0) and near(a['balance_usdt'],100) and near(a['equity_usdt'],100), 'unauthorized or incomplete session cutover')
+        prior_cap=before.get('v172_capital',{})
+        prior_cash=prior_cap.get('starting_balance_usdt',100)+new_session['baseline']['net_usd']-prior_cap.get('pre_upgrade_realised_usdt',0)
+        require(near(prior_cash,new_session.get('prior_balance_usdt')), 'pre-cutover cash mismatch')
+        require(new_session.get('prior_capital')==before.get('v172_capital') and near(after['v172_capital'].get('cash_adjustment_usdt'),100-new_session.get('prior_balance_usdt',0)), 'session cash adjustment mismatch')
+    else:
+        require(old_session==new_session and a['started_ts']==b['started_ts'] and a['cycles']>b['cycles'] and a['trades']>=b['trades'] and 0<=a['wins']-b['wins']<=a['trades']-b['trades'] and before.get('v172_capital',{})==after.get('v172_capital',{}),'generation, trade counts or cash policy reset')
     prior_layout=_layout(before_memory,before)
     next_layout=_layout(memory,after)
     new_closures=0
@@ -246,8 +265,9 @@ def validate_transition(before_state,before_memory,state,memory,*,consecutive=Tr
         require(new[:len(old)]==old,'old primary close lost, changed or moved out of sequence')
         new_closures+=len(new)-len(old)
     require(not (prior_layout.keys()-next_layout.keys()),'previously indexed primary slot disappeared')
-    require(new_closures==a['trades']-b['trades'],'new primary close count mismatch')
+    expected_closures=(new_session['baseline']['trades']-b['trades']) if cutover else a['trades']-b['trades']
+    require(new_closures==expected_closures,'new primary close count mismatch')
     live_ids={item[1:4] for item in active if item[0]=='OPEN'}
     ended={ident(item) for item in hot}
-    require(a['cycles']-b['cycles']!=1 or all(item[1:4] in live_ids or item[1:4] in ended for item in before_active if item[0]=='OPEN'),
+    require(after['cycles']-before['cycles']!=1 or all(item[1:4] in live_ids or item[1:4] in ended for item in before_active if item[0]=='OPEN'),
             'carried OPEN position disappeared without a recorded close')
