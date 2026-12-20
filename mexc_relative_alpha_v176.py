@@ -461,6 +461,9 @@ def assign_cross_sectional_alpha(results: list[dict], btc_macro: dict | None = N
             continue
         ra = r.get("relative_alpha")
         if isinstance(ra, dict) and ra.get("available"):
+            # Preserve pre-rank classification for explanation/research. Existing
+            # cross-sectional label remains the legacy trading input.
+            ra.setdefault("absolute_label", ra.get("label"))
             eligible.append(r)
 
     if len(eligible) >= top_n + bottom_n:

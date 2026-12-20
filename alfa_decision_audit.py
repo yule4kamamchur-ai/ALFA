@@ -61,7 +61,21 @@ class CycleAudit:
         self.counts['executable_size_unavailable'] += 1
         self.counts['closed_m1_observed' if series[0] else 'closed_m1_missing'] += 1
         if self.private is not None:
-            self.market[sym] = dict(quote=_fields(base, ('quote_ts','price','bid','ask','quote_valid','analysis_fresh','trend_tick_valid','tick')),
+            # Bounded closed bars only. Volume comes from the source row,
+            # not Bar.volume, whose historical parser defaults missing v to 0.
+            recorded_bars={}
+            potential=base.get('_potential_series') or {}
+            for tf,key,src,bars,cap in zip(('M1','M5','M15','H1','H4'),
+                    ('candles_1m','candles_5m','candles_15m','_trend_h1','_trend_h4'),
+                    ('Min1','Min5','Min15','Min60','Hour4'),series,(120,100,100,100,50)):
+                raw=potential.get(src,base.get(key,[])) or []
+                by={}
+                for row in raw:
+                    ts=row.get('t')
+                    if type(ts) is int:by[ts*1000 if ts<10**11 else ts]=row
+                recorded_bars[tf]=[dict(ts=b.ts,open=b.open,high=b.high,low=b.low,close=b.close,
+                    volume=by.get(b.ts,{}).get('v') if _num(by.get(b.ts,{}).get('v')) else None) for b in bars[-cap:]]
+            self.market[sym] = dict(closed_bars=recorded_bars,quote=_fields(base, ('quote_ts','price','bid','ask','quote_valid','analysis_fresh','trend_tick_valid','tick')),
                 quote_fresh=fresh, spread=ask-bid if fresh else None,
                 executable_size=None, flow=_fields(flow, ('depth_ts','depth_received_ts','trade_ts','trade_received_ts','trade_count','depth_qty_imbalance','trade_imbalance')),
                 closed_bar_coverage={tf:dict(count=len(bars),first_ts=bars[0].ts if bars else None,last_ts=bars[-1].ts if bars else None)

@@ -20,12 +20,15 @@ with capture_private() as trace:
 ```
 
 The trace includes decision IDs, geometry, market timestamps, bid/ask and
-spread, flow observations and closed-bar coverage, not broker receipts or
-complete raw candle archives. It is not written to public runtime files,
+spread, flow observations and closed-bar coverage and bounded observed closed OHLCV (missing volume remains
+null), not broker receipts or complete raw candle archives. It is not written to public runtime files,
 logs, Pages, artifacts or Git. The default production workflow only publishes
-counts. Persistent detailed traces require a separately authorized private
-destination and a verified writer/recovery policy. No storage/credentials
-are configured by this change.
+counts. The opt-in owner-only local writer in `alfa_private_audit.py` takes an
+existing canonical mode-0700 directory outside Git and the state tree and writes
+mode-0600 one-cycle files only after matching the committed ledger. A public
+GitHub Actions runner cannot use this local sink. No remote private destination
+or credentials are configured. A trace-write failure never requests a repeat
+of an already committed PAPER cycle.
 
 The pending-policy fix preserves fills proven in chronological order before
 administrative cancellations. A valid V180 B/C receipt remains separate from

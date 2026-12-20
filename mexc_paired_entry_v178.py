@@ -60,13 +60,13 @@ def origin(c):
 def context(htf,local,relative,residual,side,macro):
     htf=htf or {};local=local or {};relative=relative or {};residual=residual or {};macro=macro or {}
     strength='UNKNOWN'
-    if isinstance(residual.get('z60'),(float,int)):
+    if all(type(residual.get(k)) in (int,float) and math.isfinite(residual[k]) for k in ('z60','turn')):
         z=side*residual['z60'];turn=side*residual['turn']
         strength='ALIGNED' if z>=.75 and turn>=0 else 'OPPOSED' if z<=-.75 else 'MIXED'
     elif relative.get('available'):
         label=relative.get('label')
         strength='ALIGNED' if (side,label) in ((1,'LEADER'),(-1,'LAGGARD')) else 'OPPOSED' if (side,label) in ((1,'LAGGARD'),(-1,'LEADER')) else 'MIXED'
-    return dict(htf_state=htf.get('state','UNKNOWN'),local_side=local.get('side'),local_er=local.get('er'),local_move_atr=local.get('move_atr'),relative=strength,relative_label=relative.get('label'),residual=deepcopy(residual),btc_pressure=(macro.get('pressure') or {}).get('level'),btc_side=(macro.get('pressure') or {}).get('pressure_side'))
+    return dict(htf_state=htf.get('state','UNKNOWN'),local_side=local.get('side'),local_er=local.get('er'),local_move_atr=local.get('move_atr'),relative=strength,relative_label=relative.get('label'),relative_absolute_label=relative.get('absolute_label'),residual=deepcopy(residual),btc_pressure=(macro.get('pressure') or {}).get('level'),btc_side=(macro.get('pressure') or {}).get('pressure_side'))
 
 def group(c):
     ctx=c.get('v178_context') or {}

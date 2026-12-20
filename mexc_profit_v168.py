@@ -28,6 +28,7 @@ import mexc_paired_entry_v178 as paired
 import mexc_setup_optimizer_v179 as optimizer
 import mexc_rehabilitation_v180 as rehab
 from alfa_decision_audit import CycleAudit
+import alfa_relative_research as relative_research
 from mexc_microstructure_v164 import fresh as flow_fresh
 from mexc_direction import closed_prefix
 from mexc_equity_v165 import equity
@@ -917,6 +918,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
     probe_history=[h for h in book.get('v168_probe_history',[]) if old_evidence(h)]
     probe_unfilled=[h for h in book.get('v168_probe_unfilled',[]) if old_evidence(h)]
     transfers=[(h,source) for h,source in transfers if old_evidence(h)]
+    relative_prepared=[]
     evidence_history=history+probe_history
     dna_cache=dna.EvidenceCache(evidence_history,now) if dna.enabled() else None
     for sym,(base,raw,m1,m5,m15,h1,h4) in data.items():
@@ -971,6 +973,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
             if route_diag.get(name) not in ('SHADOW','ELIGIBLE'):route_diag[name]='GEOMETRY_OK'
             c["v178_origin"]=paired.origin(c)
             c["v178_context"]=paired.context(htf_ctx,local,base.get("relative_alpha"),base.get("v178_relative"),c["side"],state.get("btc_macro"))
+            relative_prepared.append({"side":c["side"],"v178_context":c["v178_context"]})
             entry_variants=[c]
             use_dna=dna.enabled() and name not in RESEARCH_ROUTES
             if use_dna and dna.asset_class(sym)=='ALT':
@@ -1151,6 +1154,11 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
         diag.setdefault(a['symbol'],{}).update(disposition='PENDING_LIMIT' if a['phase']=='PENDING_LIMIT' else 'IN_TRADE',route=a.get('v167_route'),expected=a.get('v167_expected'))
     summary=dict(mode='PAPER_SEPARATE_ACCOUNT',started_ts=book['started_ts'],asof_ts=now,cycles=book['cycles'],initial_deposit=starting_balance(book),balance_usdt=bal,equity_usdt=eq,realised_usdt=net,policy_realised_usdt=net-float(book.get(CAPITAL_KEY,{}).get('pre_upgrade_realised_usdt',0.)),capital_migration=dict(book.get(CAPITAL_KEY,{})),trades=n,wins=wins,wr_pct=100*wins/n if n else None,pf=gp/gl if gl else None,scan_mdd_usdt=book['mdd'],reserved_usdt=used,risk_budget_usdt=cap['risk_usd'],risk_policy='V168_TWO_RISK_SLOTS',max_positions=MAX_POSITIONS,max_unprotected=MAX_UNPROTECTED,position_margin_usdt=POSITION_MARGIN,max_trade_risk_usdt=TRADE_RISK,portfolio_risk_usdt=PORTFOLIO_RISK,**slots,free_margin_usdt=max(0.,cap['deposit_usdt']-margin),reserved_notional_usdt=nom,margin_used_usdt=margin,notional_cap_usdt=cap['notional_usd'],over_cap=slots['unprotected_count']>MAX_UNPROTECTED or len(active)>MAX_POSITIONS or used>cap['risk_usd']+1e-6 or nom>cap['notional_usd']+1e-6 or margin>cap['deposit_usdt']+1e-6,open_count=len(active),open_positions=[{**{k:a.get(k) for k in ('symbol','side','entry','stop','tp','phase','pnl_usd','v167_route','v167_expected','v168_tp_band','v168_barrier_count','v171_runner','v171_asset_class','v171_entry','v171_locked','v177_two_step_limit','v177_limit_stage','v177_distal_entry','v177_prox_entry','v177_prox_risk','v177_repriced_ts','v177_reversal_risk','v177_reversal_risk_ts')},'planned_loss_usd':exposure(a,now)[0],'locked_profit_usd':locked_profit(a,now),'net_tp_usd':a['sizing']['v168_net_tp_usd']} for a in active],recent_closed=sorted(hist,key=lambda h:h['closed_ts'],reverse=True)[:3],weekly_closed_usdt=sum(h['net_usd'] for h in hist if h['closed_ts']>=cut) if covered else None,weekly_full=covered and book['started_ts']<=cut,v168=diag,shadow_open=len(book.get('v168_probes',{})),shadow_closed=len(book.get('v168_probe_history',[])),allow_new=allow_new,quiet_hours_active=quiet_hours,quiet_hours_window=f'{_q_start:02d}:00-{_q_end:02d}:00 Europe/Kyiv',admissions=book.get('admissions',0),extra_spread_bps=4)
     summary['decision_audit']=audit.finish(diag,pool,audit_available,audit_after_gate,eligible,selected) or {'version':'ALFA_DECISION_COVERAGE_1','status':'INCOMPLETE'}
+    # Read-only research; do not feed the observations into the current strategy.
+    try:
+        summary['relative_research']=relative_research.summarize(relative_prepared,selected,active,{sym:row[0] for sym,row in data.items()},now)
+    except Exception:
+        summary['relative_research']={'mode':'OBSERVATION_ONLY','status':'INCOMPLETE'}
     summary['v178_paired_entry']=paired.summary(book)
     summary['v179_setup_optimizer']=optimizer.summary(book,ROUTES,now)
     summary['v180_rehabilitation']=rehab.summary(book,ROUTES,rows(book,'_history'),now)

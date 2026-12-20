@@ -107,6 +107,9 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(coverage['fresh_quotes'],7)
             self.assertEqual(coverage['executable_size_unavailable'],7)
             self.assertEqual(coverage['private_persistence'],'NOT_CONFIGURED')
+            self.assertEqual(first['main_summary']['relative_research']['mode'],'OBSERVATION_ONLY')
+            self.assertIn('prepared',first['main_summary']['relative_research'])
+            self.assertTrue(all('absolute_label' in row['relative_alpha'] for row in first['instruments'] if row.get('relative_alpha',{}).get('available')))
             self.assertEqual(len(trace),1)
             self.assertEqual(len(trace[0]['market']),7)
             self.assertNotIn('market',coverage)
@@ -131,6 +134,29 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(first['alfa_runtime'], second['alfa_runtime'])
             self.assertGreater(second['updated_ts'], first['updated_ts'])
             self.assertEqual(second['main_summary']['initial_deposit'], 100)
+
+    def test_owner_only_local_private_trace_matches_committed_cycle(self):
+        from alfa_private_audit import persist_committed_trace, run_private_cycle
+        from alfa_decision_audit import capture_private
+        from stat import S_IMODE
+        with TemporaryDirectory() as tmp, patch.dict(os.environ,{'GITHUB_ACTIONS':'false'}):
+            root=Path(tmp)/'.alfa-state';dest=Path(tmp)/'private';dest.mkdir(mode=0o700)
+            state,status=run_private_cycle(root,dest,bootstrap=True,fetcher=fixture)
+            self.assertEqual(status,'COMMITTED_PRIVATE_TRACE_SAVED')
+            files=list(dest.iterdir());self.assertEqual(len(files),1)
+            self.assertEqual(S_IMODE(files[0].stat().st_mode),0o600)
+            private=json.loads(files[0].read_text())
+            self.assertEqual(private['asof_ts'],state['updated_ts'])
+            self.assertIn('market',private['trace'])
+            self.assertNotIn('market',state['main_summary']['decision_audit'])
+            with self.assertRaises(FileExistsError):
+                persist_committed_trace([private['trace']],root,state,dest)
+            dest.chmod(0o755)
+            with self.assertRaisesRegex(ValueError,'0700'):
+                run_private_cycle(root,dest,fetcher=lambda _:self.fail('Must validate directory before scan'))
+            with patch.dict(os.environ,{'GITHUB_ACTIONS':'true'}):
+                with self.assertRaisesRegex(ValueError,'disabled in GitHub'):
+                    run_private_cycle(root,dest,fetcher=lambda _:self.fail('Must not run in public workflow'))
 
     def test_private_close_outbox_deduplicates(self):
         with TemporaryDirectory() as tmp:
