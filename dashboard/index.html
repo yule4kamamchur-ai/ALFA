@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="description" content="ALFA: окремий дашборд симульованої торгівлі та досліджень.">
+  <title>ALFA • Дашборд PAPER</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <a class="jump" href="#main">До вмісту</a>
+  <header class="top">
+    <span class="brand"><span class="mark" aria-hidden="true">A</span><span>ALFA <small>ОКРЕМИЙ PAPER-БОТ</small></span></span>
+    <nav aria-label="Розділи"><a href="#portfolio">Портфель</a><a href="#positions">Угоди</a><a href="#research">A/B/C</a></nav>
+  </header>
+  <main id="main" class="main">
+    <section class="head">
+      <div><p class="eyebrow">ALFA / ДАШБОРД</p><h1>Результати PAPER</h1><p class="intro">Симульовані угоди. Заявки, які очікують виконання, не рахуються як відкриті позиції.</p></div>
+      <aside class="signal" aria-label="Стан оновлення"><p id="health" aria-live="polite">Перевіряємо дані…</p><p id="asof">Час зрізу ще не відомий</p><button type="button" id="refresh">Оновити</button></aside>
+    </section>
+    <p id="notice" class="notice" hidden aria-live="polite"></p>
+    <div id="data" hidden>
+      <section id="portfolio" aria-labelledby="portfolio-title">
+        <div class="section-head"><div><p class="eyebrow">РАХУНОК</p><h2 id="portfolio-title">Портфель</h2></div></div>
+        <div class="metrics-grid">
+          <article class="metric"><p>Баланс</p><strong id="balance">—</strong><small>USDT · PAPER</small></article>
+          <article class="metric"><p>Капітал з відкритими позиціями</p><strong id="equity">—</strong><small>USDT · PAPER</small></article>
+          <article class="metric"><p>Реалізований результат</p><strong id="pnl">—</strong><small>USDT · закриті угоди</small></article>
+          <article class="metric"><p>Прибуткові угоди</p><strong id="wr">—</strong><small id="trades">Завершених угод немає</small></article>
+        </div>
+        <div class="goal">
+          <div><small>ДОСЛІДНИЦЬКА ЦІЛЬ</small><p>+20 USDT за тиждень на 100 USDT</p></div>
+          <div><small id="week-label">ТИЖНЕВИЙ РЕЗУЛЬТАТ</small><p id="week">—</p></div>
+          <p class="goal-note">Ціль, не прогноз і не обіцянка прибутку.</p>
+        </div>
+      </section>
+      <section id="positions" aria-labelledby="positions-title">
+        <div class="section-head"><div><p class="eyebrow">ВХОДИ</p><h2 id="positions-title">Заявки й позиції</h2></div><p id="night"></p></div>
+        <div id="entries" class="entry-list"></div>
+      </section>
+      <section aria-labelledby="history-title">
+        <div class="section-head">
+          <div><p class="eyebrow">ІСТОРІЯ</p><h2 id="history-title">Закриті угоди</h2></div>
+          <label>Тип закриття<select id="origin"><option value="ALL">Усі</option><option value="BOT">Автоматичні</option><option value="MANUAL">Ручні</option></select></label>
+        </div>
+        <div id="recent" class="entry-list"></div>
+        <p class="subtle">До 30 доступних останніх закриттів. Час за Києвом.</p>
+      </section>
+      <section id="research" aria-labelledby="research-title">
+        <div class="section-head"><div><p class="eyebrow">SHADOW</p><h2 id="research-title">Порівняння A/B/C</h2></div></div>
+        <p class="subtle">Порівняння завершено, коли є фінальний результат усіх трьох сценаріїв. Це не означає, що кожна заявка виконалась.</p>
+        <div id="research-totals" class="metrics-grid research"></div>
+        <details id="research-details" class="disclosure"><summary>Сетапи й виконання за сценаріями</summary><div id="research-routes" class="entry-list"></div></details>
+      </section>
+      <section aria-labelledby="quarantine-title">
+        <div class="section-head"><div><p class="eyebrow">ДОПУСК</p><h2 id="quarantine-title">Карантин сетапів</h2></div></div>
+        <p class="subtle">Старий Shadow-критерій і допуск B/C до PAPER рахуються окремо.</p>
+        <div id="quarantine" class="entry-list"></div>
+      </section>
+    </div>
+  </main>
+  <footer><span>ALFA / PAPER</span><span>Дашборд лише для перегляду. Реальних ордерів тут немає.</span></footer>
+</body>
+</html>

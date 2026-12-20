@@ -1,0 +1,11 @@
+[Unit]
+Description=Run ALFA PAPER two minutes after each prior cycle
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=2min
+AccuracySec=5s
+Unit=alfa-paper.service
+
+[Install]
+WantedBy=timers.target
