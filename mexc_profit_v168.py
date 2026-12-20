@@ -1,5 +1,5 @@
 """Independent PAPER money geometry 5/7. No private orders, no retroactive migration.
-One unprotected OPEN or PENDING_LIMIT risk at a time; protected OPENs retain margin.
+Two unprotected OPEN or PENDING_LIMIT risks at a time; protected OPENs retain margin.
 Historical transfer is weak evidence; exact-policy shadow probes remain distinct.
 """
 from __future__ import annotations
@@ -210,10 +210,13 @@ SCHEMAS+=tuple(prefix+cls+"_"+r+"_"+b for prefix in ("MEXC_V171_",dna.SCHEMA_PRE
 DAY=86400000
 MIN_RISK=0.0
 INITIAL_BALANCE=100.  # default for a genuinely new ledger; never reset existing cash
-POSITION_MARGIN=TRADE_ALLOCATION  # fixed 100 USDT per position, including costs
 MAX_POSITIONS=len(universe.ACTIVE_SYMBOLS)  # one position per active symbol
-MAX_UNPROTECTED=1
+MAX_UNPROTECTED=2
 PORTFOLIO_RISK=MAX_RISK
+COLLATERAL_SLOTS=MAX_UNPROTECTED+1  # leave room for a replacement after profit lock
+POSITION_MARGIN=TRADE_ALLOCATION/COLLATERAL_SLOTS  # new position collateral incl. costs
+TRADE_RISK=PORTFOLIO_RISK/MAX_UNPROTECTED
+ALLOCATION_POLICY='ALFA_TWO_RISK_SLOTS_V1'
 CAPITAL_KEY='v172_capital' 
 REFERENCE_MIN_TP=7.
 MIN_TP=REFERENCE_MIN_TP  # reference economics, NOT a new dollar target
@@ -249,7 +252,7 @@ def budget(book):
     # Portfolio collateral uses funded cash, capped by marked equity. Do not
     # spend unrealised gains; protected OPENs continue to reserve collateral.
     bal,mark=account_equity(book);capital=max(0.,min(bal,mark)) if math.isfinite(bal) and math.isfinite(mark) else 0.
-    return dict(deposit_usdt=capital,equity_usdt=mark if math.isfinite(mark) else None,balance_usdt=bal if math.isfinite(bal) else None,risk_pct=100*MAX_RISK/POSITION_MARGIN,risk_usd=min(MAX_RISK,capital),notional_usd=MAX_LEVERAGE*capital,max_leverage=float(MAX_LEVERAGE),min_leverage=MIN_LEVERAGE,max_positions=MAX_POSITIONS,position_margin_usdt=POSITION_MARGIN,max_trade_risk_usdt=MAX_RISK,risk_scale=RISK_SCALE,initial_balance_usdt=starting_balance(book))
+    return dict(deposit_usdt=capital,equity_usdt=mark if math.isfinite(mark) else None,balance_usdt=bal if math.isfinite(bal) else None,risk_pct=100*PORTFOLIO_RISK/TRADE_ALLOCATION,risk_usd=min(MAX_RISK,capital),notional_usd=MAX_LEVERAGE*capital,max_leverage=float(MAX_LEVERAGE),min_leverage=MIN_LEVERAGE,max_positions=MAX_POSITIONS,position_margin_usdt=POSITION_MARGIN,max_trade_risk_usdt=TRADE_RISK,portfolio_risk_usdt=PORTFOLIO_RISK,collateral_slots=COLLATERAL_SLOTS,risk_scale=RISK_SCALE,initial_balance_usdt=starting_balance(book))
 
 def funding_rate_reserve(c):
     f=float(c.get('funding_rate') or 0.)
@@ -301,7 +304,8 @@ def risk_slots(book,now,cap=None):
     cap=cap or budget(book);active=positions(book)
     unprotected=sum(locked_profit(a,now) is None for a in active)
     used,nom,margin=reservations(book,now)
-    free=int(unprotected==0 and len(active)<MAX_POSITIONS and used<=1e-8 and cap['risk_usd']>0 and nom<cap['notional_usd'] and margin<cap['deposit_usdt'])
+    room=(used<cap['risk_usd'] and nom<cap['notional_usd'] and margin<cap['deposit_usdt'])
+    free=max(0,min(MAX_UNPROTECTED-unprotected,MAX_POSITIONS-len(active))) if room else 0
     return dict(protected_count=len(active)-unprotected,unprotected_count=unprotected,free_slots=free)
 
 
@@ -318,7 +322,15 @@ def mark_risk_check(a,base,now):
 
 def recorded_scale(z):
     # A historical sizing without this marker is NOT retroactively a risk-15 trade.
-    k=(z or {}).get('risk_scale',1.)
+    z=z or {};k=z.get('risk_scale',1.)
+    # Reduced real quantities may fall below the frozen reference. Require
+    # the explicit policy marker and the matching reference-contract ratio.
+    if z.get('allocation_policy')==ALLOCATION_POLICY:
+        try:
+            ratio=float(z['contracts'])/float(z['reference_contracts'])
+            if isinstance(k,(int,float)) and math.isfinite(k) and 0<k<=3.+1e-10 and math.isclose(k,ratio,rel_tol=1e-9):return float(k)
+        except (KeyError,TypeError,ValueError,ZeroDivisionError,OverflowError):pass
+        return 1.
     return float(k) if isinstance(k,(int,float)) and math.isfinite(k) and 1.-1e-10<=k<=3.+1e-10 else 1.
 
 
@@ -327,6 +339,7 @@ def reference_sizing(z):
     k=recorded_scale(z)
     out={**z,**{f:z[f]/k for f in ('position_usdt','risk_usd','target_profit_usd','portfolio_reserved_risk_usd','contracts','v168_net_tp_usd','v168_margin_usd') if f in z},'risk_scale':1.}
     if 'deposit_usdt' in z:out['deposit_usdt']=min(REFERENCE_BALANCE,float(z['deposit_usdt'])) if z.get('sizing_policy')=='FIXED_100_RISK_CEILING' else z['deposit_usdt']/k
+    if z.get('allocation_policy')==ALLOCATION_POLICY:out['deposit_usdt']=float(z['reference_deposit_usdt'])
     if 'v171_risk_target' in z:out['v171_risk_target']=dna.RISK_TARGET
     if out.get('deposit_usdt',0)>0:
         out['effective_leverage']=out['position_usdt']/out['deposit_usdt']
@@ -369,8 +382,9 @@ def side_heat(c,book):
 
 def size(c,book,cap=None,*,research=False):
     """Evaluate the unchanged 100/5 reference economics, THEN size the same levels.
-    New quantity is at most 3x reference, 15 USDT stressed loss and actual free
-    margin at <=5x. A binding cap reduces quantity, never extends SL/TP.
+    Each new main position uses at most a third of funded collateral and half the
+    shared stressed-loss budget; shadow research retains standalone economics.
+    A binding cap reduces quantity, never extends SL/TP.
     """
     def fail(reason):c['alpha_execution_reason']=reason;return None
     if c.get('target_kind')=='SMC_PLACEHOLDER':return fail('SMC_NO_STRUCTURAL_TARGET')
@@ -379,8 +393,10 @@ def size(c,book,cap=None,*,research=False):
     cap=cap or budget(book); now=int(book.get('_v168_asof',0))
     used,nom,margin=reservations(book,now)
     if any(a['symbol']==c['symbol'] for a in positions(book)):return fail('V168_SYMBOL_BUSY')
-    # Exactly one unprotected risk; protected positions still consume margin/notional.
-    if len(positions(book))>=MAX_POSITIONS or any(locked_profit(a,now) is None for a in positions(book)) or used>1e-8:return fail('V168_ACTIVE_RISK_BUSY')
+    # Pending LIMITs reserve risk too. Protected positions keep margin/notional.
+    if research:
+        if len(positions(book))>=MAX_POSITIONS or any(locked_profit(a,now) is None for a in positions(book)) or used>1e-8:return fail('V168_ACTIVE_RISK_BUSY')
+    elif not risk_slots(book,now,cap)['free_slots']:return fail('V168_ACTIVE_RISK_BUSY')
     e,stop,tp,d=map(float,(c['entry'],c['stop'],c['tp'],c['risk']));s=int(c['side'])
     if not all(math.isfinite(x) and x>0 for x in (e,stop,tp,d)) or s not in (-1,1) or abs(s*(e-stop)-d)>1e-8*e:return fail('V168_INVALID_GEOMETRY')
     try:
@@ -399,14 +415,15 @@ def size(c,book,cap=None,*,research=False):
     # Existing positions consume portfolio room, not this trade's own allowance.
     # Margin plus stressed costs must fit both caps; no unrealised profit is spent.
     room=max(0.,cap['deposit_usdt']-margin)
-    allocation=min(POSITION_MARGIN,room)
+    allocation=min(TRADE_ALLOCATION,room) if research else min(POSITION_MARGIN,cap['deposit_usdt']/COLLATERAL_SLOTS,room)
+    risk_limit=min(MAX_RISK,cap['risk_usd']) if research else min(TRADE_RISK,cap['risk_usd']/MAX_UNPROTECTED,max(0.,cap['risk_usd']-used))
     nb=min(max(0.,cap['notional_usd']-nom),allocation/(1/lev+loss_cost/e))
     scale_target=float(cap.get('risk_scale',RISK_SCALE))
     if not math.isfinite(scale_target) or not 1.<=scale_target<=3.:return fail('INVALID_INPUT_OR_BUDGET')
     # Keep exactly the original dollar gates and quantity rounding on the old
     # 100 USDT / 5 USDT reference. Do not divide available margin by 3.
-    ref_cap=min(REFERENCE_BALANCE,allocation)
-    ref_nb=min(nb,MAX_LEVERAGE*ref_cap,ref_cap/(1/lev+loss_cost/e))
+    ref_cap=min(REFERENCE_BALANCE,allocation if research else cap['deposit_usdt'])
+    ref_nb=min(nb if research else MAX_LEVERAGE*ref_cap,MAX_LEVERAGE*ref_cap,ref_cap/(1/lev+loss_cost/e))
     ref,reason=contract_size(e,stop,min(REFERENCE_MAX_RISK,cap['risk_usd'],ref_cap),ref_nb,loss_cost/(e+stop),spec,require_contract=True,min_risk_budget=0.)
     if ref is None:return fail(reason)
     ref_planned=ref['reserve_usd'];ref_net_tp=ref['qty']*(s*(tp-e)-gain_cost)
@@ -414,34 +431,28 @@ def size(c,book,cap=None,*,research=False):
     if not research and c.get('v171_runner') and ref_net_tp<dna.minimum_tp(c)-1e-8:return fail('V171_NET_TP_LT_8' if dna.asset_class(c['symbol'])=='ALT' else 'V168_NET_TP_LT_7')
     if not research and c.get('v171_runner') and dna.full_risk_required(c) and ref_planned<dna.RISK_TARGET-1e-8:return fail('V171_FULL_RISK_UNAVAILABLE')
     if not research and ref_net_tp<REFERENCE_MIN_TP-1e-8:return fail('V168_NET_TP_LT_7')
-    # Original contract quantity is the admission reference. Use actual remaining
-    # room and cap the size increase; never require the 13.5/24 dollar thresholds.
-    if scale_target==1.:z=ref
-    else:
-        z,reason=contract_size(e,stop,min(MAX_RISK,cap['risk_usd']),nb,loss_cost/(e+stop),{**spec,'maxVol':min(float(spec.get('maxVol') or math.inf),ref['contracts']*scale_target)},require_contract=True,min_risk_budget=0.)
-        if z is None:return fail(reason)
-        if z['contracts']<ref['contracts']:z=ref  # reference was already proven legal
-    # v17.3: side heat. Never below the reference quantity (it is the proven-legal
-    # economics all fixed-dollar gates above were evaluated on), so only the
-    # up-scaled part (reference..3x) is trimmed. Research sizing is never trimmed.
+    # The reference proves signal eligibility, not the minimum funded size.
+    # No fallback to the reference when the real slot cannot afford it.
+    z,reason=contract_size(e,stop,risk_limit,nb,loss_cost/(e+stop),{**spec,'maxVol':min(float(spec.get('maxVol') or math.inf),ref['contracts']*scale_target)},require_contract=True,min_risk_budget=0.)
+    if z is None:return fail(reason)
+    if research and z['contracts']<ref['contracts']:z=ref
     heat_n,heat_m=(0,1.) if research else side_heat(c,book)
     if heat_m<=0.:return fail('V173_SIDE_HEAT_CAP')
-    if heat_m<1.-1e-12 and z['contracts']>ref['contracts']+1e-8:
-        step=float(z['contract_step']);want=max(ref['contracts'],math.floor(z['contracts']*heat_m/step+1e-9)*step)
-        if want<z['contracts']-1e-8:
-            z2,reason=contract_size(e,stop,min(MAX_RISK,cap['risk_usd']),nb,loss_cost/(e+stop),{**spec,'maxVol':min(float(spec.get('maxVol') or math.inf),want)},require_contract=True,min_risk_budget=0.)
-            if z2 is None:return fail(reason)
-            z=z2 if z2['contracts']>=ref['contracts']-1e-8 else ref
-    if z['contracts']+1e-8<ref['contracts'] or z['contracts']>ref['contracts']*scale_target+1e-8:return fail('BUDGET_ROUNDING_ERROR')
+    if heat_m<1.-1e-12:
+        step=float(z['contract_step']);want=math.floor(z['contracts']*heat_m/step+1e-9)*step
+        if want<=0:return fail('V173_SIDE_HEAT_CAP')
+        z,reason=contract_size(e,stop,risk_limit,nb,loss_cost/(e+stop),{**spec,'maxVol':min(float(spec.get('maxVol') or math.inf),want)},require_contract=True,min_risk_budget=0.)
+        if z is None:return fail(reason)
+    if z['contracts']>ref['contracts']*scale_target+1e-8:return fail('BUDGET_ROUNDING_ERROR')
     k=z['contracts']/ref['contracts'];planned=z['reserve_usd'];net_tp=z['qty']*(s*(tp-e)-gain_cost)
     target_risk=dna.RISK_TARGET*k
-    if planned>min(MAX_RISK,cap['risk_usd'])+1e-8:return fail('V172_RISK_OVER_15')
+    if planned>risk_limit+1e-8 or planned+used>cap['risk_usd']+1e-8:return fail('V172_RISK_OVER_15')
     trade_margin=z['notional']/lev+z['qty']*loss_cost
     if trade_margin>allocation+1e-8 or z['notional']+nom>cap['notional_usd']+1e-8 or trade_margin+margin>cap['deposit_usdt']+1e-8:return fail('V168_MARGIN')
     if spec.get('maxVol') is not None and z['contracts']>float(spec['maxVol'])+1e-8:return fail('BUDGET_ROUNDING_ERROR')
     activation=rehab.marker(c)
     if not research and activation and not rehab.matching_size({'contracts':z['contracts'],'contract_size':z['contract_size'],'risk_usd':z['risk_usd']},activation):return fail('V180_EXACT_QUANTITY_UNAVAILABLE')
-    return dict(**({'v171_risk_target':target_risk,'v171_risk_status':'FULL' if planned>=MAX_RISK*0.9-1e-8 else 'MARGIN_OR_CONTRACT_CAPPED'} if c.get('v171_runner') else {}),deposit_usdt=allocation,risk_pct=100*planned/allocation,max_leverage=float(MAX_LEVERAGE),position_usdt=z['notional'],risk_usd=z['risk_usd'],effective_leverage=z['notional']/allocation,target_profit_usd=z['qty']*s*(tp-e),portfolio_reserved_risk_usd=planned,contracts=z['contracts'],contract_size=z['contract_size'],contract_step=z['contract_step'],portfolio_capped=True,risk_scale=k,sizing_policy='FIXED_100_RISK_CEILING',reference_contracts=ref['contracts'],reference_planned_loss_usd=ref_planned,reference_net_tp_usd=ref_net_tp,v168_net_tp_usd=net_tp,v168_leverage=lev,v168_funding_reserve_rate=f,v168_margin_usd=z['notional']/lev,sl_pct=100*d/e,tp_pct=100*s*(tp-e)/e,side_heat_n=heat_n,side_heat_mult=heat_m)
+    return dict(**({'v171_risk_target':target_risk,'v171_risk_status':'FULL' if planned>=risk_limit*0.9-1e-8 else 'MARGIN_OR_CONTRACT_CAPPED'} if c.get('v171_runner') else {}),deposit_usdt=allocation,risk_pct=100*planned/allocation,max_leverage=float(MAX_LEVERAGE),position_usdt=z['notional'],risk_usd=z['risk_usd'],effective_leverage=z['notional']/allocation,target_profit_usd=z['qty']*s*(tp-e),portfolio_reserved_risk_usd=planned,contracts=z['contracts'],contract_size=z['contract_size'],contract_step=z['contract_step'],portfolio_capped=True,risk_scale=k,sizing_policy='FIXED_100_RISK_CEILING',**({} if research else {'allocation_policy':ALLOCATION_POLICY,'reference_deposit_usdt':ref_cap}),reference_contracts=ref['contracts'],reference_planned_loss_usd=ref_planned,reference_net_tp_usd=ref_net_tp,v168_net_tp_usd=net_tp,v168_leverage=lev,v168_funding_reserve_rate=f,v168_margin_usd=z['notional']/lev,sl_pct=100*d/e,tp_pct=100*s*(tp-e)/e,side_heat_n=heat_n,side_heat_mult=heat_m)
 
 def stop_floor(c):
     # Exchange contract metadata normally does not contain strategy stop floors.
@@ -749,9 +760,40 @@ def admit_market_replacement(sc,book,a,pick,now,cap):
     return record
 
 
+def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None):
+    selected=[]
+    for pick in ranked_candidates(eligible):
+        k=slot(pick['symbol'])
+        cap=budget(book)
+        free=risk_slots(book,now,cap)['free_slots']
+        if not free:
+            if replaceable is None or selected:break
+            if not market_beats_pending(pick,replaceable):break
+            record=admit_market_replacement(sc,book,replaceable,pick,now,cap)
+            if record is None:continue
+            limit_cancellations[replaceable['symbol']]=record
+            replaceable=None
+        else:
+            if book.get(k+'_active'):continue
+            actual=size(pick,book,cap)
+            if actual is None:continue
+            pick['sizing']=actual
+            meta=pick.get('v167_expected') or {}
+            meta.update(net_tp_usd=actual['v168_net_tp_usd'],planned_loss_usd=actual['portfolio_reserved_risk_usd'])
+            if not pick.get('v171_runner') and isinstance(meta.get('p_fill'),(float,int)) and isinstance(meta.get('expected_r'),(float,int)):
+                meta['expected_usd']=meta['p_fill']*actual['risk_usd']*meta['expected_r']
+            sc._advance_single_slot(k,sc._slot_group(pick['cluster']),{'instruments':[pick]},book,now_ms=now,budget=cap)
+            if not book.get(k+'_active'):continue
+        selected.append(pick)
+        book['admissions']=book.get('admissions',0)+1
+        diag[pick['symbol']]['entry_routes'][pick['v167_route']]='SELECTED'
+        gate.record_pick(book,pick,now)
+        if len(selected)>=MAX_UNPROTECTED:break
+    return selected
+
+
 def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None):
     now=int(state['updated_ts']);book.setdefault('started_ts',now)
-    previous_scan=book.get('last_run_ts',-1)
     if book.get('last_run_ts',-1)>=now:raise ValueError('Non-monotonic v16.8 time')
     specs={s['symbol']:s for s in sc.INSTRUMENTS};specs.update({r['symbol']:sc.instrument_spec(r['symbol']) for r in state['instruments'] if r['symbol'] not in specs});book['_v167_slots']=universe.slots(book,[slot(s['symbol']) for s in sc.INSTRUMENTS]);book['_v168_asof']=now
     book['consumed_signals']={k:v for k,v in book.get('consumed_signals',{}).items() if 0<=now-v<DAY}
@@ -766,25 +808,14 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
             for k in ('funding_events','funding_data_status','funding_history_incomplete'):base.pop(k,None)
             base.update(fund)
         data[sym]=(base,raw.get('_alpha_candidates',[]),*[closed_prefix(prev.bars(sc,row.get('_potential_series',{}).get(tf,row.get(k,[]))),step,now) for k,step,tf in (('candles_1m',60000,'Min1'),('candles_5m',300000,'Min5'),('candles_15m',900000,'Min15'),('_trend_h1',3600000,'Min60'),('_trend_h4',14400000,'Hour4'))])
-    # Preserve existing OPENs and at most one compatible LIMIT. A pending
-    # order already admitted beside a protected OPEN is not cancelled simply
-    # because another position exists. Only previously verified locks authorize
-    # such a carried reservation. No retroactive cancellation of eligible fills.
+    # Carry legitimate OPENs and LIMITs into the next chronological scan.
+    # Never discard an admitted reservation merely because a second slot exists.
     existing=positions(book)
     # v17.6: an already resting LIMIT is only ever shortened to the lifetime cap (chronological fills are kept).
     gate.cap_pending_expiry(existing,now)
     # v17.6: fresh public order-flow snapshots (spread / book / trade imbalance), same freshness rule as the research flow.
     flow_snaps={sym:flow_fresh((flow or {}).get(sym),now) for sym in data}
     gate.observe(book,flow_snaps,now)
-    open_existing=[a for a in existing if a.get('phase')!='PENDING_LIMIT']
-    keep=None
-    if not open_existing or all(locked_profit(a,previous_scan) is not None for a in open_existing):
-        compatible=[a for a in existing if a.get('phase')=='PENDING_LIMIT' and old_evidence(a) and not a.get('v1715_thesis') and a.get('symbol') in universe.ACTIVE_SYMBOLS and compatible_reservation(a)]
-        if compatible:keep=min(compatible,key=lambda a:(a.get('placed_ts',0),a['symbol']))
-    for a in existing:
-        if a.get('phase')=='PENDING_LIMIT' and a is not keep:
-            k=slot(a['symbol']);book.setdefault('v1712_restore_cancelled',[]).append({'reason':'ADMIN_RESTORE_SINGLE_RISK','quality':'ADMIN_CANCEL','ts':now,'record':deepcopy(a)})
-            book[k+'_active']=None
     selected_manual,manual_results=manual.prepare_requests(book,manual_requests,now,positions(book),rows(book,'_history')) if manual_requests else ({},{})
     # Advance OPENs before PENDING_LIMIT, regardless of symbol order.
     for sym in sorted(data,key=lambda sym:bool((book.get(slot(sym)+'_active') or {}).get('phase')=='PENDING_LIMIT')):
@@ -800,18 +831,17 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
             sc._advance_single_slot(k,sc._slot_group(base['cluster']),{'instruments':[deepcopy(base)]},book,now_ms=now,advance_only=True,manual_request=req_for_sym if (req_for_sym and req_for_sym.get('kind')!='CANCEL_PENDING') else None)
             a=book.get(k+'_active')
             if a:mark_risk_check(a,base,now)
-    # If a carried LIMIT is still unfilled and protection can no longer be
-    # verified, cancel it NOW, after chronological advancement. A fill already
-    # modeled in the elapsed interval is never erased. Existing OPENs drain.
-    active_now=positions(book)
-    if any(a.get('phase')!='PENDING_LIMIT' and locked_profit(a,now) is None for a in active_now):
-        for a in active_now:
-            if a.get('phase')=='PENDING_LIMIT':
-                k=slot(a['symbol']);book.setdefault('v1712_restore_cancelled',[]).append({'reason':'ADMIN_PROFIT_LOCK_UNVERIFIED','quality':'ADMIN_CANCEL','ts':now,'record':deepcopy(a)})
-                book[k+'_active']=None
     # Chronological fills and expiry were resolved before these decisions.
     # Administrative cancellation is not a closed trade or a historical fill label.
     limit_cancellations={}
+    # Cancel only excess, provably still-unfilled reservations after advancement.
+    # If a verified lock lapses, already filled positions continue to be managed.
+    for a in sorted(positions(book),key=lambda a:(a.get('placed_ts',0),a['symbol']),reverse=True):
+        if a.get('phase')!='PENDING_LIMIT' or a['symbol'] not in data:continue
+        incompatible=not (old_evidence(a) and not a.get('v1715_thesis') and a['symbol'] in universe.ACTIVE_SYMBOLS and compatible_reservation(a))
+        excess=risk_slots(book,now)['unprotected_count']>MAX_UNPROTECTED
+        if (incompatible or excess) and pending_priority.safe_pending(a,data[a['symbol']][0],now):
+            limit_cancellations[a['symbol']]=cancel_pending(book,a,now,'LIMIT_INCOMPATIBLE_POLICY' if incompatible else 'LIMIT_RISK_SLOTS_CAP')
     for a in positions(book):
         if a.get('phase')!='PENDING_LIMIT':continue
         req_for_sym=selected_manual.get(a['symbol'])
@@ -829,7 +859,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
             limit_cancellations[a['symbol']]=cancel_pending(book,a,now,reason,**info)
     replaceable=None;candidate_book=book
     remaining=[a for a in positions(book) if a.get('phase')=='PENDING_LIMIT']
-    if allow_new and len(remaining)==1:
+    if allow_new and len(remaining)==1 and not risk_slots(book,now)['free_slots']:
         a=remaining[0]
         if a['symbol'] in data and pending_priority.safe_pending(a,data[a['symbol']][0],now):
             trial=replacement_book(book,a)
@@ -1033,8 +1063,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
                 c['sizing']=actual;meta.update(expected_usd=meta['p_fill']*actual['risk_usd']*meta['expected_r'],net_tp_usd=actual['v168_net_tp_usd'],planned_loss_usd=actual['portfolio_reserved_risk_usd']);c['rank_score']=quality_rank(c)[1];option['decision_rank']=list(quality_rank(c));pool.append(c);route_diag[name]='ELIGIBLE'
             d['target_options']=sorted(d['target_options'],key=lambda o:(bool(o.get('research_only')),not bool(o.get('eligible') and o.get('money_ok')),not bool(o.get('money_ok')),tuple(-v for v in decision.option_rank(o)),o.get('rr') or math.inf))[:64]
         d['rejections']=list(dict.fromkeys(d['rejections']))[:12]
-    # At most ONE new reservation per cycle. Order type never precedes quality.
-    selected=None
+    # Fill up to two available risk slots. Order type never precedes quality.
     free=bool(risk_slots(book,now,cap)['free_slots'])
     _,_q_start,_q_end=_quiet_hours_window()
     quiet_hours=is_quiet_hours(now)
@@ -1051,26 +1080,13 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
         for sym,items in gate_report.items():diag.setdefault(sym,{})['v176_gate']=items
         eligible,p_report=v175.filter_pool(eligible,state.get('btc_macro'),book,now)
         for sym,items in p_report.items():diag.setdefault(sym,{})['v175_pressure']=items
-    for pick in ranked_candidates(eligible):
-        k=slot(pick['symbol'])
-        if replaceable is not None and not free:
-            # Compare fresh MARKET and LIMIT candidates on the same hypothetical
-            # free slot, and the still-valid resting LIMIT on its saved rank.
-            # No LIMIT-to-LIMIT replacement is introduced by this patch.
-            if not market_beats_pending(pick,replaceable):break
-            record=admit_market_replacement(sc,book,replaceable,pick,now,cap)
-            if record is None:continue
-            limit_cancellations[replaceable['symbol']]=record
-        else:
-            sc._advance_single_slot(k,sc._slot_group(pick['cluster']),{'instruments':[pick]},book,now_ms=now,budget=cap)
-            if not book.get(k+'_active'):continue
-        selected=pick;book['admissions']=book.get('admissions',0)+1;diag[pick['symbol']]['entry_routes'][pick['v167_route']]='SELECTED';gate.record_pick(book,pick,now);break
+    selected=admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable)
     for sym,record in limit_cancellations.items():
         diag.setdefault(sym,{})['limit_cancelled']={k:record[k] for k in ('reason','ts','entry','replacement_symbol','distance_r','distance_atr') if k in record}
 
     # Fair bounded probe allocation: one per policy per symbol and no duplicate episode.
     for c in quota.fair_candidates(watch_pool,RESEARCH_ROUTES):
-        if c is not selected:probe_start(book,c,now)
+        if all(c is not pick for pick in selected):probe_start(book,c,now)
     if allow_new and not quiet_hours and paired.enabled():
         paired.register_candidates(book,selected,quota.fair_candidates(watch_pool,RESEARCH_ROUTES),now)
     book['last_run_ts']=now;book['cycles']=book.get('cycles',0)+1
@@ -1094,7 +1110,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
     for a in active:
         if a.get('phase')!='PENDING_LIMIT':update_reversal_risk(a,state.get('btc_macro'),now,inst=next((x for x in (state.get('instruments') or []) if x.get('symbol')==a.get('symbol')),None))
         diag.setdefault(a['symbol'],{}).update(disposition='PENDING_LIMIT' if a['phase']=='PENDING_LIMIT' else 'IN_TRADE',route=a.get('v167_route'),expected=a.get('v167_expected'))
-    summary=dict(mode='PAPER_SEPARATE_ACCOUNT',started_ts=book['started_ts'],asof_ts=now,cycles=book['cycles'],initial_deposit=starting_balance(book),balance_usdt=bal,equity_usdt=eq,realised_usdt=net,policy_realised_usdt=net-float(book.get(CAPITAL_KEY,{}).get('pre_upgrade_realised_usdt',0.)),capital_migration=dict(book.get(CAPITAL_KEY,{})),trades=n,wins=wins,wr_pct=100*wins/n if n else None,pf=gp/gl if gl else None,scan_mdd_usdt=book['mdd'],reserved_usdt=used,risk_budget_usdt=cap['risk_usd'],risk_policy='V168_SINGLE_RISK',max_positions=MAX_POSITIONS,max_unprotected=MAX_UNPROTECTED,position_margin_usdt=POSITION_MARGIN,max_trade_risk_usdt=MAX_RISK,**slots,free_margin_usdt=max(0.,cap['deposit_usdt']-margin),reserved_notional_usdt=nom,margin_used_usdt=margin,notional_cap_usdt=cap['notional_usd'],over_cap=slots['unprotected_count']>MAX_UNPROTECTED or len(active)>MAX_POSITIONS or used>cap['risk_usd']+1e-6 or nom>cap['notional_usd']+1e-6 or margin>cap['deposit_usdt']+1e-6,open_count=len(active),open_positions=[{**{k:a.get(k) for k in ('symbol','side','entry','stop','tp','phase','pnl_usd','v167_route','v167_expected','v168_tp_band','v168_barrier_count','v171_runner','v171_asset_class','v171_entry','v171_locked','v177_two_step_limit','v177_limit_stage','v177_distal_entry','v177_prox_entry','v177_prox_risk','v177_repriced_ts','v177_reversal_risk','v177_reversal_risk_ts')},'planned_loss_usd':exposure(a,now)[0],'locked_profit_usd':locked_profit(a,now),'net_tp_usd':a['sizing']['v168_net_tp_usd']} for a in active],recent_closed=sorted(hist,key=lambda h:h['closed_ts'],reverse=True)[:3],weekly_closed_usdt=sum(h['net_usd'] for h in hist if h['closed_ts']>=cut) if covered else None,weekly_full=covered and book['started_ts']<=cut,v168=diag,shadow_open=len(book.get('v168_probes',{})),shadow_closed=len(book.get('v168_probe_history',[])),allow_new=allow_new,quiet_hours_active=quiet_hours,quiet_hours_window=f'{_q_start:02d}:00-{_q_end:02d}:00 Europe/Kyiv',admissions=book.get('admissions',0),extra_spread_bps=4)
+    summary=dict(mode='PAPER_SEPARATE_ACCOUNT',started_ts=book['started_ts'],asof_ts=now,cycles=book['cycles'],initial_deposit=starting_balance(book),balance_usdt=bal,equity_usdt=eq,realised_usdt=net,policy_realised_usdt=net-float(book.get(CAPITAL_KEY,{}).get('pre_upgrade_realised_usdt',0.)),capital_migration=dict(book.get(CAPITAL_KEY,{})),trades=n,wins=wins,wr_pct=100*wins/n if n else None,pf=gp/gl if gl else None,scan_mdd_usdt=book['mdd'],reserved_usdt=used,risk_budget_usdt=cap['risk_usd'],risk_policy='V168_TWO_RISK_SLOTS',max_positions=MAX_POSITIONS,max_unprotected=MAX_UNPROTECTED,position_margin_usdt=POSITION_MARGIN,max_trade_risk_usdt=TRADE_RISK,portfolio_risk_usdt=PORTFOLIO_RISK,**slots,free_margin_usdt=max(0.,cap['deposit_usdt']-margin),reserved_notional_usdt=nom,margin_used_usdt=margin,notional_cap_usdt=cap['notional_usd'],over_cap=slots['unprotected_count']>MAX_UNPROTECTED or len(active)>MAX_POSITIONS or used>cap['risk_usd']+1e-6 or nom>cap['notional_usd']+1e-6 or margin>cap['deposit_usdt']+1e-6,open_count=len(active),open_positions=[{**{k:a.get(k) for k in ('symbol','side','entry','stop','tp','phase','pnl_usd','v167_route','v167_expected','v168_tp_band','v168_barrier_count','v171_runner','v171_asset_class','v171_entry','v171_locked','v177_two_step_limit','v177_limit_stage','v177_distal_entry','v177_prox_entry','v177_prox_risk','v177_repriced_ts','v177_reversal_risk','v177_reversal_risk_ts')},'planned_loss_usd':exposure(a,now)[0],'locked_profit_usd':locked_profit(a,now),'net_tp_usd':a['sizing']['v168_net_tp_usd']} for a in active],recent_closed=sorted(hist,key=lambda h:h['closed_ts'],reverse=True)[:3],weekly_closed_usdt=sum(h['net_usd'] for h in hist if h['closed_ts']>=cut) if covered else None,weekly_full=covered and book['started_ts']<=cut,v168=diag,shadow_open=len(book.get('v168_probes',{})),shadow_closed=len(book.get('v168_probe_history',[])),allow_new=allow_new,quiet_hours_active=quiet_hours,quiet_hours_window=f'{_q_start:02d}:00-{_q_end:02d}:00 Europe/Kyiv',admissions=book.get('admissions',0),extra_spread_bps=4)
     summary['v178_paired_entry']=paired.summary(book)
     summary['v179_setup_optimizer']=optimizer.summary(book,ROUTES,now)
     summary['v180_rehabilitation']=rehab.summary(book,ROUTES,rows(book,'_history'),now)
@@ -1108,7 +1124,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
     summary['asset_stats']=universe.asset_stats(book,hist)
     summary['close_origin_stats']=manual.origin_stats(book,hist,n,wins,net)
     summary['manual_results']=manual.finalize_requests(book,manual_requests,manual_results,rows(book,'_history'),now,unfilled=rows(book,'_unfilled')) if manual_requests else []
-    summary['strategy_version']='V1712_RESTORED_SINGLE_RISK_LOCK'
+    summary['strategy_version']='V1712_TWO_RISK_SLOTS'
     summary['v176_gate']=gate.summary(book)
     summary['v175_pressure']=v175.summary(book,state.get('btc_macro'),now)
     summary['money_scale']=RISK_SCALE

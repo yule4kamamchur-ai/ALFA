@@ -246,5 +246,154 @@ class LedgerRecoveryRegressionTests(unittest.TestCase):
             self.assertFalse((root / 'current').is_symlink())
 
 
+
+class TwoRiskSlotsTests(unittest.TestCase):
+    NOW = 1800000000000
+
+    def setUp(self):
+        import mexc_profit_v168 as policy
+        self.p = policy
+        self.book = {'_v168_asof': self.NOW,
+                     '_v167_slots': [policy.slot(sym) for sym in policy.universe.ACTIVE_SYMBOLS]}
+        self.env = patch.dict(os.environ, {'BZU_SIDE_HEAT': 'true', 'BZU_SIDE_HEAT_STEPS': '1,0.5'})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def candidate(self, symbol, side=1, order='MARKET', score=1):
+        return dict(symbol=symbol, side=side, entry=100., stop=100.-side*2.,
+                    tp=100.+side*6., risk=2., tick=.01, rr=3., order_type=order,
+                    contract_spec=dict(contractSize=.01, volUnit=1, minVol=1, maxVol=10000, maxLeverage=5),
+                    fee_rate=.0005, slippage_rate=.0002, v168=True, status='READY',
+                    cluster='CRYPTO', cluster_ua='Крипто', short=symbol, label=symbol,
+                    fee_tag='PAPER', mexc_url='', side_ua=str(side), setup='TEST',
+                    setup_ua='TEST', price=100., score=score, alpha_profile=self.p.PROFILE,
+                    signal_id='sig:'+symbol, v167_route='TEST', v167_expected={'expected_usd': score})
+
+    def put(self, c, phase='OPEN', sizing=None):
+        z = sizing if sizing is not None else self.p.size(c, self.book)
+        self.assertIsNotNone(z, c.get('alpha_execution_reason'))
+        a = dict(c, sizing=z, phase=phase, initial_stop=c['stop'],
+                 opened_ts=self.NOW-180000 if phase=='OPEN' else None,
+                 placed_ts=self.NOW-180000, expires_ts=self.NOW+120000,
+                 stop_effective_ts=self.NOW-60000, processed_until_ts=self.NOW,
+                 quality='OBSERVED_M1', funding_status=self.p.GOOD_FUND, funding_r=0.,
+                 v168_checked_ts=self.NOW, v168_checked_quote_ts=self.NOW,
+                 v168_checked_quote=105. if c['side']==1 else 95., pnl_usd=0.)
+        self.book[self.p.slot(c['symbol'])+'_active'] = a
+        return a
+
+    def test_two_slots_and_aggregate_cap(self):
+        p, b = self.p, self.book
+        self.assertEqual(p.risk_slots(b,self.NOW)['free_slots'],2)
+        first = self.put(self.candidate('LINK_USDT'))
+        second = self.put(self.candidate('SOL_USDT',-1), 'PENDING_LIMIT')
+        for a in (first, second):
+            self.assertLessEqual(a['sizing']['deposit_usdt'],100./3)
+            self.assertLessEqual(a['sizing']['portfolio_reserved_risk_usd'],7.5)
+            self.assertTrue(p.compatible_reservation(a))
+        r,n,m = p.reservations(b,self.NOW)
+        self.assertLessEqual(r,15.)
+        self.assertLessEqual(n,500.)
+        self.assertLessEqual(m,100.)
+        self.assertEqual(p.risk_slots(b,self.NOW)['unprotected_count'],2)
+        self.assertIsNone(p.size(self.candidate('SUI_USDT'),b))
+
+    def test_protection_releases_only_risk_and_requires_fresh_net_profit(self):
+        p,b = self.p,self.book
+        first = self.put(self.candidate('LINK_USDT'))
+        self.put(self.candidate('SOL_USDT',-1))
+        initial = p.reservations(b,self.NOW)
+        first.update(stop=100.,be_armed=True)
+        self.assertIsNone(p.locked_profit(first,self.NOW))
+        first.update(stop=102.,v168_checked_ts=self.NOW-120000)
+        self.assertIsNone(p.locked_profit(first,self.NOW))
+        first.update(v168_checked_ts=self.NOW)
+        self.assertGreater(p.locked_profit(first,self.NOW),0)
+        after = p.reservations(b,self.NOW)
+        self.assertLess(after[0],initial[0])
+        self.assertEqual(after[1:],initial[1:])
+        self.assertEqual(p.risk_slots(b,self.NOW)['free_slots'],1)
+        # Third collateral slice permits a fresh risk after verified protection.
+        extra = self.put(self.candidate('SUI_USDT',-1))
+        self.assertEqual(len(p.positions(b)),3)
+        self.assertLessEqual(p.reservations(b,self.NOW)[2],100.)
+        self.assertEqual(p.risk_slots(b,self.NOW)['unprotected_count'],2)
+        self.assertIsNone(p.size(self.candidate('LTC_USDT'),b))
+        # A stale lock can never grant more capacity; existing fills survive.
+        first['v168_checked_ts']=self.NOW-120000
+        self.assertEqual(p.risk_slots(b,self.NOW)['unprotected_count'],3)
+        self.assertEqual(p.risk_slots(b,self.NOW)['free_slots'],0)
+
+    def test_legacy_margin_and_reference_gates(self):
+        p,b = self.p,self.book
+        c=self.candidate('LINK_USDT')
+        z=p.size(c,b,research=True)
+        self.assertIsNotNone(z)
+        a=self.put(c,sizing=z)
+        before=dict(a['sizing'])
+        a.update(be_armed=True,stop=102.)
+        self.assertIsNone(p.size(self.candidate('SOL_USDT',-1),b))
+        self.assertEqual(a['sizing'],before)
+
+    def test_actual_same_cycle_admission_and_no_duplicate(self):
+        import mexc_multi_scanner as sc
+        p,b=self.p,self.book
+        candidates=[self.candidate('LINK_USDT',score=10),
+                    self.candidate('LINK_USDT',score=9),
+                    self.candidate('SOL_USDT',-1,order='LIMIT',score=8),
+                    self.candidate('NEAR_USDT',score=7)]
+        for c in candidates:
+            c['sizing']=p.size(c,b)
+        diag={c['symbol']:{'entry_routes':{}} for c in candidates}
+        selected=p.admit_ranked(sc,b,candidates,self.NOW,diag,{},None)
+        self.assertEqual([c['symbol'] for c in selected],['LINK_USDT','SOL_USDT'])
+        self.assertEqual(b['admissions'],2)
+        self.assertEqual(p.risk_slots(b,self.NOW)['free_slots'],0)
+        self.assertEqual(b[p.slot('SOL_USDT')+'_active']['phase'],'PENDING_LIMIT')
+        self.assertEqual(len(p.positions(b)),2)
+
+    def test_same_side_heat_and_protected_extra_entry(self):
+        p,b=self.p,self.book
+        c=self.candidate('LINK_USDT')
+        first=self.put(c)
+        second=self.put(self.candidate('SOL_USDT'))
+        self.assertLess(second['sizing']['position_usdt'],first['sizing']['position_usdt'])
+        self.assertEqual(second['sizing']['side_heat_mult'],.5)
+        self.assertIsNone(p.size(self.candidate('NEAR_USDT',-1),b))
+        first.update(stop=102.,be_armed=True)
+        extra=p.size(self.candidate('NEAR_USDT',-1),b)
+        self.assertIsNotNone(extra)
+        self.put(self.candidate('NEAR_USDT',-1),sizing=extra)
+        self.assertEqual(len(p.positions(b)),3)
+        self.assertEqual(p.risk_slots(b,self.NOW)['unprotected_count'],2)
+        self.assertLessEqual(p.reservations(b,self.NOW)[2],100.)
+
+    def test_two_resting_limits_survive_next_cycle_missing_market_data(self):
+        import mexc_multi_scanner as sc
+        p,b=self.p,self.book
+        first=self.put(self.candidate('LINK_USDT',order='LIMIT'),'PENDING_LIMIT')
+        second=self.put(self.candidate('SOL_USDT',-1,order='LIMIT'),'PENDING_LIMIT')
+        b['last_run_ts']=self.NOW
+        summary=p.update(sc,b,{'updated_ts':self.NOW+120000,'instruments':[]},{},allow_new=False)
+        self.assertEqual(summary['max_unprotected'],2)
+        self.assertEqual(summary['unprotected_count'],2)
+        self.assertIs(b[p.slot('LINK_USDT')+'_active'],first)
+        self.assertIs(b[p.slot('SOL_USDT')+'_active'],second)
+        self.assertEqual(summary['trades'],0)
+
+    def test_reference_gate_unchanged_and_sub_reference_size_compatible(self):
+        p,b=self.p,self.book
+        weak=self.candidate('LINK_USDT');weak['tp']=103.6;weak['rr']=1.8;weak['fee_rate']=.005
+        self.assertIsNone(p.size(weak,b))
+        self.put(self.candidate('SOL_USDT'))
+        c=self.candidate('LINK_USDT')
+        z=p.size(c,b)
+        self.assertIsNotNone(z,c.get('alpha_execution_reason'))
+        self.assertLess(z['risk_scale'],1.)
+        self.assertAlmostEqual(p.reference_sizing(z)['deposit_usdt'],100.)
+        self.assertGreaterEqual(p.reference_sizing(z)['v168_net_tp_usd'],7.)
+        self.assertTrue(p.compatible_reservation({'sizing':z}))
+
+
 if __name__ == '__main__':
     unittest.main()

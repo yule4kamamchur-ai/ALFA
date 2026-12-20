@@ -131,11 +131,16 @@ def register(book,c,now,source='INDEPENDENT',active=None):
 def register_candidates(book,selected,candidates,now):
     b=_book(book)
     b['seen']={k:v for k,v in b['seen'].items() if now-v<7*DAY or k in b['active']}
-    n=int(bool(selected and register(book,selected,now,'SELECTED',book.get('v168_'+selected['symbol'].lower()+'_active'))))
+    selected=selected if isinstance(selected,list) else ([selected] if selected else [])
+    selected_ids={id(c) for c in selected}
+    n=0
+    for c in selected:
+        if n>=MAX_NEW or len(b['active'])>=MAX_ACTIVE:break
+        if register(book,c,now,'SELECTED',book.get('v168_'+c['symbol'].lower()+'_active')):n+=1
     if not opt.enabled():
         for c in candidates:
             if n>=MAX_NEW or len(b['active'])>=MAX_ACTIVE:break
-            if c is not selected and register(book,c,now):n+=1
+            if id(c) not in selected_ids and register(book,c,now):n+=1
         return
     # Balance research capacity by route, preserving the existing within-route
     # ranking. This affects only shadow registration, never the primary pool.
@@ -143,7 +148,7 @@ def register_candidates(book,selected,candidates,now):
     counts=Counter(p['route'] for p in list(b['active'].values())+b['results'])
     buckets={}
     for c in candidates:
-        if c is not selected and c.get('_v178_pair_sizing') and c.get('v178_origin'):
+        if id(c) not in selected_ids and c.get('_v178_pair_sizing') and c.get('v178_origin'):
             buckets.setdefault(c['v167_route'],deque()).append(c)
     while buckets and n<MAX_NEW and len(b['active'])<MAX_ACTIVE:
         route=min(buckets,key=lambda r:(counts[r],r))
