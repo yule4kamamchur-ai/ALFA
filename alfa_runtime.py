@@ -47,7 +47,7 @@ PROFILE = {
     'BZU_V174_GEOMETRY_TREND': 'false',
     'BZU_V173_QUALITY': 'false',
     'BZU_PAPER_FINANCIAL_RESET': 'false',
-    'BZU_V172_LOCAL_EXIT_MODE': 'SHADOW',
+    'BZU_V172_LOCAL_EXIT_MODE': 'PAPER',
     'BZU_V172_1R_BE_LIVE': 'true',  # internal PAPER lifecycle mode, not exchange execution
     'BZU_V171_STRICT_RISK': 'false',
     'BZU_V170_CONFLUENCE': 'true',
