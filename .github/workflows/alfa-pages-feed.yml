@@ -1,0 +1,86 @@
+name: ALFA read-only Pages feed
+on:
+  workflow_run:
+    workflows: ['ALFA PAPER market cycle']
+    types: [completed]
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: alfa-pages-public-feed
+  cancel-in-progress: false
+jobs:
+  build:
+    if: >-
+      github.repository == 'yule4kamamchur-ai/ALFA' &&
+      github.repository_id == '1503999681' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.repository.private == false &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'workflow_dispatch' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.id == 1503999681))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - name: Read only the already-public ALFA runtime branch
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: alfa-runtime
+          path: published-runtime
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Prepare a bounded ALFA-only public artifact
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib, time
+          # This is the exact already-public snapshot, never memory or ledger.
+          source = pathlib.Path('published-runtime/state/multi_scanner_state.json')
+          if source.is_symlink() or not source.is_file() or not 0 < source.stat().st_size <= 4 * 1024 * 1024:
+              raise SystemExit('Missing or oversized ALFA public snapshot')
+          payload = source.read_bytes()
+          d = json.loads(payload)
+          m, h, a = d.get('main_summary', {}), d.get('health', {}), d.get('alfa_runtime', {})
+          ts = d.get('updated_ts')
+          now = int(time.time() * 1000)
+          if not (a.get('project') == 'ALFA' and a.get('mode') == 'PAPER' and a.get('schema') == 1
+                  and d.get('main_status') == 'OK' and d.get('exchange') == 'MEXC'
+                  and d.get('main_profile') == 'V168_PROFIT_5_7' and m.get('mode') == 'PAPER_SEPARATE_ACCOUNT'
+                  and m.get('initial_deposit') == 100 and d.get('manual_control', {}).get('mode') == 'DISABLED'
+                  and type(ts) is int and m.get('asof_ts') == ts and now - 300000 <= ts <= now + 120000
+                  and h.get('status') in ('OK', 'DEGRADED') and h.get('fresh_quotes', 0) > 0
+                  and h.get('fresh_analysis_count', 0) > 0):
+              raise SystemExit('Unverified or stale ALFA PAPER public snapshot')
+          out = pathlib.Path('pages-artifact')
+          feed = out / 'feed'
+          snapshots = feed / 'snapshots'
+          snapshots.mkdir(parents=True, exist_ok=False)
+          (snapshots / f'{ts}.json').write_bytes(payload)
+          (feed / 'multi_scanner_state.json').write_bytes(payload)
+          (feed / 'latest.json').write_text(json.dumps({'project':'ALFA','mode':'PAPER','schema':1,'revision':ts,
+              'updated_ts':ts,'snapshot':f'snapshots/{ts}.json'}, separators=(',',':')), encoding='utf-8')
+          (out / '.nojekyll').write_text('', encoding='utf-8')
+          (out / 'index.html').write_text('<!doctype html><meta charset="utf-8"><meta name="robots" content="noindex,nofollow"><title>ALFA public feed</title><p>ALFA PAPER: <a href="https://yule4kamamchur-ai.github.io/ALFA-PAPER/">відкрити дашборд</a>.</p>', encoding='utf-8')
+          print('Validated ALFA generation:', ts)
+          PY
+      - name: Upload only the public feed artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: pages-artifact
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy independent read-only feed
+        id: deployment
+        uses: actions/deploy-pages@v4
