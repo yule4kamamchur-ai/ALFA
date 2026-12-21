@@ -24,6 +24,7 @@ jobs:
       github.event.repository.private == false &&
       inputs.bootstrap == false &&
       github.event_name == 'workflow_dispatch'
+    environment: shadow-log-solo-delivery
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -48,15 +49,17 @@ jobs:
       - name: Mint repository-scoped private Shadow installation token
         id: shadow_app_token
         if: ${{ success() && inputs.persist }}
-        uses: actions/create-github-app-token@v2
+        continue-on-error: true
+        uses: actions/create-github-app-token@29824e69f54612133e76f7eaac726eef6c875baf # v2.2.1
         with:
           app-id: ${{ vars.ALFA_SHADOW_APP_ID }}
           private-key: ${{ secrets.ALFA_SHADOW_APP_PRIVATE_KEY }}
           owner: yule4kamamchur-ai
           repositories: ALFA-SHADOW-LOG
+          permission-contents: write
       - name: Verify private A/B/C checkpoint and App installation scope
         id: shadow_prepare
-        if: ${{ success() && inputs.persist }}
+        if: ${{ success() && inputs.persist && steps.shadow_app_token.outcome == 'success' }}
         continue-on-error: true
         env:
           ALFA_SHADOW_SINK_TOKEN: ${{ steps.shadow_app_token.outputs.token }}
