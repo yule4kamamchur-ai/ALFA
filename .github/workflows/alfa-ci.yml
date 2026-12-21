@@ -22,3 +22,7 @@ jobs:
           python-version: '3.12'
       - name: Verify local ALFA entry point and persistence on generated fixtures
         run: python3 -m unittest -v test_alfa_runtime
+      - name: Verify detached ALFA source receipt on local fixtures
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 -m unittest -v test_native_source_receipt

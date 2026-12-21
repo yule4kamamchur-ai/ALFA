@@ -58,4 +58,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ALFA_PERSIST: 'true'
+          ALFA_SOURCE_CHECK_RUN_ID: ${{ job.check_run_id }}
         run: bash ops/alfa_private_git.sh persist

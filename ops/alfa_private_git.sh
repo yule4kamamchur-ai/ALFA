@@ -75,7 +75,13 @@ case "${1:-}" in
       -c core.hooksPath=/dev/null commit --quiet -m 'ALFA PAPER: persist verified state [skip ci]'
     # One normal fast-forward reference update. Never force or rewrite history.
     assert_public
-    git -C "$ALFA_TRANSPORT" push --atomic origin "HEAD:$branch"
+    # Detached proof candidate; this literal OFF cannot be enabled by inputs/env.
+    # A separately reviewed version would have to arm both this and the exact single-run pin.
+    if false && [ "$(type -t git)" = file ] && [ "$(command -v git)" = /usr/bin/git ]; then
+      python3 ops/alfa_source_receipt.py "$ALFA_TRANSPORT" "$branch"
+    else
+      git -C "$ALFA_TRANSPORT" push --atomic origin "HEAD:$branch"
+    fi
     ;;
   *) echo 'Expected restore or persist' >&2; exit 2;;
 esac
