@@ -444,6 +444,93 @@ class TwoRiskSlotsTests(unittest.TestCase):
         self.assertEqual(b[p.slot('SOL_USDT')+'_active']['phase'],'PENDING_LIMIT')
         self.assertEqual(len(p.positions(b)),2)
 
+    def test_night_guard_primary_market_and_limit(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        import mexc_multi_scanner as sc
+        p,b=self.p,self.book
+        def ts(hour,minute=0):
+            return int(datetime(2026,12,22,hour,minute,tzinfo=ZoneInfo('Europe/Kyiv')).timestamp()*1000)
+        a._paper_environment()
+        self.assertTrue(p.is_quiet_hours(ts(0)))
+        self.assertTrue(p.is_quiet_hours(ts(6,59)))
+        self.assertFalse(p.is_quiet_hours(ts(7)))
+        self.assertFalse(p.is_quiet_hours(ts(23,59)))
+        candidates=[self.candidate('LINK_USDT',score=10), self.candidate('SOL_USDT',-1,order='LIMIT',score=8)]
+        diag={c['symbol']:{'entry_routes':{}} for c in candidates}
+        self.assertEqual(p.admit_ranked(sc,b,candidates,ts(0),diag,{}),[])
+        self.assertFalse(p.positions(b))
+        self.assertEqual(len(p.admit_ranked(sc,b,candidates,ts(7),diag,{})),2)
+
+    def test_night_cutoff_preserves_confirmed_pre_midnight_fill_and_other_expiry(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from copy import deepcopy
+        import mexc_multi_scanner as sc
+        p=self.p
+        a._paper_environment()
+        for month in (1,7):  # EET and EEST
+            with self.subTest(month=month):
+                midnight=int(datetime(2027,month,2,tzinfo=ZoneInfo('Europe/Kyiv')).timestamp()*1000)
+                self.NOW=midnight-180000
+                self.book['_v168_asof']=self.NOW
+                c=self.candidate('LINK_USDT',order='LIMIT')
+                diag={c['symbol']:{'entry_routes':{}}}
+                selected=p.admit_ranked(sc,self.book,[c],self.NOW,diag,{})
+                self.assertEqual(len(selected),1)
+                pending=self.book[p.slot(c['symbol'])+'_active']
+                self.assertEqual(pending['expires_ts'],midnight-1)
+                pending['alpha_limit_strict']=True
+                row={'symbol':c['symbol'],'tick':.01,'quote_valid':False,
+                     'candles_1m':[{'t':(midnight-120000)//1000,'o':100.2,'h':100.3,'l':99.97,'c':99.98}]}
+                before=deepcopy(pending)
+                result=sc.advance(pending,row,midnight+60000,round_price=sc.round_price)
+                self.assertIsNone(result)
+                self.assertEqual(pending['opened_ts'],midnight-60000)
+                self.assertEqual(pending['phase'],'OPEN')
+                row['candles_1m'][0]['t']=(midnight-60000)//1000
+                result=sc.advance(before,row,midnight+60000,round_price=sc.round_price)
+                self.assertEqual(result['reason'],'LIMIT_EXPIRED')
+                self.assertIsNone(before['opened_ts'])
+                short=deepcopy(before)
+                short['expires_ts']=midnight-120000
+                short.pop('alfa_night_expiry_ts',None)
+                p.cap_night_limit(short)
+                self.assertEqual(short['expires_ts'],midnight-120000)
+                self.assertNotIn('alfa_night_expiry_ts',short)
+                self.book[p.slot(c['symbol'])+'_active']=None
+                self.book['consumed_signals']={}
+
+    def test_resting_limit_night_cutoff_and_open_management(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        import mexc_multi_scanner as sc
+        p,b=self.p,self.book
+        midnight=int(datetime(2026,12,22,tzinfo=ZoneInfo('Europe/Kyiv')).timestamp()*1000)
+        self.NOW=midnight-60000
+        a._paper_environment()
+        c=self.candidate('LINK_USDT',order='LIMIT')
+        resting=self.put(c,'PENDING_LIMIT')
+        existing=self.put(self.candidate('SOL_USDT',-1))
+        existing.update(alpha_exit_policy='V167_TREND')
+        now=midnight+60000
+        rows=[{'symbol':c['symbol'],'cluster':'CRYPTO','quote_valid':True,
+               'quote_ts':now,'trend_tick_valid':True,'tick':.01,
+               'bid':99.97,'ask':99.98,'price':99.98,
+               'candles_1m':[{'t':midnight//1000,'o':100.2,'h':100.3,'l':99.97,'c':99.98,'v':12.}]} ,
+              {'symbol':existing['symbol'],'cluster':'CRYPTO','quote_valid':True,
+               'quote_ts':now,'trend_tick_valid':True,'tick':.01,
+               'bid':93.9,'ask':94.,'price':94.,
+               'candles_1m':[{'t':midnight//1000,'o':100.,'h':100.,'l':94.,'c':94.,'v':12.}]}]
+        with patch.object(p,'update_reversal_risk'):
+            summary=p.update(sc,b,{'updated_ts':now,'instruments':rows},{},allow_new=False)
+        self.assertIsNone(b[p.slot(c['symbol'])+'_active'])
+        self.assertIsNone(resting['opened_ts'])
+        self.assertEqual(b[p.slot(c['symbol'])+'_unfilled'][-1]['quality'],'ADMIN_CANCEL')
+        self.assertEqual(b[p.slot(c['symbol'])+'_unfilled'][-1]['reason'],'LIMIT_QUIET_HOURS')
+        self.assertEqual(b[p.slot(existing['symbol'])+'_history'][-1]['reason'],'TAKE_PROFIT')
+        self.assertTrue(summary['quiet_hours_active'])
+
     def test_same_side_heat_and_protected_extra_entry(self):
         p,b=self.p,self.book
         c=self.candidate('LINK_USDT')

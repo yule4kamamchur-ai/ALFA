@@ -36,8 +36,17 @@ use another trading bot, or send internal data to a third-party tool.
 - Mike: assign scoped tasks with measurable deliverables, hand off when done,
   merge compatible independently verified changes within authorized scope, and
   distinguish local, reviewed, committed, deployed and observed states.
-  Retain the existing single hourly report and confirmed separate events; no
-  new schedules or routine reports. Never infer continuous compute/model modes.
+  Night policy (Europe/Kyiv): by 23:55, publish a concrete implementation
+  plan for Mike and each of the six agents, selecting day-validated changes
+  with owners, acceptance criteria, and rollback steps. Prioritize audited
+  implementation overnight, not research alone; do not bypass verification.
+  From 00:00 inclusive until 07:00 exclusive, send no reports or notifications;
+  record events for one consolidated 07:00 report with work, commits, tests,
+  blockers, PAPER/Shadow metrics and next steps. Resume normal hourly reporting
+  after 07:00. Existing OPEN positions remain under normal lifecycle management;
+  primary PAPER new MARKET/LIMIT admissions and resting LIMIT fills are blocked.
+  Continue market scanning and isolated Shadow observation. Never infer
+  continuous compute/model modes.
 
 ## Verification
 Read the actual current code and relevant interfaces. First run the repository's
