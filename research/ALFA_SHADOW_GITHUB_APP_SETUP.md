@@ -15,10 +15,10 @@ Create a GitHub App named `ALFA Shadow Writer`:
 - Do not grant access to ALFA, ALFA-PAPER, or any other repository.
 - Generate an App private key.
 
-In repository `yule4kamamchur-ai/ALFA` settings:
+In repository `yule4kamamchur-ai/ALFA` settings, use the existing main-only Actions environment `shadow-log-solo-delivery` (not a repository-wide secret):
 
-- Add Actions variable `ALFA_SHADOW_APP_ID` with the numeric App ID.
-- Add Actions secret `ALFA_SHADOW_APP_PRIVATE_KEY` with the complete PEM
+- Add environment variable `ALFA_SHADOW_APP_ID` with the numeric App ID.
+- Add environment secret `ALFA_SHADOW_APP_PRIVATE_KEY` with the complete PEM
   private key contents, including BEGIN/END lines.
 
 The workflow uses `actions/create-github-app-token` to mint an installation
