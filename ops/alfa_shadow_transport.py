@@ -87,9 +87,14 @@ class GitHubSink:
         return json.loads(data)
     def check_scope(self):
         assert_destination(self.api)
-        repos=self.api('GET','/user/repos?visibility=private&affiliation=owner%2Ccollaborator%2Corganization_member&per_page=100')
-        if not isinstance(repos,list) or len(repos)!=1 or repos[0].get('id')!=DEST_ID or repos[0].get('private') is not True:
-            raise ValueError('Credential private repository scope not isolated')
+        # Installation tokens expose only repositories selected for this App.
+        # Verify the exact allow-list instead of using the user-token /user/repos API.
+        result=self.api('GET','/installation/repositories?per_page=100')
+        repos=result.get('repositories') if isinstance(result,dict) else None
+        if (not isinstance(repos,list) or result.get('total_count')!=1 or len(repos)!=1
+                or repos[0].get('id')!=DEST_ID or repos[0].get('full_name')!=DEST
+                or repos[0].get('private') is not True):
+            raise ValueError('GitHub App installation repository scope is not isolated')
     def prove_write(self):
         assert_destination(self.api)
         path='/repos/'+DEST+'/contents/'+PROOF
