@@ -1,0 +1,250 @@
+# UNPUBLISHED DESIGN. Do not add to ALFA until separately reviewed and authorized.
+name: ALFA receipt identity experiment (disposable PR only)
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.github/workflows/alfa-receipt-identity-probe.yml'
+permissions: {}
+concurrency:
+  group: alfa-receipt-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  probe:
+    name: alfa-receipt-identity-probe
+    if: >-
+      github.repository == 'yule4kamamchur-ai/ALFA' &&
+      github.repository_id == '1503999681' &&
+      toJSON(github.event.repository.private) == 'false' &&
+      github.event_name == 'pull_request' &&
+      github.run_attempt == '1' &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.base.repo.id == 1503999681 &&
+      github.event.pull_request.head.repo.id == 1503999681 &&
+      github.event.pull_request.head.ref == 'alfa-receipt-identity-probe'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    permissions: {}
+    steps:
+      - name: Complete disposable local Git surrogate
+        id: surrogate
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec >/dev/null 2>&1
+          dir="$RUNNER_TEMP/alfa-receipt-probe-scratch"
+          mkdir -m 700 -- "$dir"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_OPTIONAL_LOCKS=0 LC_ALL=C
+          unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_DIR GIT_WORK_TREE
+          origin="$dir/control"; writer="$dir/writer"; local_ref='refs/heads/probe-only'
+          git init -q --bare --initial-branch=probe-only "$origin"
+          git init -q --initial-branch=probe-only "$writer"
+          g() { git -C "$writer" -c protocol.allow=never -c protocol.file.allow=always -c core.hooksPath=/dev/null "$@"; }
+          g remote add origin "$origin"
+          [ "$(g remote get-url --push --all origin)" = "$origin" ]
+          g -c user.name='Local fixture' -c user.email=fixture@example.invalid commit -q --allow-empty -m seed
+          g push -q --atomic origin "HEAD:$local_ref"
+          old="$(g rev-parse HEAD)"
+          g -c user.name='Local fixture' -c user.email=fixture@example.invalid commit -q --allow-empty -m surrogate
+          new="$(g rev-parse HEAD)"
+          g -c core.abbrev=40 push --atomic --porcelain origin "HEAD:$local_ref" >"$dir/native.out" 2>"$dir/native.err"
+          [ "$(git -C "$origin" rev-parse "$local_ref")" = "$new" ]
+          python3 -B - "$dir" "$origin" "$local_ref" "$old" "$new" <<'PY'
+          import json,os,sys,time
+          from pathlib import Path
+          root,origin,ref,old,new=sys.argv[1:]
+          p=Path(root)
+          # Verify complete native local Git stdout. This is NOT GitHub or an ALFA runtime write.
+          want=f"To {origin}\n \tHEAD:{ref}\t{old}..{new}\nDone\n".encode()
+          if (p/"native.out").read_bytes()!=want or (p/"native.err").read_bytes() or old==new:raise SystemExit(1)
+          (p/"native.out").unlink();(p/"native.err").unlink()
+          o={"scope":"DISPOSABLE_LOCAL_FILE_GIT_ONLY","old":old,"new":new,"finished_mono_ns":time.monotonic_ns()}
+          with os.fdopen(os.open(p/"local-edge.json",os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600),"w") as fp:
+              json.dump(o,fp,sort_keys=True)
+          PY
+      - name: Read check-run identity and measure previous step visibility
+        shell: bash
+        env:
+          PROBE_PR_NUMBER: "${{ github.event.pull_request.number }}"
+          PROBE_PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
+          PROBE_BASE_REF: "${{ github.event.pull_request.base.ref }}"
+          PROBE_HEAD_REF: "${{ github.event.pull_request.head.ref }}"
+          PROBE_NATIVE_CHECK_ID: "${{ job.check_run_id }}"
+          PROBE_SURROGATE_OUTCOME: "${{ steps.surrogate.outcome }}"
+        run: |
+          set -euo pipefail
+          set +x
+          case "$(timeout --kill-after=1s 12s python3 -B - <<'ALFA_PROBE_PY'
+          """Public read-only PR check-ID timing experiment; no writes, secrets or receipts exported."""
+          from dataclasses import dataclass
+          import http.client,json,os,re,stat,time
+          from pathlib import Path
+
+          REPO="yule4kamamchur-ai/ALFA"
+          REPO_ID=1503999681
+          PREFIX="/repos/"+REPO
+          HOST="api.github.com"
+          PATH=".github/workflows/alfa-receipt-identity-probe.yml"
+          BRANCH="alfa-receipt-identity-probe"
+          JOB=BRANCH
+          SURROGATE="Complete disposable local Git surrogate"
+          COUNT=re.compile(r"[1-9][0-9]{0,17}\Z")
+          OID=re.compile(r"[0-9a-f]{40}\Z")
+          POLL=(0.,1.,3.,6.)
+          TIMEBOX=9.
+          MAX_BODY=192*1024
+
+          class Hold(Exception):pass
+          def must(ok):
+              if not ok:raise Hold()
+          def obj(x):must(type(x) is dict);return x
+          def integer(x,expected):return type(x) is int and x==expected
+          def oid(x):return type(x) is str and OID.fullmatch(x) is not None
+          def id_(x):return type(x) is str and COUNT.fullmatch(x) is not None
+          def pairs(xs):
+              d={}
+              for k,v in xs:
+                  must(k not in d);d[k]=v
+              return d
+
+          @dataclass(frozen=True)
+          class Native:
+              n:int
+              run:int
+              pr_sha:str
+              merge_sha:str
+              check:int
+
+          def context(env):
+              required={"GITHUB_ACTIONS":"true","GITHUB_REPOSITORY":REPO,"GITHUB_REPOSITORY_ID":str(REPO_ID),
+                  "GITHUB_EVENT_NAME":"pull_request","GITHUB_RUN_ATTEMPT":"1","GITHUB_JOB":"probe",
+                  "PROBE_SURROGATE_OUTCOME":"success","PROBE_BASE_REF":"main","PROBE_HEAD_REF":BRANCH}
+              must(all(env.get(k)==v for k,v in required.items()))
+              n,r,c=[env.get(k) for k in ("PROBE_PR_NUMBER","GITHUB_RUN_ID","PROBE_NATIVE_CHECK_ID")]
+              head,merge=[env.get(k) for k in ("PROBE_PR_HEAD_SHA","GITHUB_SHA")]
+              must(all(id_(x) for x in (n,r,c)) and all(oid(x) for x in (head,merge)) and env.get("GITHUB_REF")==f"refs/pull/{n}/merge")
+              must(env.get("GITHUB_WORKFLOW_REF")==REPO+"/"+PATH+f"@refs/pull/{n}/merge")
+              return Native(int(n),int(r),head,merge,int(c))
+
+          def allowed_route(path,n):
+              a=PREFIX+f"/actions/runs/{n.run}/attempts/1"
+              return path in (a,a+"/jobs?per_page=2",PREFIX+f"/check-runs/{n.check}")
+          def get_public(path,n,timeout):
+              must(allowed_route(path,n) and 0<timeout<=TIMEBOX)
+              h=http.client.HTTPSConnection(HOST,443,timeout=timeout)
+              try:
+                  h.request("GET",path,headers={"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2026-03-10",
+                      "Accept-Encoding":"identity","User-Agent":"ALFA-PR-RECEIPT-CI"})
+                  r=h.getresponse()
+                  must(r.status==200 and r.getheader("Content-Type","").split(";",1)[0] in
+                      {"application/json","application/vnd.github+json"} and r.getheader("Content-Encoding","identity")=="identity")
+                  raw=r.read(MAX_BODY+1)
+                  must(0<len(raw)<=MAX_BODY)
+                  return obj(json.loads(raw,object_pairs_hook=pairs))
+              finally:h.close()
+
+          def repo(p):return integer(obj(p).get("id"),REPO_ID) and p.get("full_name")==REPO and p.get("private") is False
+
+          def check_run_envelope(d,n):
+              must(integer(d.get("id"),n.run) and integer(d.get("run_attempt"),1) and d.get("event")=="pull_request")
+              must(d.get("head_branch")==BRANCH and d.get("path") in (PATH,PATH+f"@refs/pull/{n.n}/merge") and
+                   repo(d.get("repository")) and repo(d.get("head_repository")) and
+                   d.get("head_sha") in (n.pr_sha,n.merge_sha) and d.get("status")=="in_progress")
+              pr=d.get("pull_requests")
+              must(type(pr) is list and len(pr)==1 and integer(obj(pr[0]).get("number"),n.n))
+              return d["head_sha"]
+
+          def check_job(d,n,head):
+              s=d.get("jobs")
+              must(integer(d.get("total_count"),1) and type(s) is list and len(s)==1)
+              j=obj(s[0]);identifier=j.get("id")
+              must(type(identifier) is int and identifier>0 and integer(j.get("run_id"),n.run) and j.get("head_sha")==head and
+                   j.get("name")==JOB and j.get("status")=="in_progress" and
+                   j.get("check_run_url")=="https://"+HOST+PREFIX+f"/check-runs/{n.check}" and
+                   ("run_attempt" not in j or integer(j.get("run_attempt"),1)))
+              steps=j.get("steps")
+              must(type(steps) is list and len(steps)<=48)
+              xs=[v for v in steps if obj(v).get("name")==SURROGATE]
+              if not xs:return False
+              must(len(xs)==1)
+              status=xs[0].get("status"); con=xs[0].get("conclusion")
+              if (status,con) in (("queued",None),("in_progress",None)):return False
+              must((status,con)==("completed","success"))
+              return True
+
+          def read_local_marker(root):
+              p=Path(root)/"alfa-receipt-probe-scratch"
+              must(p.resolve()==p and p.is_absolute() and p.parent==Path(root))
+              d=os.open(p,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+              try:
+                  q=os.fstat(d);must(q.st_uid==os.geteuid() and stat.S_IMODE(q.st_mode)==0o700)
+                  with os.fdopen(os.open("local-edge.json",os.O_RDONLY|os.O_NOFOLLOW,dir_fd=d),"rb") as f:
+                      q=os.fstat(f.fileno());must(stat.S_ISREG(q.st_mode) and q.st_nlink==1 and q.st_uid==os.geteuid()
+                                                and stat.S_IMODE(q.st_mode)==0o600)
+                      raw=f.read(2049);must(0<len(raw)<=2048)
+              finally:os.close(d)
+              d=obj(json.loads(raw,object_pairs_hook=pairs))
+              must(set(d)=={"scope","old","new","finished_mono_ns"} and d["scope"]=="DISPOSABLE_LOCAL_FILE_GIT_ONLY" and
+                   oid(d["old"]) and oid(d["new"]) and d["old"]!=d["new"] and type(d["finished_mono_ns"]) is int and
+                   0<=d["finished_mono_ns"]<=time.monotonic_ns())
+              return d["finished_mono_ns"]/1_000_000_000
+
+          def measure(env,marker,*,reader=get_public,clock=time.monotonic,sleep=time.sleep):
+              try:
+                  n=context(env)
+                  started=clock();stop=started+TIMEBOX
+                  must(type(marker) in (int,float) and 0<=started-marker<=90)
+                  def get(path):
+                      remain=stop-clock();must(0<remain<=TIMEBOX)
+                      v=reader(path,n,remain);must(clock()<stop)
+                      return v
+                  a=PREFIX+f"/actions/runs/{n.run}/attempts/1"
+                  head=check_run_envelope(get(a),n)
+                  for delay in POLL:
+                      wait=started+delay-clock()
+                      if wait>0:sleep(wait)
+                      if check_job(get(a+"/jobs?per_page=2"),n,head):
+                          v=get(PREFIX+f"/check-runs/{n.check}")
+                          must(integer(v.get("id"),n.check) and v.get("head_sha")==head and
+                               obj(v.get("app")).get("slug")=="github-actions" and v.get("status")=="in_progress")
+                          visible=max(0.,clock()-marker)
+                          bucket="0_2S" if visible<=2 else "2_5S" if visible<=5 else "5_10S" if visible<=10 else "OVER_10S"
+                          return "PROBE_CHECK_ID_BOUND_STEP_VISIBLE_"+bucket
+                  return "PROBE_STEP_NOT_VISIBLE_IN_BOUNDED_WINDOW"
+              except Exception:
+                  return "PROBE_UNCONFIRMED"
+
+          if __name__=="__main__":
+              try:
+                  keys=("GITHUB_ACTIONS","GITHUB_REPOSITORY","GITHUB_REPOSITORY_ID","GITHUB_EVENT_NAME","GITHUB_RUN_ATTEMPT",
+                        "GITHUB_JOB","GITHUB_RUN_ID","GITHUB_REF","GITHUB_SHA","GITHUB_WORKFLOW_REF","PROBE_SURROGATE_OUTCOME",
+                        "PROBE_BASE_REF","PROBE_HEAD_REF","PROBE_PR_NUMBER","PROBE_NATIVE_CHECK_ID","PROBE_PR_HEAD_SHA")
+                  data={k:os.environ.get(k) for k in keys}
+                  tracked=read_local_marker(os.environ["RUNNER_TEMP"])
+                  status=measure(data,tracked)
+              except Exception:status="PROBE_UNCONFIRMED"
+              # Fixed, aggregate text. No API output, IDs, file paths, SHA, token, or content.
+              print(status)
+          ALFA_PROBE_PY
+          )" in
+            PROBE_CHECK_ID_BOUND_STEP_VISIBLE_0_2S) echo PROBE_CHECK_ID_BOUND_STEP_VISIBLE_0_2S ;;
+            PROBE_CHECK_ID_BOUND_STEP_VISIBLE_2_5S) echo PROBE_CHECK_ID_BOUND_STEP_VISIBLE_2_5S ;;
+            PROBE_CHECK_ID_BOUND_STEP_VISIBLE_5_10S) echo PROBE_CHECK_ID_BOUND_STEP_VISIBLE_5_10S ;;
+            PROBE_CHECK_ID_BOUND_STEP_VISIBLE_OVER_10S) echo PROBE_CHECK_ID_BOUND_STEP_VISIBLE_OVER_10S ;;
+            PROBE_STEP_NOT_VISIBLE_IN_BOUNDED_WINDOW) echo PROBE_STEP_NOT_VISIBLE_IN_BOUNDED_WINDOW; exit 1 ;;
+            *) echo PROBE_UNCONFIRMED; exit 1 ;;
+          esac
+      - name: Remove disposable Git and private local stdout
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          set -eu
+          exec >/dev/null 2>&1
+          root="$RUNNER_TEMP/alfa-receipt-probe-scratch"
+          if [ -d "$root" ] && [ ! -L "$root" ] &&
+             [ "$(realpath -e "$root")" = "$root" ] &&
+             [ "$(stat -c '%u:%a' "$root")" = "$(id -u):700" ]; then
+            rm -rf --one-file-system -- "$root"
+          fi
