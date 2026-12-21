@@ -44,7 +44,8 @@ def observe_feed(sc,book,state,inputs,flow):
     """Capture only when explicitly called by the trusted local runtime."""
     feed=_FEED.get()
     if feed is not None and current_policy() is None:
-        feed.append((sc,deepcopy(state),deepcopy(inputs),deepcopy(flow)))
+        try:feed.append((sc,deepcopy(state),deepcopy(inputs),deepcopy(flow)))
+        except Exception:feed.append(None)  # private capture must never stop primary
 
 def new_ledger():
     return dict(version=VERSION,last_ts=None,books={k:{} for k in ('A','B','C')},receipts=[])
