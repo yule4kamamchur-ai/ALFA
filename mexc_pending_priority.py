@@ -2,6 +2,7 @@
 No fill probability claim; preserve lifecycle, current risk and dedup.
 """
 import math
+import alfa_target10 as target10_audit
 from mexc_limit_review_v172 import _closed
 from mexc_direction import contiguous, scale
 
@@ -57,4 +58,4 @@ def departure(active,item,now):
 
 
 def cancel_record(active,now,reason,**details):
-    return {**{k:active.get(k) for k in ('symbol','side','signal_id','signal_event_key','family','model_schema','v167_route','entry','risk','stop','tp','placed_ts','order_type','v168_tp_band','v168_barrier_class','v1684_policy')},'ts':now,'reason':reason,'quality':QUALITY,**details}
+    return {**target10_audit.receipt(active),**{k:active.get(k) for k in ('symbol','side','signal_id','signal_event_key','family','model_schema','v167_route','entry','risk','stop','tp','placed_ts','order_type','v168_tp_band','v168_barrier_class','v1684_policy')},'ts':now,'reason':reason,'quality':QUALITY,**details}

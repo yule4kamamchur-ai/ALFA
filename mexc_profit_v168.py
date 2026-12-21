@@ -31,6 +31,7 @@ from alfa_decision_audit import CycleAudit
 import alfa_relative_research as relative_research
 import alfa_alt_trend_research as alt_trend
 import alfa_alt_trend_pilot as alt_trend_pilot
+import alfa_target10 as target10_audit
 from mexc_microstructure_v164 import fresh as flow_fresh
 from mexc_direction import closed_prefix
 from mexc_equity_v165 import equity
@@ -422,7 +423,7 @@ def side_heat(c,book):
     return n,(steps[n] if n<len(steps) else 0.)
 
 
-def size(c,book,cap=None,*,research=False):
+def size(c,book,cap=None,*,research=False,target10_override=None):
     """Evaluate the unchanged 100/5 reference economics, THEN size the same levels.
     Each new main position uses at most a third of funded collateral by default.
     The disabled TARGET10 pilot flexes collateral only; stressed-loss and
@@ -458,7 +459,8 @@ def size(c,book,cap=None,*,research=False):
     # Existing positions consume portfolio room, not this trade's own allowance.
     # Margin plus stressed costs must fit both caps; no unrealised profit is spent.
     room=max(0.,cap['deposit_usdt']-margin)
-    target10=not research and target10_enabled()
+    target10=not research and (target10_enabled() if target10_override is None else target10_override is True)
+    if target10 and rehab.marker(c):return fail('ALFA_TARGET10_V180_SEPARATE')
     margin_limit=TARGET10_MARGIN if target10 else POSITION_MARGIN
     allocation=min(TRADE_ALLOCATION,room) if research else (min(margin_limit,room) if target10 else min(margin_limit,cap['deposit_usdt']/COLLATERAL_SLOTS,room))
     risk_limit=min(MAX_RISK,cap['risk_usd']) if research else min(TRADE_RISK,cap['risk_usd']/MAX_UNPROTECTED,max(0.,cap['risk_usd']-used))
@@ -747,7 +749,7 @@ def legacy_evidence_compatible(h):
 
 def old_evidence(h):
     # V180 outcomes remain independent of historical A-policy evidence.
-    return not rehab.marker(h) and legacy_evidence_compatible(h)
+    return not target10_audit.marked(h) and not rehab.marker(h) and legacy_evidence_compatible(h)
 
 def pending_policy_reason(a):
     # Check persistence of an already admitted order, not eligibility to train
@@ -971,6 +973,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
     quota.retire(book,book.setdefault('v168_probes',{}),book.get('v168_probe_history',[]),now,field='v168_quota_cancelled')
     history=[h for h in rows(book,'_history') if old_evidence(h)];unfilled=[h for h in rows(book,'_unfilled') if h.get('quality')!='ADMIN_CANCEL' and 0<float((h.get('sizing') or {}).get('portfolio_reserved_risk_usd',REFERENCE_MAX_RISK))<=REFERENCE_MAX_RISK*recorded_scale(h.get('sizing'))+1e-8];pool=[];watch_pool=[];cap=budget(book)
     # Incompatible newer-policy shadow outcomes remain stored, not exact old-policy labels.
+    learning_unfilled=[h for h in unfilled if not target10_audit.marked(h)]
     probe_history=[h for h in book.get('v168_probe_history',[]) if old_evidence(h)]
     probe_unfilled=[h for h in book.get('v168_probe_unfilled',[]) if old_evidence(h)]
     transfers=[(h,source) for h,source in transfers if old_evidence(h)]
@@ -1109,7 +1112,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
                     option['reason']=c.get('alpha_execution_reason');rejections.append(option['reason']);
                     if route_diag.get(name) not in ('SHADOW','ELIGIBLE'):route_diag[name]=option['reason']
                     continue
-                d['candidates']+=1;meta=estimate(c,history,probe_history,transfers,unfilled,now,probe_unfilled)
+                d['candidates']+=1;meta=estimate(c,history,probe_history,transfers,learning_unfilled,now,probe_unfilled)
                 meta.update(expected_usd=meta['p_fill']*z['risk_usd']*meta['expected_r'],net_tp_usd=z['v168_net_tp_usd'],planned_loss_usd=z['portfolio_reserved_risk_usd']);c['v167_expected']=meta
                 option.update(expected_usd=meta['expected_usd'],p_target=meta['p_target'],net_tp_usd=meta['net_tp_usd'],effective_n=meta['effective_n'],planned_loss_usd=z['portfolio_reserved_risk_usd'],eligible=False)
                 if name not in RESEARCH_ROUTES and ('expected' not in d or meta['expected_usd']>d['expected']['expected_usd']):d['expected']=meta
@@ -1213,7 +1216,11 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
             for name,v in dict(net=sum(vals),trades=len(vals),wins=sum(x>0 for x in vals),gross_profit=sum(x for x in vals if x>0),gross_loss=-sum(x for x in vals if x<0)).items():arc[name]=arc.get(name,0)+v
             book['archived_last_closed_ts']=max(book.get('archived_last_closed_ts',0),max(x['closed_ts'] for x in old))
         for suffix,n in (('_unfilled',240),('_prior_daily',60)):
-            if k+suffix in book:book[k+suffix]=book[k+suffix][-n:]
+            if k+suffix in book:
+                if suffix=='_unfilled':
+                    from mexc_storage_v1716 import stage
+                    stage(book,k+'_target10_unfilled',[h for h in book[k+suffix][:-n] if target10_audit.marked(h) or target10_audit.OBS in h])
+                book[k+suffix]=book[k+suffix][-n:]
     hist=rows(book,'_history');vals=[h['net_usd'] for h in hist];arc=book.get('archived',{});net=sum(vals)+arc.get('net',0);n=len(vals)+arc.get('trades',0);wins=sum(v>0 for v in vals)+arc.get('wins',0);gp=sum(v for v in vals if v>0)+arc.get('gross_profit',0);gl=-sum(v for v in vals if v<0)+arc.get('gross_loss',0)
     active=positions(book);bal,eq=account_equity(book);book['peak']=max(book.get('peak',starting_balance(book)),eq);book['mdd']=max(book.get('mdd',0),book['peak']-eq);used,nom,margin=reservations(book,now);cap=budget(book);cut=now-7*DAY;covered=book.get('archived_last_closed_ts',0)<cut
     slots=risk_slots(book,now,cap)
@@ -1241,7 +1248,8 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
     summary['v178_paired_entry']=paired.summary(book)
     summary['v179_setup_optimizer']=optimizer.summary(book,ROUTES,now)
     summary['v180_rehabilitation']=rehab.summary(book,ROUTES,rows(book,'_history'),now)
-    summary['potential_calibration']=potential.calibration(hist+book.get('v168_probe_history',[]),now)
+    summary['potential_calibration']=potential.calibration([h for h in hist+book.get('v168_probe_history',[]) if not target10_audit.marked(h)],now)
+    summary['alfa_target10']=target10_audit.summary(hist,active,rows(book,'_unfilled'))
     summary['potential_policy']='V1711_ASSET_DNA_PAPER' if dna.enabled() else 'V170_UNIFIED_CONFLUENCE_PAPER' if confluence.enabled() else 'V1688_CONDITIONED_STRUCTURE_PAPER'
     summary['structural_pilot_enabled']=decision.enabled()
     summary['structural_pilot_closed']=sum(h.get('v167_expected',{}).get('status')=='PAPER_STRUCTURAL_EXPLORATION' for h in hist)

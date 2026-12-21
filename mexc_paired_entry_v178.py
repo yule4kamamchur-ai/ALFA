@@ -9,6 +9,7 @@ from copy import deepcopy
 from statistics import fmean, median
 from mexc_opportunity import cost_r, funding_accrual
 import mexc_setup_optimizer_v179 as opt
+import alfa_target10 as target10_audit
 
 KEY='v178_pairs'
 STEP=60000
@@ -96,7 +97,9 @@ def learn(rows,key,now):
 FIELDS=('symbol','side','entry','stop','tp','risk','tick','order_type','signal_id','signal_event_key','family','regime','model_schema','alpha_exit_policy','v167_route','fee_rate','slippage_rate','entry_fee_rate','exit_fee_rate','entry_slip_rate','exit_slip_rate','spread_cost_rate','geometry_policy','trail_start_r','trail_atr_m5','alpha_limit_strict','v171_runner','v171_asset_class','v171_entry','v168_tp_band','v168_barrier_count','v168_barrier_class','v178_origin','v178_context','funding_rate')
 
 def register(book,c,now,source='INDEPENDENT',active=None):
-    b=_book(book);z=c.get('sizing') if source=='SELECTED' else c.get('_v178_pair_sizing')
+    b=_book(book)
+    if source=='SELECTED' and target10_audit.marked(c):source='INDEPENDENT';active=None
+    z=c.get('sizing') if source=='SELECTED' else c.get('_v178_pair_sizing')
     if not z or not c.get('v178_origin'):return False
     ev=c.get('signal_event_key') or c.get('signal_id')
     if not ev:return False

@@ -125,7 +125,7 @@ class CycleAudit:
                 detail.append(dict(id=f'{self.now}:{sym}:target:{i}',raw_id=f'{self.now}:{sym}:raw:{raw}' if raw else None,
                     symbol=sym, route=c.get('v167_route'), outcome=reason,
                     geometry=_fields(c,('signal_id','signal_event_key','side','order_type','entry','stop','tp','risk','rr')),
-                    sizing=_fields(c.get('sizing') or {},('contracts','contract_size','position_usdt','portfolio_reserved_risk_usd','v168_net_tp_usd')),
+                    sizing=_fields(c.get('sizing') or {},('contracts','contract_size','position_usdt','portfolio_reserved_risk_usd','v168_net_tp_usd','alfa_target10_policy','alfa_target10_min_net_tp_usd')),
                     costs=_fields(c,('fee_rate','slippage_rate','entry_fee_rate','exit_fee_rate','entry_slip_rate','exit_slip_rate','spread_cost_rate'))))
         if self.private is not None:
             self.private.append(dict(version=VERSION,asof_ts=self.now,market=self.market,

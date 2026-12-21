@@ -37,3 +37,26 @@ open release blocker: the new policy marker remains in active sizing but the
 closed-history execution audit allowlist does not yet carry it. Add durable
 closed-trade and paired-decision attribution and test it before any activation.
 The pilot is deliberately non-activatable via the normal runtime profile.
+
+## 21 December follow-up: attribution and passive observation
+
+The terminal and canceled LIMIT receipts retain the policy marker; baseline
+learning excludes marked records, while actual account reporting remains
+inclusive. V178 selected TARGET10 sizing does not become a baseline-selected
+arm; exit comparisons retain attribution and exclude it from baseline metrics.
+
+A chronological admission-local replay of five actually completed PAPER trades
+reproduced all five baseline contract sizes exactly (SOL 13, LTC 188, APT 2310,
+ORDI 744, LINK 210). Closed net: baseline +3.84 USDT. TARGET10 rejected the four
+winners and sized LINK at 409 contracts (modeled target 27.96, stressed loss
+6.19); conditional same-fill/exit scaled net -5.8056 USDT. This is not a full
+portfolio backtest: competing admissions and alternate fills are unknown;
+historical exchange volume bounds are assumed nonbinding. A wider 371-pair
+archive lacks the exact sizing context; no positive profitability evidence.
+
+The authoritative runtime keeps the primary flag false. Passive observation
+computes an alternate size on a copy of each actually admitted v168 plan using
+the pre-placement portfolio and records the decision without changing the
+order, ranking, balance, or SL/TP. Strict same-path settlement is reported
+separately with unknown/uncomparable outcomes excluded; no promotion evidence,
+no automated policy switch, and no claim of simulated alternate executions.

@@ -4,6 +4,7 @@ history is not evidence of reversal. A local impulse label is not an exit.
 """
 from __future__ import annotations
 import math, os, logging
+import alfa_target10 as target10_audit
 from copy import deepcopy
 from statistics import mean, stdev
 from mexc_geometry import directional_round
@@ -232,7 +233,7 @@ def register(book,a,now):
     variants=MODES+(local_exit.VARIANT,) if local_exit.setting() in ('SHADOW','PAPER') and local_exit.eligible(a) else MODES
     for variant in variants:
         c=deepcopy(a);c['_v1715_variant']=variant;tracks[variant]=c
-    root['active'][event]=dict(symbol=a['symbol'],side=a['side'],asset_class=a['v1715_thesis']['asset_class'],route=a.get('v167_route'),start_ts=now,opened_ts=a['opened_ts'],start_kind=phase,entry=a['entry'],tracks=tracks,outcomes={})
+    root['active'][event]=dict(symbol=a['symbol'],side=a['side'],asset_class=a['v1715_thesis']['asset_class'],route=a.get('v167_route'),start_ts=now,opened_ts=a['opened_ts'],start_kind=phase,entry=a['entry'],tracks=tracks,outcomes={},**({target10_audit.MARKER:'EXCLUDED_FROM_BASELINE'} if target10_audit.marked(a) else {}))
 
 def compare_advance(sc,book,data,now):
     if not enabled():return
@@ -277,7 +278,7 @@ def compare_advance(sc,book,data,now):
     root['seen']={k:v for k,v in root['seen'].items() if now-v<3*86400000 or k in root['active']}
 
 def compare_summary(book):
-    root=book.get(COMPARE) or {};hist=root.get('history',[]);out={}
+    root=book.get(COMPARE) or {};hist=[p for p in root.get('history',[]) if not target10_audit.marked(p)];out={}
     variants=MODES[1:]+(local_exit.VARIANT,) if local_exit.setting() in ('SHADOW','PAPER') or any(local_exit.VARIANT in p.get('outcomes',{}) for p in hist) else MODES[1:]
     for mode_name in variants:
         def matched(kind,strict):
