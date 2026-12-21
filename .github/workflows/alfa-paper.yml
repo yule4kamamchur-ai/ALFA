@@ -30,6 +30,7 @@ jobs:
       contents: write
     env:
       PYTHONDONTWRITEBYTECODE: '1'
+      ALFA_PASSIVE_SHADOW_MODE: 'OFF'
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -54,8 +55,18 @@ jobs:
           if [[ "$ALFA_NEW_LEDGER" == true ]]; then args+=(--bootstrap); fi
           python3 alfa_runtime.py "${args[@]}"
       - name: Persist only after a successful, explicitly requested cycle
+        id: paper_persist
         if: ${{ success() && inputs.persist }}
         env:
           GH_TOKEN: ${{ github.token }}
           ALFA_PERSIST: 'true'
         run: bash ops/alfa_private_git.sh persist
+      - name: Optional detached Shadow handshake (off by default)
+        if: >-
+          success() && inputs.persist && steps.paper_persist.outcome == 'success' &&
+          env.ALFA_PASSIVE_SHADOW_MODE == 'DETACHED_FIXTURE_ONLY'
+        continue-on-error: true
+        env:
+          ALFA_PASSIVE_PERSIST_REQUESTED: ${{ inputs.persist }}
+          ALFA_PASSIVE_PERSIST_OUTCOME: ${{ steps.paper_persist.outcome }}
+        run: timeout --kill-after=1s 5s python3 -B ops/alfa_shadow_postpersist_trial.py
