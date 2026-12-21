@@ -17,7 +17,8 @@ import sys
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError
 
-from alfa_target10_shadow import _validate, capture_feed, advance_ledger
+from alfa_target10_shadow import (_validate, capture_feed, advance_ledger, archive_count,
+    rotate_receipts, decode_archive, bind_receipt)
 
 DEST='yule4kamamchur-ai/ALFA-SHADOW-LOG'
 DEST_ID=1505167913
@@ -40,6 +41,8 @@ def pack(ledger,source):
         if source is not None:raise ValueError('Initial binding')
     elif not isinstance(source,dict) or source.get('asof_ts')!=ledger['last_ts'] or not re.fullmatch('[0-9a-f]{40}',str(source.get('public_commit'))) or type(source.get('run_id')) is not int:
         raise ValueError('Source binding')
+    if ledger['receipts'] and ledger['receipts'][-1].get('source') is not None and ledger['receipts'][-1]['source']!=source:
+        raise ValueError('Receipt and checkpoint source mismatch')
     raw=encode(ledger)
     if len(raw)>MAX_RAW:raise ValueError('Ledger size')
     result=encode(dict(version=VERSION,source=source,sha256=hashlib.sha256(raw).hexdigest(),
@@ -123,23 +126,90 @@ class GitHubSink:
         if not re.fullmatch('[0-9a-f]{40}',commit):raise ValueError('Commit receipt')
         if self.read(commit)[0]!=blob:raise ValueError('Immutable readback mismatch')
 
+    def archive_read(self,ref,commit=BRANCH):
+        assert_destination(self.api)
+        if not re.fullmatch(r'target10-receipts-[0-9]{12}-[0-9a-f]{64}\.json\.gz',ref['file']):raise ValueError('Archive filename')
+        if commit!=BRANCH and not re.fullmatch('[0-9a-f]{40}',commit):raise ValueError('Archive ref')
+        path='target10/archive/'+ref['file']
+        v=self.api('GET','/repos/'+DEST+'/contents/'+path+'?ref='+commit)
+        if v.get('type')!='file' or v.get('path')!=path or v.get('encoding')!='base64' or type(v.get('size')) is not int or v['size']>MAX_PACK:
+            raise ValueError('Archive metadata/capacity')
+        blob=base64.b64decode(v['content'])
+        sha=hashlib.sha1(b'blob '+str(len(blob)).encode()+b'\0'+blob,usedforsecurity=False).hexdigest()
+        if sha!=v.get('sha') or len(blob)!=v['size']:raise ValueError('Archive blob mismatch')
+        decode_archive(ref,blob)
+        return blob
+    def archive_write(self,ref,blob):
+        assert_destination(self.api)
+        if len(blob)>MAX_PACK:raise ValueError('Archive exceeds transport capacity; hold')
+        decode_archive(ref,blob)
+        try:
+            existing=self.archive_read(ref)
+            if existing!=blob:raise ValueError('Immutable archive collision')
+            return
+        except HTTPError as exc:
+            if exc.code!=404:raise
+        path='target10/archive/'+ref['file']
+        try:
+            v=self.api('PUT','/repos/'+DEST+'/contents/'+path,
+                       dict(message='ALFA immutable private receipt batch [skip ci]',branch=BRANCH,
+                            content=base64.b64encode(blob).decode()))
+        except (OSError,HTTPError,ValueError):
+            if self.archive_read(ref)==blob:return
+            raise
+        commit=v['commit']['sha']
+        if not re.fullmatch('[0-9a-f]{40}',commit) or self.archive_read(ref,commit)!=blob:
+            raise ValueError('Immutable archive readback mismatch')
+
 class MemorySink:
     """Offline transport fixture only."""
-    def __init__(self):self.writes=0
+    def __init__(self):self.writes=0;self.archives={}
     def seed(self,blob):self.blob=blob
     def read(self):return self.blob,hashlib.sha256(self.blob).hexdigest()
     def write(self,prior,blob):
         if self.read()[1]!=prior:raise ValueError('CAS')
         self.blob=blob;self.writes+=1
+    def archive_read(self,ref):
+        blob=self.archives[ref['file']]
+        decode_archive(ref,blob)
+        return blob
+    def archive_write(self,ref,blob):
+        decode_archive(ref,blob)
+        if self.archives.setdefault(ref['file'],blob)!=blob:raise ValueError('Immutable archive collision')
 
-def deliver(sink,prior,blob):
+def deliver(sink,prior,blob,archives=None):
     new,source=unpack(blob)
     current,sha=sink.read()
-    if current==blob:return 'ALREADY_SAVED_READBACK'
+    if current==blob:
+        for ref in new.get('archives',[])[-1:]:sink.archive_read(ref)
+        return 'ALREADY_SAVED_READBACK'
     if sha!=prior:raise ValueError('Concurrent or wrong checkpoint')
-    old,_=unpack(current)
-    if len(old['receipts'])>=PILOT_LIMIT or len(new['receipts'])!=len(old['receipts'])+1 or new['receipts'][:-1]!=old['receipts'] or new['last_ts'] is None or (old['last_ts'] is not None and new['last_ts']<=old['last_ts']):
+    old,old_source=unpack(current)
+    old_refs=old.get('archives',[]);new_refs=new.get('archives',[])
+    if (archive_count(old)>=PILOT_LIMIT or archive_count(new)!=archive_count(old)+1
+            or new_refs[:len(old_refs)]!=old_refs or new['last_ts'] is None
+            or (old['last_ts'] is not None and new['last_ts']<=old['last_ts'])):
         raise ValueError('Invalid successor')
+    # Old hot receipts may have rotated into a new immutable archive. Validate
+    # their exact prefix before any write. Never rewrite older archive refs.
+    added=new_refs[len(old_refs):]
+    archives=archives or {}
+    if set(archives)!=set(ref['file'] for ref in added):raise ValueError('Archive batch set mismatch')
+    moved=[]
+    for ref in added:
+        data=archives[ref['file']]
+        if len(data)>MAX_PACK:raise ValueError('Archive exceeds transport capacity; hold')
+        moved.extend(decode_archive(ref,data)['receipts'])
+    receipts=moved+new['receipts']
+    if len(receipts)!=len(old['receipts'])+1 or receipts[:-1]!=old['receipts']:
+        raise ValueError('Prior private receipts altered')
+    if receipts[-1].get('source')!=source or not isinstance(source,dict):
+        raise ValueError('Receipt source mismatch or missing binding')
+    if old_source is not None and old_source['public_commit']!=source.get('public_parent'):
+        raise ValueError('Public source gap')
+    for ref in added:
+        sink.archive_write(ref,archives[ref['file']])
+        if sink.archive_read(ref)!=archives[ref['file']]:raise ValueError('Archive readback mismatch')
     try:sink.write(prior,blob)
     except (OSError,HTTPError,ValueError):
         # Ambiguous acknowledgment: never issue a second PUT blindly.
@@ -169,8 +239,9 @@ def prepare():
     sink.check_scope()
     raw,sha=sink.read()
     ledger,_=unpack(raw)
-    if len(ledger['receipts'])>=PILOT_LIMIT:
+    if archive_count(ledger)>=PILOT_LIMIT:
         print('SHADOW_PILOT_LIMIT_REACHED');return
+    for ref in ledger.get('archives',[])[-1:]:sink.archive_read(ref)
     sink.prove_write()
     save(root/'prior',raw);save(root/'sha',sha.encode())
     print('SHADOW_PRIVATE_RESTORE_VERIFIED')
@@ -216,10 +287,14 @@ def publish():
     previous,_source=unpack((root/'prior').read_bytes())
     parent=subprocess.check_output(['git','-C',str(git_root),'rev-parse','HEAD^'],text=True).strip()
     if _source is not None and _source['public_commit']!=parent:raise ValueError('Nonconsecutive primary persist; hold pilot')
-    raw=pack(ledger,dict(asof_ts=ts,public_commit=head,public_parent=parent,run_id=int(os.environ['GITHUB_RUN_ID'])))
+    source=dict(asof_ts=ts,public_commit=head,public_parent=parent,run_id=int(os.environ['GITHUB_RUN_ID']))
+    bind_receipt(ledger,source)
+    archives={}
+    rotate_receipts(ledger,lambda ref,blob:archives.setdefault(ref['file'],blob))
+    raw=pack(ledger,source)
     sink=GitHubSink(os.environ.get('ALFA_SHADOW_SINK_TOKEN'))
     sink.check_scope()
-    note=deliver(sink,(root/'sha').read_text(),raw)
+    note=deliver(sink,(root/'sha').read_text(),raw,archives)
     print('SHADOW_'+note)
 
 if __name__=='__main__':
