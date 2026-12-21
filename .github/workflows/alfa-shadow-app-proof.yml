@@ -1,0 +1,51 @@
+name: ALFA manual private App proof
+'on':
+  workflow_dispatch:
+    inputs:
+      reviewed_head:
+        description: Exact reviewed and merged ALFA main commit
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: alfa-private-app-proof-only
+  cancel-in-progress: false
+jobs:
+  proof:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'yule4kamamchur-ai/ALFA' &&
+      github.repository_id == '1503999681' && github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event.repository.private == false && github.run_attempt == 1 && inputs.reviewed_head == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    environment: shadow-log-solo-delivery
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout only exact reviewed source without persisted credentials
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Check configured names without printing values
+        shell: bash
+        env:
+          HAS_APP_ID: ${{ vars.ALFA_SHADOW_APP_ID != '' }}
+          HAS_APP_KEY: ${{ secrets.ALFA_SHADOW_APP_PRIVATE_KEY != '' }}
+        run: |
+          test "$HAS_APP_ID" = true && test "$HAS_APP_KEY" = true
+      - name: Mint one deliberately narrowed App token
+        id: scoped
+        uses: actions/create-github-app-token@29824e69f54612133e76f7eaac726eef6c875baf
+        with:
+          app-id: ${{ vars.ALFA_SHADOW_APP_ID }}
+          private-key: ${{ secrets.ALFA_SHADOW_APP_PRIVATE_KEY }}
+          owner: yule4kamamchur-ai
+          repositories: ALFA-SHADOW-LOG
+          permission-contents: write
+      - name: Fresh isolated write and readback at immutable commit
+        env:
+          ALFA_APP_PROBE_TOKEN: ${{ steps.scoped.outputs.token }}
+          REVIEWED_HEAD: ${{ inputs.reviewed_head }}
+        run: python3 -I -B ops/alfa_shadow_app_proof.py
