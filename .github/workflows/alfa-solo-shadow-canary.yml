@@ -1,0 +1,303 @@
+name: ALFA solo source synthetic Shadow sink canary
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: alfa-solo-source-permission-canary-v1
+  cancel-in-progress: false
+jobs:
+  synthetic:
+    if: >-
+      github.repository == 'yule4kamamchur-ai/ALFA' && github.repository_id == '1503999681' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      toJSON(github.event.repository.private) == 'false' &&
+      github.event_name == 'workflow_dispatch' && github.actor_id == '286479969' && github.run_attempt == '1'
+    environment: shadow-log-solo-delivery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    env:
+      ALFA_SOLO_CANARY_APPROVED_HEAD: ${{ vars.ALFA_SOLO_CANARY_APPROVED_HEAD }}
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Verify reviewed ALFA main and this manual run without sink credentials
+        id: preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          script="$RUNNER_TEMP/alfa-solo-source-canary-v1.py"
+          set -o noclobber
+          cat > "$script" <<'PY'
+          """Synthetic manual ALFA-source permission proof only. No PAPER dependencies."""
+          import base64
+          import hashlib
+          import json
+          import os
+          import re
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+          
+          API="https://api.github.com"
+          SOURCE="yule4kamamchur-ai/ALFA"
+          SOURCE_ID=1503999681
+          OWNER_ID=286479969
+          FILENAME=".github/workflows/alfa-solo-shadow-canary.yml"
+          SOURCE_REF="refs/heads/main"
+          SINK="yule4kamamchur-ai/ALFA-SHADOW-LOG"
+          SINK_ID=1505167913
+          SINK_REF="refs/heads/solo-source-canary-v1"
+          SEED="52a9ce558c80b5988f81551e6db7450c7785a701"
+          LEAF=["canary","solo-source-v1","permission-proof.json"]
+          SCOPE="SYNTHETIC_ALFA_SOLO_SOURCE_PERMISSION_PROOF_1"
+          TOKEN="ALFA_SOLO_CANARY_SINK_TOKEN"
+          OID=re.compile(r"[0-9a-f]{40}\Z")
+          RUN=re.compile(r"[1-9][0-9]{0,17}\Z")
+          META_MAX=256*1024
+          CANARY_MAX=1536
+          
+          class Hold(Exception):
+              pass
+          def require(value, code):
+              if not value: raise Hold(code)
+          def valid_sha(s):
+              require(isinstance(s,str) and OID.fullmatch(s),"BAD_OBJECT")
+              return s
+          def valid_run(r):
+              require(isinstance(r,str) and RUN.fullmatch(r),"BAD_RUN")
+              return r
+          def encoded(d):
+              return (json.dumps(d,sort_keys=True,separators=(",",":"),allow_nan=False)+"\n").encode("ascii")
+          def pairs(items):
+              d={}
+              for k,v in items:
+                  require(k not in d,"JSON_DUPLICATE_KEY")
+                  d[k]=v
+              return d
+          def nonfinite(_):
+              raise Hold("NONFINITE_JSON")
+          def decoded(b):
+              try: d=json.loads(b.decode("utf-8"),object_pairs_hook=pairs,parse_constant=nonfinite)
+              except (ValueError,UnicodeError,RecursionError): raise Hold("BAD_JSON") from None
+              require(type(d) is dict,"BAD_JSON")
+              return d
+          def blob_sha(b):
+              return hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()
+          
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**k):
+                  return None
+          
+          class Native:
+              """The two clients have disjoint fixed scopes; only the sink client has a bearer."""
+              def __init__(self, token=None):
+                  require(token is None or type(token) is str and len(token)>15,"NO_SINK_CREDENTIAL")
+                  self.token=token
+                  self.opener=urllib.request.build_opener(NoRedirect())
+                  self.deadline=time.monotonic()+38
+              def wire(self,path,*,raw=False,body=None):
+                  request_repo=SINK if self.token is not None else SOURCE
+                  allowed_root="/repos/"+request_repo
+                  require((path.startswith(allowed_root+"/") or path==allowed_root or
+                           path=="/graphql" and request_repo==SINK) and
+                          (path=="/graphql")== (body is not None),"WRONG_ENDPOINT_OR_METHOD")
+                  require(not ("?" in path or "#" in path or ".." in path) and (not raw or body is None),"WRONG_ENDPOINT_OR_METHOD")
+                  headers={"User-Agent":"ALFA-synthetic-solo-canary-v1",
+                           "X-GitHub-Api-Version":"2026-03-10",
+                           "Accept":"application/vnd.github.raw+json" if raw else "application/vnd.github+json"}
+                  if self.token is not None: headers["Authorization"]="Bearer "+self.token
+                  if body is not None:headers["Content-Type"]="application/json"
+                  timeout=self.deadline-time.monotonic()
+                  require(timeout>0,"TIME_BUDGET")
+                  try:
+                      req=urllib.request.Request(API+path,data=encoded(body) if body is not None else None,
+                          method="POST" if body is not None else "GET",headers=headers)
+                      with self.opener.open(req,timeout=min(5,timeout)) as r:
+                          require(r.url==API+path and r.status==200,"API_STATUS")
+                          end=CANARY_MAX if raw else META_MAX
+                          payload=r.read(end+1)
+                          require(0<len(payload)<=end,"API_LENGTH")
+                  except urllib.error.HTTPError as e:
+                      # A method denial never tries a different endpoint/method or writes again.
+                      raise Hold("API_METHOD_DENIED" if e.code==405 else "API_STATUS") from None
+                  except (OSError,ValueError):
+                      raise Hold("API_TRANSPORT") from None
+                  return payload if raw else decoded(payload)
+          
+          def repo(io, name, id_, private):
+              row=io.wire("/repos/"+name)
+              require(row.get("full_name")==name and type(row.get("id")) is int and row["id"]==id_ and
+                   row.get("private") is private and row.get("visibility")==("private" if private else "public") and
+                   row.get("default_branch")=="main","WRONG_REPO")
+          
+          def ref(io,name,key):
+              info=io.wire(f"/repos/{name}/git/ref/{key[5:]}")
+              x=info.get("object") or {}
+              require(info.get("ref")==key and x.get("type")=="commit","WRONG_REF")
+              return valid_sha(x.get("sha"))
+          
+          def run_fact(io,r,release,*,prior=False):
+              v=io.wire(f"/repos/{SOURCE}/actions/runs/{valid_run(r)}/attempts/1")
+              repo_,head_,actor,trigger=(v.get(k) or {} for k in ("repository","head_repository","actor","triggering_actor"))
+              require(type(v.get("id")) is int and v["id"]==int(r) and
+                  type(v.get("run_attempt")) is int and v["run_attempt"]==1 and
+                  (v.get("event"),v.get("path"),v.get("head_branch"),v.get("head_sha"))==
+                  ("workflow_dispatch",FILENAME,"main",release) and
+                  [x.get("id") for x in (repo_,head_,actor,trigger)]==[SOURCE_ID,SOURCE_ID,OWNER_ID,OWNER_ID] and
+                  all(type(x.get("id")) is int for x in (repo_,head_,actor,trigger)),"WRONG_RUN")
+              state=(v.get("status"),v.get("conclusion"))
+              require(state==("completed","success") if prior else state==("in_progress",None),"WRONG_RUN_STATE")
+          
+          def context(e):
+              require((e.get("GITHUB_REPOSITORY"),e.get("GITHUB_REPOSITORY_ID"),e.get("GITHUB_REF"),
+                       e.get("GITHUB_REF_PROTECTED"),e.get("GITHUB_EVENT_NAME"),e.get("GITHUB_WORKFLOW_REF"),
+                       e.get("GITHUB_ACTOR_ID"),e.get("GITHUB_RUN_ATTEMPT"))==
+                      (SOURCE,str(SOURCE_ID),SOURCE_REF,"true","workflow_dispatch",f"{SOURCE}/{FILENAME}@{SOURCE_REF}",
+                       str(OWNER_ID),"1"),"WRONG_CONTEXT")
+              approved=valid_sha(e.get("ALFA_SOLO_CANARY_APPROVED_HEAD"))
+              require(valid_sha(e.get("GITHUB_SHA"))==valid_sha(e.get("GITHUB_WORKFLOW_SHA"))==approved,
+                      "UNAPPROVED_MAIN")
+              return approved,valid_run(e.get("GITHUB_RUN_ID"))
+          
+          def public_check(io,release,run_id):
+              repo(io,SOURCE,SOURCE_ID,False)
+              require(ref(io,SOURCE,SOURCE_REF)==release,"UNAPPROVED_MAIN")
+              run_fact(io,run_id,release)
+          
+          def commit(io,p):
+              row=io.wire(f"/repos/{SINK}/git/commits/{valid_sha(p)}")
+              require(row.get("sha")==p and type(row.get("parents")) is list,"WRONG_COMMIT")
+              return valid_sha(row["tree"]["sha"]),[valid_sha(x["sha"]) for x in row["parents"]]
+          
+          def tree(io,p):
+              if p is None:return {}
+              row=io.wire(f"/repos/{SINK}/git/trees/{valid_sha(p)}")
+              require(row.get("sha")==p and row.get("truncated") is False and type(row.get("tree")) is list,"WRONG_TREE")
+              out={}
+              for x in row["tree"]:
+                  name=x.get("path")
+                  require(type(name) is str and name not in out and "/" not in name and len(name)<=240,"TREE_PATH")
+                  out[name]=(x.get("mode"),x.get("type"),valid_sha(x.get("sha")),x.get("size"))
+              return out
+          
+          def require_seed_leaf_absent(io):
+              """Read only immutable seed tree metadata; never replace a name in it."""
+              cursor,_=commit(io,SEED)
+              for i,segment in enumerate(LEAF):
+                  node=tree(io,cursor).get(segment)
+                  if node is None:
+                      return  # This full, exact tree proves that there is no such path.
+                  if i==len(LEAF)-1:
+                      raise Hold("PREEXISTING_CANARY_FILE")
+                  require(node[:2]==("040000","tree"),"WRONG_CANARY_PATH")
+                  cursor=node[2]
+              raise Hold("ABSENCE_UNPROVED")
+          
+          def leaf_bytes(io,leaf):
+              mode,typ,pin,n=leaf
+              require((mode,typ)==("100644","blob") and type(n) is int and 0<n<=CANARY_MAX,"WRONG_CANARY_FILE")
+              data=io.wire(f"/repos/{SINK}/git/blobs/{valid_sha(pin)}",raw=True)
+              require(type(data) is bytes and len(data)==n and blob_sha(data)==pin,"BLOB_MISMATCH")
+              return data
+          
+          def delta_io(io,before,after):
+              """Check every sibling OID; only the exact new 100644 leaf may differ."""
+              bt,bp=commit(io,before);at,ap=commit(io,after)
+              require(before==SEED and ap==[SEED] and after!=before,"WRONG_CANARY_PARENT")
+              for i,segment in enumerate(LEAF):
+                  b,a=tree(io,bt),tree(io,at)
+                  old,new=b.pop(segment,None),a.pop(segment,None)
+                  require(b==a and new is not None,"EXTRA_OR_MISSING_CHANGE")
+                  if i==len(LEAF)-1:
+                      require(old is None,"PREEXISTING_CANARY_FILE")
+                      return leaf_bytes(io,new)
+                  require((old is None or old[:2]==("040000","tree")) and new[:2]==("040000","tree"),"WRONG_CANARY_PATH")
+                  bt=None if old is None else old[2];at=new[2]
+              raise Hold("WRONG_CANARY_PATH")
+          
+          def payload(release,run_id):
+              return encoded({"schema":1,"scope":SCOPE,"synthetic":True,"contains_market_or_trade_data":False,
+                  "source":{"repo_id":SOURCE_ID,"workflow":FILENAME,"release":valid_sha(release),
+                            "run_id":valid_run(run_id),"attempt":1},"receiver":{"repo_id":SINK_ID,"target":"solo-source-canary-v1"}})
+          
+          MUTATION="""mutation Record($input:CreateCommitOnBranchInput!){
+          createCommitOnBranch(input:$input){commit{oid}}}"""
+          
+          def writer(src,dst,release,run_id):
+              repo(dst,SINK,SINK_ID,True)
+              head=ref(dst,SINK,SINK_REF)
+              if head!=SEED:
+                  actual=delta_io(dst,SEED,head)
+                  prior=decoded(actual).get("source") or {}
+                  prior_id=valid_run(prior.get("run_id"))
+                  # DEDUP_PRIOR_ONLY is never a new write/receipt; require actual known
+                  # prior source run and same approved release, never a body assertion alone.
+                  require(actual==payload(release,prior_id) and prior_id!=run_id,"PRIOR_RECEIPT_CONFLICT")
+                  run_fact(src,prior_id,release,prior=True)
+                  repo(dst,SINK,SINK_ID,True)
+                  require(ref(dst,SINK,SINK_REF)==head,"CANARY_REF_MOVED")
+                  return "DEDUP_PRIOR_ONLY"
+              require_seed_leaf_absent(dst)
+              want=payload(release,run_id)
+              path="/".join(LEAF)
+              attempt={"query":MUTATION,"variables":{"input":{
+                  "branch":{"repositoryNameWithOwner":SINK,"branchName":SINK_REF.removeprefix("refs/heads/")},
+                  "message":{"headline":"ALFA solo source synthetic permission proof"},
+                  "fileChanges":{"additions":[{"path":path,"contents":base64.b64encode(want).decode("ascii")}]},
+                  "expectedHeadOid":SEED,
+              }}}
+              # Final native preflight plus CAS. Zero write retries or API fallbacks.
+              public_check(src,release,run_id)
+              repo(dst,SINK,SINK_ID,True)
+              require(ref(dst,SINK,SINK_REF)==SEED,"CANARY_REF_MOVED")
+              result=dst.wire("/graphql",body=attempt)
+              require(not result.get("errors"),"WRITE_UNCONFIRMED")
+              try: after=valid_sha(result["data"]["createCommitOnBranch"]["commit"]["oid"])
+              except (TypeError,KeyError): raise Hold("WRITE_UNCONFIRMED") from None
+              require(ref(dst,SINK,SINK_REF)==after,"WRITE_UNCONFIRMED")
+              require(delta_io(dst,SEED,after)==want,"WRITE_UNCONFIRMED")
+              repo(dst,SINK,SINK_ID,True)
+              require(ref(dst,SINK,SINK_REF)==after,"CANARY_REF_MOVED")
+              return "CREATED"
+          
+          def execute(mode,e,make=Native):
+              require(mode in ("preflight","write"),"WRONG_MODE")
+              release,run_id=context(e)
+              src=make()
+              public_check(src,release,run_id)
+              if mode=="preflight":
+                  return release
+              # Only the writer phase touches a secret variable. This is not the ALFA
+              # built-in repo token, and no credential is ever sent to the public repo.
+              token=e.get(TOKEN)
+              require(type(token) is str and len(token)>15,"NO_SINK_CREDENTIAL")
+              return writer(src,make(token),release,run_id)
+          
+          if __name__=="__main__":
+              try:
+                  require(len(sys.argv)==2,"WRONG_MODE")
+                  note=execute(sys.argv[1],os.environ)
+                  print(note if sys.argv[1]=="preflight" else "SYNTHETIC_CANARY_"+note)
+              except (Hold,AttributeError,KeyError,IndexError,TypeError,RecursionError):
+                  print("SYNTHETIC_CANARY_HOLD",file=sys.stderr)
+                  raise SystemExit(1) from None
+          PY
+          [[ ! -L "$script" && -f "$script" ]]
+          sha="$(sha256sum -- "$script")"
+          [[ ${sha%% *} == 'a73655d0beff839c6dfa9826672768d509dcd689a928bc6602951c3143fe150a' ]]
+          release="$(python3 "$script" preflight)"
+          [[ "$release" =~ ^[0-9a-f]{40}$ ]]
+          printf 'release=%s\n' "$release" >> "$GITHUB_OUTPUT"
+      - name: Try one fixed synthetic private append and verify readback
+        if: steps.preflight.outputs.release != '' && steps.preflight.outputs.release == vars.ALFA_SOLO_CANARY_APPROVED_HEAD
+        env:
+          ALFA_SOLO_CANARY_SINK_TOKEN: ${{ secrets.ALFA_SOLO_CANARY_SINK_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          script="$RUNNER_TEMP/alfa-solo-source-canary-v1.py"
+          [[ ! -L "$script" && -f "$script" ]]
+          sha="$(sha256sum -- "$script")"
+          [[ ${sha%% *} == 'a73655d0beff839c6dfa9826672768d509dcd689a928bc6602951c3143fe150a' ]]
+          python3 "$script" write
