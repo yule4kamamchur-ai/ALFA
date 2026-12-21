@@ -24,6 +24,7 @@ jobs:
       github.event.repository.private == false &&
       inputs.bootstrap == false &&
       github.event_name == 'workflow_dispatch'
+    environment: shadow-log-solo-delivery
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -45,17 +46,36 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ALFA_BOOTSTRAP: ${{ inputs.bootstrap }}
         run: bash ops/alfa_private_git.sh restore
+      - name: Verify private A/B/C pilot checkpoint and scoped permission
+        id: shadow_prepare
+        if: ${{ success() && inputs.persist }}
+        continue-on-error: true
+        env:
+          ALFA_SHADOW_SINK_TOKEN: ${{ secrets.ALFA_SOLO_CANARY_SINK_TOKEN }}
+        run: python3 -m ops.alfa_shadow_transport prepare
       - name: Run exactly one PAPER cycle using public GET data
         env:
           ALFA_NEW_LEDGER: ${{ steps.restore.outputs.new_ledger }}
+          ALFA_SHADOW_PREPARE: ${{ steps.shadow_prepare.outcome }}
         run: |
           set -euo pipefail
           args=(--state-dir "$RUNNER_TEMP/alfa-private/.alfa-state")
           if [[ "$ALFA_NEW_LEDGER" == true ]]; then args+=(--bootstrap); fi
-          python3 alfa_runtime.py "${args[@]}"
+          if [[ "$ALFA_SHADOW_PREPARE" == success && "$ALFA_NEW_LEDGER" == false ]]; then
+            python3 -m ops.alfa_shadow_transport scan
+          else
+            python3 alfa_runtime.py "${args[@]}"
+          fi
       - name: Persist only after a successful, explicitly requested cycle
+        id: paper_persist
         if: ${{ success() && inputs.persist }}
         env:
           GH_TOKEN: ${{ github.token }}
           ALFA_PERSIST: 'true'
         run: bash ops/alfa_private_git.sh persist
+      - name: Persist private A/B/C checkpoint after public persist
+        if: ${{ success() && inputs.persist && steps.shadow_prepare.outcome == 'success' && steps.paper_persist.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          ALFA_SHADOW_SINK_TOKEN: ${{ secrets.ALFA_SOLO_CANARY_SINK_TOKEN }}
+        run: python3 -m ops.alfa_shadow_transport publish
