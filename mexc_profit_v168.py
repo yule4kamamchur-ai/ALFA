@@ -32,6 +32,7 @@ import alfa_relative_research as relative_research
 import alfa_alt_trend_research as alt_trend
 import alfa_alt_trend_pilot as alt_trend_pilot
 import alfa_target10 as target10_audit
+import alfa_target10_adaptive as adaptive
 from mexc_microstructure_v164 import fresh as flow_fresh
 from mexc_direction import closed_prefix
 from mexc_equity_v165 import equity
@@ -423,7 +424,7 @@ def side_heat(c,book):
     return n,(steps[n] if n<len(steps) else 0.)
 
 
-def size(c,book,cap=None,*,research=False,target10_override=None):
+def size(c,book,cap=None,*,research=False,target10_override=None,target10_contract_cap=None):
     """Evaluate the unchanged 100/5 reference economics, THEN size the same levels.
     Each new main position uses at most a third of funded collateral by default.
     The disabled TARGET10 pilot flexes collateral only; stressed-loss and
@@ -490,6 +491,13 @@ def size(c,book,cap=None,*,research=False,target10_override=None):
         if want<=0:return fail('V173_SIDE_HEAT_CAP')
         z,reason=contract_size(e,stop,risk_limit,nb,loss_cost/(e+stop),{**spec,'maxVol':min(float(spec.get('maxVol') or math.inf),want)},require_contract=True,min_risk_budget=0.)
         if z is None:return fail(reason)
+    # Optional read-only Adaptive planning clamp, after the original side heat.
+    # It is unavailable to normal or primary trading callers.
+    if target10_contract_cap is not None:
+        if target10_override is not True or research or not isinstance(target10_contract_cap,(float,int)) or not math.isfinite(target10_contract_cap) or target10_contract_cap<=0:return fail('ADAPTIVE_INVALID_QUANTITY_CAP')
+        if z['contracts']>target10_contract_cap:
+            z,reason=contract_size(e,stop,risk_limit,nb,loss_cost/(e+stop),{**spec,'maxVol':min(float(spec.get('maxVol') or math.inf),target10_contract_cap)},require_contract=True,min_risk_budget=0.)
+            if z is None:return fail(reason)
     if z['contracts']>ref['contracts']*scale_target+1e-8:return fail('BUDGET_ROUNDING_ERROR')
     k=z['contracts']/ref['contracts'];planned=z['reserve_usd'];net_tp=z['qty']*(s*(tp-e)-gain_cost)
     if target10 and net_tp<TARGET10_NET_TP:return fail('ALFA_TARGET10_NET_TP_UNAVAILABLE')
@@ -1193,7 +1201,22 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
     if pilot_active:
         alt_trend_pilot.apply_diagnostics(audit_after_pressure,eligible,pilot_reasons,diag)
         for c in eligible:alt_trend_pilot.annotate_pass(c,now)
+    adaptive_plan=None
+    adaptive_report={'version':adaptive.VERSION,'mode':'PASSIVE_FINAL_ELIGIBLE_POOL','status':'DISABLED','promotion_evidence':False}
+    if adaptive.enabled():
+        try:
+            # Final baseline-gated pool and real pre-admission portfolio. No
+            # virtual replacement or mutation of candidate/order/ledger state.
+            adaptive_plan=adaptive.plan(eligible,book,rows(book,'_history'),{sym:row[4] for sym,row in data.items()},now)
+        except Exception:
+            adaptive_report['status']='OBSERVER_ERROR'
     selected=admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable)
+    if adaptive_plan is not None:
+        try:
+            adaptive_report=adaptive.attach(adaptive_plan,selected,book)
+        except Exception:
+            adaptive_report['status']='RECEIPT_ERROR'
+
     for sym,record in limit_cancellations.items():
         diag.setdefault(sym,{})['limit_cancelled']={k:record[k] for k in ('reason','ts','entry','replacement_symbol','distance_r','distance_atr') if k in record}
 
@@ -1219,7 +1242,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
             if k+suffix in book:
                 if suffix=='_unfilled':
                     from mexc_storage_v1716 import stage
-                    stage(book,k+'_target10_unfilled',[h for h in book[k+suffix][:-n] if target10_audit.marked(h) or target10_audit.OBS in h])
+                    stage(book,k+'_target10_unfilled',[h for h in book[k+suffix][:-n] if target10_audit.marked(h) or target10_audit.OBS in h or adaptive.OBS in h or adaptive.COHORT in h])
                 book[k+suffix]=book[k+suffix][-n:]
     hist=rows(book,'_history');vals=[h['net_usd'] for h in hist];arc=book.get('archived',{});net=sum(vals)+arc.get('net',0);n=len(vals)+arc.get('trades',0);wins=sum(v>0 for v in vals)+arc.get('wins',0);gp=sum(v for v in vals if v>0)+arc.get('gross_profit',0);gl=-sum(v for v in vals if v<0)+arc.get('gross_loss',0)
     active=positions(book);bal,eq=account_equity(book);book['peak']=max(book.get('peak',starting_balance(book)),eq);book['mdd']=max(book.get('mdd',0),book['peak']-eq);used,nom,margin=reservations(book,now);cap=budget(book);cut=now-7*DAY;covered=book.get('archived_last_closed_ts',0)<cut
@@ -1250,6 +1273,13 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
     summary['v180_rehabilitation']=rehab.summary(book,ROUTES,rows(book,'_history'),now)
     summary['potential_calibration']=potential.calibration([h for h in hist+book.get('v168_probe_history',[]) if not target10_audit.marked(h)],now)
     summary['alfa_target10']=target10_audit.summary(hist,active,rows(book,'_unfilled'))
+    summary['alfa_target10_adaptive']=adaptive_report
+    try:
+        summary['alfa_target10_adaptive']['matched_outcomes']=adaptive.matched_summary(hist,active,rows(book,'_unfilled'))
+        summary['alfa_target10_adaptive']['cohorts']=adaptive.cohort_summary(hist,active,rows(book,'_unfilled'))
+    except Exception:
+        summary['alfa_target10_adaptive']['matched_outcomes']={'status':'INCOMPLETE','promotion_evidence':False}
+
     summary['potential_policy']='V1711_ASSET_DNA_PAPER' if dna.enabled() else 'V170_UNIFIED_CONFLUENCE_PAPER' if confluence.enabled() else 'V1688_CONDITIONED_STRUCTURE_PAPER'
     summary['structural_pilot_enabled']=decision.enabled()
     summary['structural_pilot_closed']=sum(h.get('v167_expected',{}).get('status')=='PAPER_STRUCTURAL_EXPLORATION' for h in hist)

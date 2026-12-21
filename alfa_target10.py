@@ -19,13 +19,19 @@ def marked(row):
     z=row.get('sizing') or {}
     return any(k in row or (isinstance(z,dict) and k in z) for k in FIELDS)
 
-def receipt(row):
+def receipt(row,observed_at=None):
     z=row.get('sizing') or {}
     out={}
     for k in FIELDS:
         if k in row:out[k]=row[k]
         elif isinstance(z,dict) and k in z:out[k]=z[k]
     if OBS in row:out[OBS]=deepcopy(row[OBS])
+    # Separate passive V2 receipt, never an actual TARGET10 policy marker.
+    from alfa_target10_adaptive import OBS as ADAPTIVE_OBS, COHORT, TERMINAL, fingerprint
+    if ADAPTIVE_OBS in row:out[ADAPTIVE_OBS]=deepcopy(row[ADAPTIVE_OBS])
+    if COHORT in row:
+        out[COHORT]=deepcopy(row[COHORT])
+        if type(observed_at) is int:out[TERMINAL]={'policy':fingerprint(),'label_known_ts':observed_at}
     return out
 
 def observing():
