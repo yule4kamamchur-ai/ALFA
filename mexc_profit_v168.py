@@ -33,6 +33,7 @@ import alfa_alt_trend_research as alt_trend
 import alfa_alt_trend_pilot as alt_trend_pilot
 import alfa_target10 as target10_audit
 import alfa_target10_adaptive as adaptive
+import alfa_target10_shadow as independent_shadow
 from mexc_microstructure_v164 import fresh as flow_fresh
 from mexc_direction import closed_prefix
 from mexc_equity_v165 import equity
@@ -255,6 +256,8 @@ TARGET10_MARGIN=65.00  # experimental collateral incl. stressed costs
 TARGET10_NET_TP=10.00
 
 def target10_enabled():
+    policy=independent_shadow.current_policy()
+    if policy is not None:return policy=='B'
     return os.getenv('ALFA_PAPER_TARGET10','false').lower() == 'true'
 
 def position_margin_limit():
@@ -884,6 +887,9 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None)
 
 
 def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None):
+    private_policy=independent_shadow.current_policy()
+    if private_policy is None:independent_shadow.observe_feed(sc,book,state,inputs,flow)
+    elif manual_requests:raise ValueError('Manual requests forbidden in independent Shadow')
     now=int(state['updated_ts']);book.setdefault('started_ts',now)
     audit=CycleAudit(now)
     if book.get('last_run_ts',-1)>=now:raise ValueError('Non-monotonic v16.8 time')
@@ -948,7 +954,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
             limit_cancellations[a['symbol']]=cancel_pending(book,a,now,reason,**info)
     # One owner-authorized ALFA session cutover; never admit in the cutover cycle.
     reset_status=None
-    if paper_session.requested() and book.get(paper_session.KEY,{}).get('id') != paper_session.RESET_ID:
+    if private_policy is None and paper_session.requested() and book.get(paper_session.KEY,{}).get('id') != paper_session.RESET_ID:
         allow_new=False
         reset_status=paper_session.attempt(sc,book,data,now)
         if reset_status['status']!='RESET_DONE':
@@ -1203,7 +1209,15 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
         for c in eligible:alt_trend_pilot.annotate_pass(c,now)
     adaptive_plan=None
     adaptive_report={'version':adaptive.VERSION,'mode':'PASSIVE_FINAL_ELIGIBLE_POOL','status':'DISABLED','promotion_evidence':False}
-    if adaptive.enabled():
+    if private_policy=='C':
+        try:
+            bars={sym:row[4] for sym,row in data.items()}
+            adaptive_report=independent_shadow.assess([c for c in watch_pool if c.get('v167_route') not in RESEARCH_ROUTES and (c.get('v167_expected') or {}).get('eligible')],book,bars,now)
+            adaptive_report.update(mode='INDEPENDENT_C_BASELINE_COLLECTION',status='COLLECTING_WITHOUT_ADAPTIVE_EXECUTION',promotion_evidence=False)
+            adaptive_report['proposal']=adaptive.plan(eligible,book,independent_shadow.baseline_history(),bars,now,shadow=True)['report']
+        except Exception:
+            adaptive_report={'mode':'INDEPENDENT_C_BASELINE_COLLECTION','status':'OBSERVER_ERROR','promotion_evidence':False}
+    elif private_policy is None and adaptive.enabled():
         try:
             # Final baseline-gated pool and real pre-admission portfolio. No
             # virtual replacement or mutation of candidate/order/ledger state.
