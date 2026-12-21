@@ -22,3 +22,6 @@ jobs:
           python-version: '3.12'
       - name: Verify local ALFA entry point and persistence on generated fixtures
         run: python3 -m unittest -v test_alfa_runtime
+      - name: Verify detached Shadow contracts with synthetic fixtures
+        working-directory: tests/shadow_postpersist_offline
+        run: python3 -B -m unittest -v test_record_view test_sidecar
