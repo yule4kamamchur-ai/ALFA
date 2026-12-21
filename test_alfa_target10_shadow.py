@@ -43,7 +43,7 @@ class ShadowTest(unittest.TestCase):
 
     def test_no_auto_create(self):
         import alfa_target10_shadow as s
-        with TemporaryDirectory() as tmp:
+        with TemporaryDirectory() as tmp, patch.dict(os.environ,{'GITHUB_ACTIONS':'false'}):
             root=Path(tmp)/'.alfa-state';dest=Path(tmp)/'private';dest.mkdir(mode=0o700)
             with self.assertRaises(FileNotFoundError):
                 s.transact(root,dest,lambda l:None)
@@ -68,6 +68,15 @@ class ShadowTest(unittest.TestCase):
             self.assertEqual(receipt['status'],'PRIMARY_COMMITTED_PRIVATE_SAVED')
             ledger=json.loads((dest/s.FILE).read_text())
             self.assertEqual(len(ledger['receipts']),2)
+            import gzip,base64
+            traces=ledger['receipts'][0]['decision_traces_gzip_b64']
+            self.assertEqual(set(traces),{'A','B','C'})
+            for value in traces.values():
+                private=json.loads(gzip.decompress(base64.b64decode(value)))
+                self.assertEqual(private['asof_ts'],first['updated_ts'])
+                self.assertIn('raw_candidates',private)
+                self.assertIn('targets',private)
+            self.assertNotIn('decision_traces_gzip_b64',receipt)
             self.assertEqual(ledger['last_ts'],second['updated_ts'])
             self.assertEqual(first['updated_ts'],ledger['receipts'][1]['previous_ts'])
             for b in ledger['books'].values():self.assertEqual(b['cycles'],2)
