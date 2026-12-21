@@ -1039,24 +1039,11 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
                     if option['money_ok']:c['_v178_pair_sizing']=z
                     option.update(v1711_regime=meta['v1711_regime'],v1711_local_expansion=meta['v1711_local_expansion'])
                     if actual is not None:option.update(net_tp_usd=actual['v168_net_tp_usd'],planned_loss_usd=actual['portfolio_reserved_risk_usd'],risk_status=actual.get('v171_risk_status'))
-                    # Old A-policy health may reject this episode. Only a
-                    # newly confirmed exact B/C arm with independent OOS evidence
-                    # can compete for the primary PAPER slot; all live gates remain.
+                    # V180 B/C may continue in Shadow, but there is no independent
+                    # release receipt for a fresh primary nomination. Fail closed here,
+                    # not in rehab.enabled(): existing reservations still need servicing.
                     if option['money_ok'] and meta['status'] in rehab.LEGACY_REASONS and risk_slots(book,now,cap)['free_slots']:
-                        for challenger,activation in rehab.candidates(book,c,rows(book,'_history'),now):
-                            cm=dna.admission(challenger,z,evidence_history,now,htf_ctx,local,evidence_cache=dna_cache,btc_pressure=(state.get('btc_macro') or {}).get('pressure'),rel_alpha=base.get('relative_alpha'),btc_macro=state.get('btc_macro'),validated_challenger=True)
-                            if not cm['eligible']:continue
-                            cm['v180_activation']=activation
-                            challenger['v167_expected']=cm
-                            cz=size(challenger,book,cap)
-                            if cz is None:continue
-                            challenger['sizing']=cz;challenger['rank_score']=cm['v171_rank']
-                            cm.update(net_tp_usd=cz['v168_net_tp_usd'],planned_loss_usd=cz['portfolio_reserved_risk_usd'])
-                            pool.append(challenger)
-                            audit.target(audit_id,challenger,{'eligible':True})
-                            option['v180_challenger']={'arm':activation['arm'],'status':'ELIGIBLE','holdout_n':activation['holdout_n']}
-                            route_diag[name]='V180_CHALLENGER_ELIGIBLE'
-                            break
+                        option['v180_primary_gate']='HOLD_NO_INDEPENDENT_RELEASE'
                     if actual is None or not meta['eligible']:
                         reason=c.get('alpha_execution_reason') if actual is None else meta['status'];option['reason']=reason;rejections.append(reason)
                         if route_diag.get(name) not in ('ELIGIBLE','V180_CHALLENGER_ELIGIBLE'):route_diag[name]=reason
