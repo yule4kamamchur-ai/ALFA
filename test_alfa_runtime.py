@@ -651,6 +651,81 @@ class TwoRiskSlotsTests(unittest.TestCase):
         self.assertTrue(p.compatible_reservation({'sizing':z}))
 
 
+    def target10_apt(self):
+        # Public 18:02 snapshot: entry geometry, recorded costs and contract
+        # step. Remaining min/max contract-volume metadata is a fixture.
+        c=self.candidate('APT_USDT',-1,order='LIMIT')
+        c.update(entry=.3569,stop=.3636,tp=.3440,risk=.0067,tick=.0001,
+                 rr=.0129/.0067, v171_runner=True, fee_rate=.0002,slippage_rate=.00005,
+                 entry_fee_rate=.0002,exit_fee_rate=.0002,entry_slip_rate=0.,
+                 exit_slip_rate=.0001,spread_cost_rate=.0005400952647801128,
+                 funding_rate=.000067, contract_spec=dict(contractSize=.1,
+                 volUnit=1,minVol=1,maxVol=100000,maxLeverage=5))
+        return c
+
+    def test_target10_free_collateral_apt(self):
+        p,b=self.p,self.book
+        c=self.target10_apt()
+        old=p.size(c,b)
+        self.assertIsNotNone(old)
+        with patch.dict(os.environ,{'ALFA_PAPER_TARGET10':'true'}):
+            z=p.size(c,b)
+        self.assertIsNotNone(z,c.get('alpha_execution_reason'))
+        self.assertGreaterEqual(z['v168_net_tp_usd'],10.)
+        self.assertGreater(z['position_usdt'],old['position_usdt'])
+        self.assertLessEqual(z['portfolio_reserved_risk_usd'],7.5)
+        self.assertLessEqual(z['v168_margin_usd']+z['portfolio_reserved_risk_usd']-z['risk_usd'],65.)
+        self.assertAlmostEqual(z['reference_net_tp_usd'],old['reference_net_tp_usd'])
+        self.assertTrue(p.compatible_reservation({'sizing':z}))
+
+    def test_target10_same_side_is_not_bypassed(self):
+        self.put(self.candidate('SOL_USDT',-1))
+        c=self.target10_apt()
+        with patch.dict(os.environ,{'ALFA_PAPER_TARGET10':'true'}):
+            z=self.p.size(c,self.book)
+        self.assertIsNone(z)
+        self.assertEqual(c.get('alpha_execution_reason'),'ALFA_TARGET10_NET_TP_UNAVAILABLE')
+        with patch.dict(os.environ,{'ALFA_PAPER_TARGET10':'false'}):
+            old=self.p.size(c,self.book)
+        self.assertEqual(old['contracts'],2310.)
+        self.assertAlmostEqual(old['v168_net_tp_usd'],2.8142099898795183)
+        self.assertAlmostEqual(old['portfolio_reserved_risk_usd'],1.7178127054413053)
+
+    def test_target10_single_slot_and_cash_caps(self):
+        p,b=self.p,self.book
+        first=self.put(self.candidate('SOL_USDT'))
+        from copy import deepcopy
+        before=deepcopy(b)
+        c=self.target10_apt()
+        with patch.dict(os.environ,{'ALFA_PAPER_TARGET10':'true'}):
+            z=p.size(c,b)
+            self.assertIsNotNone(z,c.get('alpha_execution_reason'))
+            self.assertEqual(b,before)
+            self.put(c,'PENDING_LIMIT',sizing=z)
+            self.assertIsNone(p.size(self.candidate('LINK_USDT'),b))
+            r,n,m=p.reservations(b,self.NOW)
+            self.assertLessEqual(r,15.)
+            self.assertLessEqual(n,500.)
+            self.assertLessEqual(m,100.)
+
+    def test_target10_research_and_disabled_policy_unchanged(self):
+        p,b=self.p,self.book
+        c=self.target10_apt()
+        with patch.dict(os.environ,{'ALFA_PAPER_TARGET10':'false'}):
+            old=p.size(c,b); ref=p.size(c,b,research=True)
+        with patch.dict(os.environ,{'ALFA_PAPER_TARGET10':'true'}):
+            self.assertEqual(p.size(c,b,research=True),ref)
+        with patch.dict(os.environ,{'ALFA_PAPER_TARGET10':'false'}):
+            self.assertEqual(p.size(c,b),old)
+
+    def test_target10_rejects_insufficient_contract_volume(self):
+        c=self.target10_apt()
+        c['contract_spec']['maxVol']=7000
+        with patch.dict(os.environ,{'ALFA_PAPER_TARGET10':'true'}):
+            self.assertIsNone(self.p.size(c,self.book))
+        self.assertEqual(c.get('alpha_execution_reason'),'ALFA_TARGET10_NET_TP_UNAVAILABLE')
+
+
 class DecisionCoverageTests(unittest.TestCase):
     def test_stage_counts_and_private_trace_no_mutations(self):
         from alfa_decision_audit import CycleAudit, capture_private

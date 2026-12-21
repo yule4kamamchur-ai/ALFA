@@ -26,6 +26,7 @@ IDENTITY = {'project': 'ALFA', 'mode': 'PAPER', 'schema': 1}
 PUBLIC_ORIGIN = 'https://api.mexc.com'
 PROFILE = {
     'MEXC_FUTURES_BASE': PUBLIC_ORIGIN,
+    'ALFA_PAPER_TARGET10': 'false',  # disabled until independent PAPER pilot release
     'ALFA_ALT_TREND_PAPER_PILOT': 'true',  # owner-authorized PAPER only; never live orders
     'MEXC_SCAN_INTERVAL_SEC': '120',
     'MEXC_TAKER_FEE_RATE': '0.0002',

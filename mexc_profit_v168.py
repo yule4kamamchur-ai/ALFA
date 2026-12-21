@@ -249,6 +249,14 @@ MAX_UNPROTECTED=2
 PORTFOLIO_RISK=MAX_RISK
 COLLATERAL_SLOTS=MAX_UNPROTECTED+1  # leave room for a replacement after profit lock
 POSITION_MARGIN=33.33  # exact new-admission USD cent ceiling incl. stressed costs
+TARGET10_MARGIN=65.00  # experimental collateral incl. stressed costs
+TARGET10_NET_TP=10.00
+
+def target10_enabled():
+    return os.getenv('ALFA_PAPER_TARGET10','false').lower() == 'true'
+
+def position_margin_limit():
+    return TARGET10_MARGIN if target10_enabled() else POSITION_MARGIN
 TRADE_RISK=PORTFOLIO_RISK/MAX_UNPROTECTED
 ALLOCATION_POLICY='ALFA_TWO_RISK_SLOTS_V1'
 CAPITAL_KEY='v172_capital' 
@@ -286,7 +294,7 @@ def budget(book):
     # Portfolio collateral uses funded cash, capped by marked equity. Do not
     # spend unrealised gains; protected OPENs continue to reserve collateral.
     bal,mark=account_equity(book);capital=max(0.,min(bal,mark)) if math.isfinite(bal) and math.isfinite(mark) else 0.
-    return dict(deposit_usdt=capital,equity_usdt=mark if math.isfinite(mark) else None,balance_usdt=bal if math.isfinite(bal) else None,risk_pct=100*PORTFOLIO_RISK/TRADE_ALLOCATION,risk_usd=min(MAX_RISK,capital),notional_usd=MAX_LEVERAGE*capital,max_leverage=float(MAX_LEVERAGE),min_leverage=MIN_LEVERAGE,max_positions=MAX_POSITIONS,position_margin_usdt=POSITION_MARGIN,max_trade_risk_usdt=TRADE_RISK,portfolio_risk_usdt=PORTFOLIO_RISK,collateral_slots=COLLATERAL_SLOTS,risk_scale=RISK_SCALE,initial_balance_usdt=starting_balance(book))
+    return dict(deposit_usdt=capital,equity_usdt=mark if math.isfinite(mark) else None,balance_usdt=bal if math.isfinite(bal) else None,risk_pct=100*PORTFOLIO_RISK/TRADE_ALLOCATION,risk_usd=min(MAX_RISK,capital),notional_usd=MAX_LEVERAGE*capital,max_leverage=float(MAX_LEVERAGE),min_leverage=MIN_LEVERAGE,max_positions=MAX_POSITIONS,position_margin_usdt=position_margin_limit(),max_trade_risk_usdt=TRADE_RISK,portfolio_risk_usdt=PORTFOLIO_RISK,collateral_slots=COLLATERAL_SLOTS,risk_scale=RISK_SCALE,initial_balance_usdt=starting_balance(book))
 
 def funding_rate_reserve(c):
     f=float(c.get('funding_rate') or 0.)
@@ -416,8 +424,9 @@ def side_heat(c,book):
 
 def size(c,book,cap=None,*,research=False):
     """Evaluate the unchanged 100/5 reference economics, THEN size the same levels.
-    Each new main position uses at most a third of funded collateral and half the
-    shared stressed-loss budget; shadow research retains standalone economics.
+    Each new main position uses at most a third of funded collateral by default.
+    The disabled TARGET10 pilot flexes collateral only; stressed-loss and
+    same-side limits remain binding. Shadow retains standalone economics.
     A binding cap reduces quantity, never extends SL/TP.
     """
     def fail(reason):c['alpha_execution_reason']=reason;return None
@@ -449,7 +458,9 @@ def size(c,book,cap=None,*,research=False):
     # Existing positions consume portfolio room, not this trade's own allowance.
     # Margin plus stressed costs must fit both caps; no unrealised profit is spent.
     room=max(0.,cap['deposit_usdt']-margin)
-    allocation=min(TRADE_ALLOCATION,room) if research else min(POSITION_MARGIN,cap['deposit_usdt']/COLLATERAL_SLOTS,room)
+    target10=not research and target10_enabled()
+    margin_limit=TARGET10_MARGIN if target10 else POSITION_MARGIN
+    allocation=min(TRADE_ALLOCATION,room) if research else (min(margin_limit,room) if target10 else min(margin_limit,cap['deposit_usdt']/COLLATERAL_SLOTS,room))
     risk_limit=min(MAX_RISK,cap['risk_usd']) if research else min(TRADE_RISK,cap['risk_usd']/MAX_UNPROTECTED,max(0.,cap['risk_usd']-used))
     nb=min(max(0.,cap['notional_usd']-nom),allocation/(1/lev+loss_cost/e))
     scale_target=float(cap.get('risk_scale',RISK_SCALE))
@@ -479,15 +490,16 @@ def size(c,book,cap=None,*,research=False):
         if z is None:return fail(reason)
     if z['contracts']>ref['contracts']*scale_target+1e-8:return fail('BUDGET_ROUNDING_ERROR')
     k=z['contracts']/ref['contracts'];planned=z['reserve_usd'];net_tp=z['qty']*(s*(tp-e)-gain_cost)
+    if target10 and net_tp<TARGET10_NET_TP:return fail('ALFA_TARGET10_NET_TP_UNAVAILABLE')
     target_risk=dna.RISK_TARGET*k
     if planned>risk_limit+1e-8 or planned+used>cap['risk_usd']+1e-8:return fail('V172_RISK_OVER_15')
     trade_margin=z['notional']/lev+z['qty']*loss_cost
-    if not research and max(trade_margin,z['notional']/lev+(z['notional']/e)*loss_cost)>POSITION_MARGIN:return fail('V168_MARGIN')
+    if not research and max(trade_margin,z['notional']/lev+(z['notional']/e)*loss_cost)>margin_limit:return fail('V168_MARGIN')
     if trade_margin>allocation+1e-8 or z['notional']+nom>cap['notional_usd']+1e-8 or trade_margin+margin>cap['deposit_usdt']+1e-8:return fail('V168_MARGIN')
     if spec.get('maxVol') is not None and z['contracts']>float(spec['maxVol'])+1e-8:return fail('BUDGET_ROUNDING_ERROR')
     activation=rehab.marker(c)
     if not research and activation and not rehab.matching_size({'contracts':z['contracts'],'contract_size':z['contract_size'],'risk_usd':z['risk_usd']},activation):return fail('V180_EXACT_QUANTITY_UNAVAILABLE')
-    return dict(**({'v171_risk_target':target_risk,'v171_risk_status':'FULL' if planned>=risk_limit*0.9-1e-8 else 'MARGIN_OR_CONTRACT_CAPPED'} if c.get('v171_runner') else {}),deposit_usdt=allocation,risk_pct=100*planned/allocation,max_leverage=float(MAX_LEVERAGE),position_usdt=z['notional'],risk_usd=z['risk_usd'],effective_leverage=z['notional']/allocation,target_profit_usd=z['qty']*s*(tp-e),portfolio_reserved_risk_usd=planned,contracts=z['contracts'],contract_size=z['contract_size'],contract_step=z['contract_step'],portfolio_capped=True,risk_scale=k,sizing_policy='FIXED_100_RISK_CEILING',**({} if research else {'allocation_policy':ALLOCATION_POLICY,'reference_deposit_usdt':ref_cap}),reference_contracts=ref['contracts'],reference_planned_loss_usd=ref_planned,reference_net_tp_usd=ref_net_tp,v168_net_tp_usd=net_tp,v168_leverage=lev,v168_funding_reserve_rate=f,v168_margin_usd=z['notional']/lev,sl_pct=100*d/e,tp_pct=100*s*(tp-e)/e,side_heat_n=heat_n,side_heat_mult=heat_m)
+    return dict(**({'alfa_target10_policy':'PAPER_TARGET10_V1','alfa_target10_min_net_tp_usd':TARGET10_NET_TP} if target10 else {}),**({'v171_risk_target':target_risk,'v171_risk_status':'FULL' if planned>=risk_limit*0.9-1e-8 else 'MARGIN_OR_CONTRACT_CAPPED'} if c.get('v171_runner') else {}),deposit_usdt=allocation,risk_pct=100*planned/allocation,max_leverage=float(MAX_LEVERAGE),position_usdt=z['notional'],risk_usd=z['risk_usd'],effective_leverage=z['notional']/allocation,target_profit_usd=z['qty']*s*(tp-e),portfolio_reserved_risk_usd=planned,contracts=z['contracts'],contract_size=z['contract_size'],contract_step=z['contract_step'],portfolio_capped=True,risk_scale=k,sizing_policy='FIXED_100_RISK_CEILING',**({} if research else {'allocation_policy':ALLOCATION_POLICY,'reference_deposit_usdt':ref_cap}),reference_contracts=ref['contracts'],reference_planned_loss_usd=ref_planned,reference_net_tp_usd=ref_net_tp,v168_net_tp_usd=net_tp,v168_leverage=lev,v168_funding_reserve_rate=f,v168_margin_usd=z['notional']/lev,sl_pct=100*d/e,tp_pct=100*s*(tp-e)/e,side_heat_n=heat_n,side_heat_mult=heat_m)
 
 def stop_floor(c):
     # Exchange contract metadata normally does not contain strategy stop floors.
@@ -1208,7 +1220,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
     for a in active:
         if a.get('phase')!='PENDING_LIMIT':update_reversal_risk(a,state.get('btc_macro'),now,inst=next((x for x in (state.get('instruments') or []) if x.get('symbol')==a.get('symbol')),None))
         diag.setdefault(a['symbol'],{}).update(disposition='PENDING_LIMIT' if a['phase']=='PENDING_LIMIT' else 'IN_TRADE',route=a.get('v167_route'),expected=a.get('v167_expected'))
-    summary=dict(mode='PAPER_SEPARATE_ACCOUNT',started_ts=book['started_ts'],asof_ts=now,cycles=book['cycles'],initial_deposit=starting_balance(book),balance_usdt=bal,equity_usdt=eq,realised_usdt=net,policy_realised_usdt=net-float(book.get(CAPITAL_KEY,{}).get('pre_upgrade_realised_usdt',0.)),capital_migration=dict(book.get(CAPITAL_KEY,{})),trades=n,wins=wins,wr_pct=100*wins/n if n else None,pf=gp/gl if gl else None,scan_mdd_usdt=book['mdd'],reserved_usdt=used,risk_budget_usdt=cap['risk_usd'],risk_policy='V168_TWO_RISK_SLOTS',max_positions=MAX_POSITIONS,max_unprotected=MAX_UNPROTECTED,position_margin_usdt=POSITION_MARGIN,max_trade_risk_usdt=TRADE_RISK,portfolio_risk_usdt=PORTFOLIO_RISK,**slots,free_margin_usdt=max(0.,cap['deposit_usdt']-margin),reserved_notional_usdt=nom,margin_used_usdt=margin,notional_cap_usdt=cap['notional_usd'],over_cap=slots['unprotected_count']>MAX_UNPROTECTED or len(active)>MAX_POSITIONS or used>cap['risk_usd']+1e-6 or nom>cap['notional_usd']+1e-6 or margin>cap['deposit_usdt']+1e-6,open_count=len(active),open_positions=[{**{k:a.get(k) for k in ('symbol','side','entry','stop','tp','phase','pnl_usd','v167_route','v167_expected','v168_tp_band','v168_barrier_count','v171_runner','v171_asset_class','v171_entry','v171_locked','v177_two_step_limit','v177_limit_stage','v177_distal_entry','v177_prox_entry','v177_prox_risk','v177_repriced_ts','v177_reversal_risk','v177_reversal_risk_ts')},'planned_loss_usd':exposure(a,now)[0],'locked_profit_usd':locked_profit(a,now),'net_tp_usd':a['sizing']['v168_net_tp_usd']} for a in active],recent_closed=sorted(hist,key=lambda h:h['closed_ts'],reverse=True)[:3],weekly_closed_usdt=sum(h['net_usd'] for h in hist if h['closed_ts']>=cut) if covered else None,weekly_full=covered and book['started_ts']<=cut,v168=diag,shadow_open=len(book.get('v168_probes',{})),shadow_closed=len(book.get('v168_probe_history',[])),allow_new=allow_new and not quiet_hours,quiet_hours_active=quiet_hours,quiet_hours_window=f'{_q_start:02d}:00-{_q_end:02d}:00 Europe/Kyiv',admissions=book.get('admissions',0),extra_spread_bps=4)
+    summary=dict(mode='PAPER_SEPARATE_ACCOUNT',started_ts=book['started_ts'],asof_ts=now,cycles=book['cycles'],initial_deposit=starting_balance(book),balance_usdt=bal,equity_usdt=eq,realised_usdt=net,policy_realised_usdt=net-float(book.get(CAPITAL_KEY,{}).get('pre_upgrade_realised_usdt',0.)),capital_migration=dict(book.get(CAPITAL_KEY,{})),trades=n,wins=wins,wr_pct=100*wins/n if n else None,pf=gp/gl if gl else None,scan_mdd_usdt=book['mdd'],reserved_usdt=used,risk_budget_usdt=cap['risk_usd'],risk_policy='V168_TWO_RISK_SLOTS',max_positions=MAX_POSITIONS,max_unprotected=MAX_UNPROTECTED,position_margin_usdt=position_margin_limit(),max_trade_risk_usdt=TRADE_RISK,portfolio_risk_usdt=PORTFOLIO_RISK,**slots,free_margin_usdt=max(0.,cap['deposit_usdt']-margin),reserved_notional_usdt=nom,margin_used_usdt=margin,notional_cap_usdt=cap['notional_usd'],over_cap=slots['unprotected_count']>MAX_UNPROTECTED or len(active)>MAX_POSITIONS or used>cap['risk_usd']+1e-6 or nom>cap['notional_usd']+1e-6 or margin>cap['deposit_usdt']+1e-6,open_count=len(active),open_positions=[{**{k:a.get(k) for k in ('symbol','side','entry','stop','tp','phase','pnl_usd','v167_route','v167_expected','v168_tp_band','v168_barrier_count','v171_runner','v171_asset_class','v171_entry','v171_locked','v177_two_step_limit','v177_limit_stage','v177_distal_entry','v177_prox_entry','v177_prox_risk','v177_repriced_ts','v177_reversal_risk','v177_reversal_risk_ts')},'planned_loss_usd':exposure(a,now)[0],'locked_profit_usd':locked_profit(a,now),'net_tp_usd':a['sizing']['v168_net_tp_usd']} for a in active],recent_closed=sorted(hist,key=lambda h:h['closed_ts'],reverse=True)[:3],weekly_closed_usdt=sum(h['net_usd'] for h in hist if h['closed_ts']>=cut) if covered else None,weekly_full=covered and book['started_ts']<=cut,v168=diag,shadow_open=len(book.get('v168_probes',{})),shadow_closed=len(book.get('v168_probe_history',[])),allow_new=allow_new and not quiet_hours,quiet_hours_active=quiet_hours,quiet_hours_window=f'{_q_start:02d}:00-{_q_end:02d}:00 Europe/Kyiv',admissions=book.get('admissions',0),extra_spread_bps=4)
     pilot_report['admitted']=len(selected) if pilot_active else 0
     try:
         pilot_report['actual_paper']=alt_trend_pilot.paper_results(paper_session.session_history(book,hist),active)
