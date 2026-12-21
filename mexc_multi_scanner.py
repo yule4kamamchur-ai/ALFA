@@ -77,6 +77,7 @@ CLOSE_REASON_UA = {
     "STALE_EXIT": "Дострокове закриття (Тайм-стоп Alpha Decay)",
     "TIME_EXIT": "Закриття за лімітом часу (18 год)",
     "LIMIT_EXPIRED": "Лімітка скасована (таймаут)",
+    "LIMIT_QUIET_HOURS": "Лімітка скасована (нічна пауза)",
     "LIMIT_MISSED_TARGET": "Ціна дійшла до TP без заповнення лімітки",
 }
 
@@ -1069,6 +1070,10 @@ def _advance_single_slot(
         if result:
             closed_this_cycle=True
             if result["reason"].startswith("LIMIT_"):
+                # Night cutoff is an administrative cancellation, not an execution failure label.
+                if (result["reason"] == "LIMIT_EXPIRED" and
+                        active.get("alfa_night_expiry_ts") == result["closed_ts"]):
+                    result = {**result, "reason": "LIMIT_QUIET_HOURS", "quality": "ADMIN_CANCEL"}
                 memory.setdefault(f"{slot_key}_unfilled",[]).append({"signal_id":active.get("signal_id"),"reason":result["reason"],"quality":result["quality"],"ts":result["closed_ts"],**({k:active.get(k) for k in ("symbol","side","family","entry","risk","placed_ts","model_schema","alpha_exit_policy","signal_event_key","v167_route","order_type","v168_tp_band","v168_barrier_class","v1684_policy")} if v167 else {})})
             else:
                 entry=float(active["entry"]); risk=float(active["risk"]); side=int(active["side"]); exit_price=result["exit"]
