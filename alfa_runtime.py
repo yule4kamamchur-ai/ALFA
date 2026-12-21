@@ -313,11 +313,24 @@ def main() -> int:
                         help='Initialize a genuinely empty ALFA state directory on its first cycle')
     parser.add_argument('--state-dir', type=Path, default=BASE / '.alfa-state',
                         help='Independent local ALFA state directory; basename must be .alfa-state')
+    parser.add_argument('--shadow-dir', type=Path, help='Existing owner-only private Shadow directory, local host only')
+    parser.add_argument('--init-shadow', action='store_true', help='Explicitly initialize NEW private A/B/C books; no primary scan')
     args = parser.parse_args()
     os.umask(0o077)
     logging.basicConfig(level=logging.WARNING)
     try:
-        state = run_one(args.state_dir.absolute(), bootstrap=args.bootstrap)
+        if args.init_shadow:
+            if not args.shadow_dir:raise ValueError('--init-shadow needs --shadow-dir')
+            from alfa_target10_shadow import initialize
+            initialize(args.state_dir.absolute(),args.shadow_dir)
+            print('ALFA private Shadow initialized (A/B/C, 100 USDT each)',flush=True)
+            return 0
+        if args.shadow_dir:
+            from alfa_target10_shadow import run_shadow_cycle
+            state,receipt=run_shadow_cycle(args.state_dir.absolute(),args.shadow_dir,bootstrap=args.bootstrap)
+            print('ALFA private Shadow: '+receipt['status'],flush=True)
+        else:
+            state = run_one(args.state_dir.absolute(), bootstrap=args.bootstrap)
     except (OSError, ValueError) as exc:
         print(f'ALFA PAPER cycle failed: {exc}', flush=True)
         return 2

@@ -43,6 +43,9 @@ def capture(c,book,cap,now):
     """Freeze baseline-only metadata on an actually placed order; no private rejected candidates."""
     from mexc_profit_v168 import budget, reservations, risk_slots, target10_enabled
     from alfa_target10 import marked
+    from alfa_target10_shadow import current_policy
+    private=current_policy()
+    if private not in (None,'A'):return None
     if not enabled() or target10_enabled() or marked(c) or not c.get('v168'):return None
     try:
         cap=cap or budget(book);used,nom,margin=reservations(book,now);slots=risk_slots(book,now,cap)
@@ -50,7 +53,7 @@ def capture(c,book,cap,now):
         if not all(number(x) for x in (used,nom,margin,cap['deposit_usdt'])):return None
         def numeric_fields(row,keys):
             return {k:float(row[k]) if row.get(k) is not None and number(float(row[k])) else None for k in keys}
-        return dict(policy=fingerprint(),decision_ts=now,source='ACTUAL_BASELINE_PAPER_ADMISSION',
+        return dict(policy=fingerprint(),decision_ts=now,source='SHADOW_BASELINE_ADMISSION' if private=='A' else 'ACTUAL_BASELINE_PAPER_ADMISSION',
                     entry=c['entry'],initial_stop=c['stop'],tp=c['tp'],contracts=z['contracts'],
                     order_type=c['order_type'],contract_spec=numeric_fields(spec,('contractSize','volUnit','minVol','maxVol','maxLeverage')),
                     planned_loss_usdt=z['portfolio_reserved_risk_usd'],planned_net_tp_usdt=z['v168_net_tp_usd'],
@@ -64,7 +67,7 @@ def key(c):
     return tuple(c.get(k) for k in ('symbol','signal_id','v167_route','model_schema','side','order_type','entry','stop','tp'))
 
 
-def evidence(c,history,now):
+def evidence(c,history,now,*,shadow=False):
     """Conditional strictly observable closed outcomes, never V171 placeholder forecasts.
 
     LIMIT selection/fill probability is not identified by these retained closes.
@@ -81,14 +84,15 @@ def evidence(c,history,now):
     fields=('symbol','side','v167_route','model_schema','alpha_exit_policy','alpha_profile','regime')
     if any(c.get(k) is None for k in fields) or not number(c.get('rr')) or c['rr']<=0:
         return {**out,'status':'COHORT_UNKNOWN'}
+    source='SHADOW_BASELINE_ADMISSION' if shadow else 'ACTUAL_BASELINE_PAPER_ADMISSION'
     rows={}; conflict=set()
     for h in history:
         if not all(h.get(k)==c[k] for k in fields) or h.get('route')!='MARKET':continue
         if bool(h.get('v171_runner'))!=bool(c.get('v171_runner')):continue
-        if marked(h) or rehab_marker(h) or h.get('source') not in (None,'ACTUAL_BASELINE_PAPER_ADMISSION') or h.get('close_origin')!='BOT' or h.get('quality')!='OBSERVED_M1' or h.get('cost_status')!=GOOD_FUND or h.get('tp1_hit'):continue
+        if marked(h) or rehab_marker(h) or h.get('source') not in (None,source) or h.get('close_origin')!='BOT' or h.get('quality')!='OBSERVED_M1' or h.get('cost_status')!=GOOD_FUND or h.get('tp1_hit'):continue
         receipt=h.get(COHORT);terminal=h.get(TERMINAL);policy=fingerprint()
         if not isinstance(receipt,dict) or not isinstance(terminal,dict):continue
-        if receipt.get('source')!='ACTUAL_BASELINE_PAPER_ADMISSION' or receipt.get('policy')!=policy or terminal.get('policy')!=policy:continue
+        if receipt.get('source')!=source or receipt.get('policy')!=policy or terminal.get('policy')!=policy:continue
         if not all(receipt.get(k)==h.get(k) and h.get(k) is not None for k in ('entry','initial_stop','tp','contracts')):continue
         if receipt.get('order_type')!='MARKET' or receipt.get('decision_ts')!=h.get('placed_ts'):continue
         start,end=h.get('placed_ts'),h.get('closed_ts')
@@ -189,7 +193,7 @@ def _risk_score(c,z,b,bars,p,now):
     return penalty,n
 
 
-def plan(pool,book,history,bars,now):
+def plan(pool,book,history,bars,now,*,shadow=False):
     """Bounded enumeration of up to two sequential nominations, on one pre-gate portfolio.
 
     Uses size() for every reservation. Composite score is stressed conditional
@@ -198,7 +202,7 @@ def plan(pool,book,history,bars,now):
     Only aggregates may be published; picks remain transient in process.
     """
     import mexc_profit_v168 as p
-    report=dict(version=VERSION,mode='PASSIVE_FINAL_ELIGIBLE_POOL',asof_ts=now,
+    report=dict(version=VERSION,mode='INDEPENDENT_SHADOW_GATED_POOL' if shadow else 'PASSIVE_FINAL_ELIGIBLE_POOL',asof_ts=now,
                 primary_enabled=False,promotion_evidence=False,eligible_candidates=len(pool),
                 evidence_status={},proposed_slots=0,proposed_reserved_risk_usdt=None,
                 proposed_collateral_usdt=None,proposed_stressed_ev_usdt=None,
@@ -216,7 +220,7 @@ def plan(pool,book,history,bars,now):
     # Baseline rank supplies deterministic structural-quality ordering. It
     # is not interpreted as a probability. Only gated READY candidates qualify.
     for c in p.ranked_candidates(pool):
-        ev=evidence(c,history,now);counts[ev['status']]+=1
+        ev=evidence(c,history,now,shadow=shadow);counts[ev['status']]+=1
         if ev['status']=='DESCRIPTIVE_POSITIVE':known.append((c,ev))
     report['evidence_status']=dict(counts)
     report['positive_evidence_candidates']=len(known)

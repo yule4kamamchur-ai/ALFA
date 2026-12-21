@@ -39,6 +39,8 @@ def observing():
 
 def observe(candidate,book,cap):
     from mexc_profit_v168 import size
+    from alfa_target10_shadow import current_policy
+    if current_policy() is not None:return None
     if not observing() or marked(candidate) or not candidate.get('v168'):
         return None
     try:
