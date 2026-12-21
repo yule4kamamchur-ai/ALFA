@@ -11,10 +11,19 @@ import math
 _PRIVATE = ContextVar('alfa_private_decision_trace', default=None)
 VERSION = 'ALFA_DECISION_COVERAGE_1'
 
+class _PrivateTrace(list):
+    """Preserves the list/trace schema; capture failures are private RAM only."""
+    __slots__=('observer_failures',)
+
+    def __init__(self):
+        super().__init__()
+        self.observer_failures=0
+
+
 @contextmanager
 def capture_private():
     """For a trusted local research caller only; persistence is its responsibility."""
-    trace = []
+    trace = _PrivateTrace()
     token = _PRIVATE.set(trace)
     try:
         yield trace
@@ -48,6 +57,16 @@ class CycleAudit:
         self.market = {}
         self.errors = 0
 
+    @contextmanager
+    def _private_only(self):
+        try:
+            yield
+        except Exception:
+            # The optional private path may suppress its packet, never the
+            # native ordering, counters or public CycleAudit result.
+            if type(self.private) is _PrivateTrace:
+                self.private.observer_failures += 1
+
     @_safe
     def symbol(self, sym, base, series, flow):
         self.counts['symbols'] += 1
@@ -61,41 +80,44 @@ class CycleAudit:
         self.counts['executable_size_unavailable'] += 1
         self.counts['closed_m1_observed' if series[0] else 'closed_m1_missing'] += 1
         if self.private is not None:
-            # Bounded closed bars only. Volume comes from the source row,
-            # not Bar.volume, whose historical parser defaults missing v to 0.
-            recorded_bars={}
-            potential=base.get('_potential_series') or {}
-            for tf,key,src,bars,cap in zip(('M1','M5','M15','H1','H4'),
-                    ('candles_1m','candles_5m','candles_15m','_trend_h1','_trend_h4'),
-                    ('Min1','Min5','Min15','Min60','Hour4'),series,(120,100,100,100,50)):
-                raw=potential.get(src,base.get(key,[])) or []
-                by={}
-                for row in raw:
-                    ts=row.get('t')
-                    if type(ts) is int:by[ts*1000 if ts<10**11 else ts]=row
-                recorded_bars[tf]=[dict(ts=b.ts,open=b.open,high=b.high,low=b.low,close=b.close,
-                    volume=by.get(b.ts,{}).get('v') if _num(by.get(b.ts,{}).get('v')) else None) for b in bars[-cap:]]
-            self.market[sym] = dict(closed_bars=recorded_bars,quote=_fields(base, ('quote_ts','price','bid','ask','quote_valid','analysis_fresh','trend_tick_valid','tick')),
-                quote_fresh=fresh, spread=ask-bid if fresh else None,
-                executable_size=None, flow=_fields(flow, ('depth_ts','depth_received_ts','trade_ts','trade_received_ts','trade_count','depth_qty_imbalance','trade_imbalance')),
-                closed_bar_coverage={tf:dict(count=len(bars),first_ts=bars[0].ts if bars else None,last_ts=bars[-1].ts if bars else None)
-                    for tf,bars in zip(('M1','M5','M15','H1','H4'),series)})
+            with self._private_only():
+                # Bounded closed bars only. Volume comes from the source row,
+                # not Bar.volume, whose historical parser defaults missing v to 0.
+                recorded_bars={}
+                potential=base.get('_potential_series') or {}
+                for tf,key,src,bars,cap in zip(('M1','M5','M15','H1','H4'),
+                        ('candles_1m','candles_5m','candles_15m','_trend_h1','_trend_h4'),
+                        ('Min1','Min5','Min15','Min60','Hour4'),series,(120,100,100,100,50)):
+                    raw=potential.get(src,base.get(key,[])) or []
+                    by={}
+                    for row in raw:
+                        ts=row.get('t')
+                        if type(ts) is int:by[ts*1000 if ts<10**11 else ts]=row
+                    recorded_bars[tf]=[dict(ts=b.ts,open=b.open,high=b.high,low=b.low,close=b.close,
+                        volume=by.get(b.ts,{}).get('v') if _num(by.get(b.ts,{}).get('v')) else None) for b in bars[-cap:]]
+                self.market[sym] = dict(closed_bars=recorded_bars,quote=_fields(base, ('quote_ts','price','bid','ask','quote_valid','analysis_fresh','trend_tick_valid','tick')),
+                    quote_fresh=fresh, spread=ask-bid if fresh else None,
+                    executable_size=None, flow=_fields(flow, ('depth_ts','depth_received_ts','trade_ts','trade_received_ts','trade_count','depth_qty_imbalance','trade_imbalance')),
+                    closed_bar_coverage={tf:dict(count=len(bars),first_ts=bars[0].ts if bars else None,last_ts=bars[-1].ts if bars else None)
+                        for tf,bars in zip(('M1','M5','M15','H1','H4'),series)})
 
     @_safe
     def candidate(self, sym, route, raw):
         self.counts['raw_candidates'] += 1
         idx = self.counts['raw_candidates']
         if self.private is not None:
-            self.raw.append(dict(id=f'{self.now}:{sym}:raw:{idx}',symbol=sym,route=route,
-                geometry=_fields(raw, ('signal_id','signal_event_key','side','order_type','entry','stop','tp','status')),
-                result='UNRESOLVED'))
+            with self._private_only():
+                self.raw.append(dict(id=f'{self.now}:{sym}:raw:{idx}',symbol=sym,route=route,
+                    geometry=_fields(raw, ('signal_id','signal_event_key','side','order_type','entry','stop','tp','status')),
+                    result='UNRESOLVED'))
         return idx
 
     @_safe
     def raw_result(self, idx, reason):
         self.raw_reasons[str(reason or 'UNKNOWN')] += 1
         if self.private is not None and idx:
-            self.raw[idx-1]['result'] = str(reason or 'UNKNOWN')
+            with self._private_only():
+                self.raw[idx-1]['result'] = str(reason or 'UNKNOWN')
 
     @_safe
     def target(self, raw_id, candidate, option):
@@ -121,15 +143,17 @@ class CycleAudit:
             else: reason=str(o.get('reason') or 'NOT_ELIGIBLE')
             outcomes[reason] += 1
             if self.private is not None:
-                sym=c.get('symbol')
-                detail.append(dict(id=f'{self.now}:{sym}:target:{i}',raw_id=f'{self.now}:{sym}:raw:{raw}' if raw else None,
-                    symbol=sym, route=c.get('v167_route'), outcome=reason,
-                    geometry=_fields(c,('signal_id','signal_event_key','side','order_type','entry','stop','tp','risk','rr')),
-                    sizing=_fields(c.get('sizing') or {},('contracts','contract_size','position_usdt','portfolio_reserved_risk_usd','v168_net_tp_usd')),
-                    costs=_fields(c,('fee_rate','slippage_rate','entry_fee_rate','exit_fee_rate','entry_slip_rate','exit_slip_rate','spread_cost_rate'))))
+                with self._private_only():
+                    sym=c.get('symbol')
+                    detail.append(dict(id=f'{self.now}:{sym}:target:{i}',raw_id=f'{self.now}:{sym}:raw:{raw}' if raw else None,
+                        symbol=sym, route=c.get('v167_route'), outcome=reason,
+                        geometry=_fields(c,('signal_id','signal_event_key','side','order_type','entry','stop','tp','risk','rr')),
+                        sizing=_fields(c.get('sizing') or {},('contracts','contract_size','position_usdt','portfolio_reserved_risk_usd','v168_net_tp_usd')),
+                        costs=_fields(c,('fee_rate','slippage_rate','entry_fee_rate','exit_fee_rate','entry_slip_rate','exit_slip_rate','spread_cost_rate'))))
         if self.private is not None:
-            self.private.append(dict(version=VERSION,asof_ts=self.now,market=self.market,
-                raw_candidates=self.raw,targets=detail,route_results={sym:dict(d.get('entry_routes') or {}) for sym,d in diag.items()}))
+            with self._private_only():
+                self.private.append(dict(version=VERSION,asof_ts=self.now,market=self.market,
+                    raw_candidates=self.raw,targets=detail,route_results={sym:dict(d.get('entry_routes') or {}) for sym,d in diag.items()}))
         return dict(version=VERSION,asof_ts=self.now,status='INCOMPLETE' if self.errors else 'OBSERVED',
             **dict(self.counts),route_status_counts=dict(route_counts),raw_dispositions=dict(self.raw_reasons),
             target_count=len(self.targets),target_outcomes=dict(outcomes),pool_count=len(pool),

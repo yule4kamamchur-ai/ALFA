@@ -220,7 +220,8 @@ def _reconcile_closures(root: Path, state: dict) -> None:
                            'source': 'ALFA_PAPER', **{k: row[k] for k in fields if k in row}})
 
 
-def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_public_market) -> dict:
+def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_public_market,
+            private_generation_seal=None) -> dict:
     if root.is_symlink() or root.name != '.alfa-state':
         raise ValueError('Use only an independent .alfa-state directory')
     root.mkdir(mode=0o700, exist_ok=True)
@@ -296,6 +297,15 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
             for older in snapshots.iterdir():
                 if older.name not in keep and SNAPSHOT.fullmatch(older.name) and older.is_dir() and not older.is_symlink():
                     shutil.rmtree(older)
+            if private_generation_seal is not None and not bootstrap:
+                try:
+                    from ops.alfa_shadow_pilot_source import _LockedSealCell
+                    if type(private_generation_seal) is _LockedSealCell:
+                        # Same stock flock, exact dest and already validated memory.
+                        # The optional RAM seal must never turn a PAPER result into error.
+                        private_generation_seal.record(root,dest,state,staged_memory)
+                except Exception:
+                    pass
             return state
         finally:
             if stage.exists():
