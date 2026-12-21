@@ -651,6 +651,128 @@ class TwoRiskSlotsTests(unittest.TestCase):
         self.assertTrue(p.compatible_reservation({'sizing':z}))
 
 
+    def target10_apt(self):
+        # Public 18:02 snapshot: entry geometry, recorded costs and contract
+        # step. Remaining min/max contract-volume metadata is a fixture.
+        c=self.candidate('APT_USDT',-1,order='LIMIT')
+        c.update(entry=.3569,stop=.3636,tp=.3440,risk=.0067,tick=.0001,
+                 rr=.0129/.0067, v171_runner=True, fee_rate=.0002,slippage_rate=.00005,
+                 entry_fee_rate=.0002,exit_fee_rate=.0002,entry_slip_rate=0.,
+                 exit_slip_rate=.0001,spread_cost_rate=.0005400952647801128,
+                 funding_rate=.000067, contract_spec=dict(contractSize=.1,
+                 volUnit=1,minVol=1,maxVol=100000,maxLeverage=5))
+        return c
+
+    def test_target10_free_collateral_apt(self):
+        p,b=self.p,self.book
+        c=self.target10_apt()
+        old=p.size(c,b)
+        self.assertIsNotNone(old)
+        with patch.dict(os.environ,{'ALFA_PAPER_TARGET10':'true'}):
+            z=p.size(c,b)
+        self.assertIsNotNone(z,c.get('alpha_execution_reason'))
+        self.assertGreaterEqual(z['v168_net_tp_usd'],10.)
+        self.assertGreater(z['position_usdt'],old['position_usdt'])
+        self.assertLessEqual(z['portfolio_reserved_risk_usd'],7.5)
+        self.assertLessEqual(z['v168_margin_usd']+z['portfolio_reserved_risk_usd']-z['risk_usd'],65.)
+        self.assertAlmostEqual(z['reference_net_tp_usd'],old['reference_net_tp_usd'])
+        self.assertTrue(p.compatible_reservation({'sizing':z}))
+
+    def test_target10_same_side_is_not_bypassed(self):
+        self.put(self.candidate('SOL_USDT',-1))
+        c=self.target10_apt()
+        with patch.dict(os.environ,{'ALFA_PAPER_TARGET10':'true'}):
+            z=self.p.size(c,self.book)
+        self.assertIsNone(z)
+        self.assertEqual(c.get('alpha_execution_reason'),'ALFA_TARGET10_NET_TP_UNAVAILABLE')
+        with patch.dict(os.environ,{'ALFA_PAPER_TARGET10':'false'}):
+            old=self.p.size(c,self.book)
+        self.assertEqual(old['contracts'],2310.)
+        self.assertAlmostEqual(old['v168_net_tp_usd'],2.8142099898795183)
+        self.assertAlmostEqual(old['portfolio_reserved_risk_usd'],1.7178127054413053)
+
+    def test_target10_single_slot_and_cash_caps(self):
+        p,b=self.p,self.book
+        first=self.put(self.candidate('SOL_USDT'))
+        from copy import deepcopy
+        before=deepcopy(b)
+        c=self.target10_apt()
+        with patch.dict(os.environ,{'ALFA_PAPER_TARGET10':'true'}):
+            z=p.size(c,b)
+            self.assertIsNotNone(z,c.get('alpha_execution_reason'))
+            self.assertEqual(b,before)
+            self.put(c,'PENDING_LIMIT',sizing=z)
+            self.assertIsNone(p.size(self.candidate('LINK_USDT'),b))
+            r,n,m=p.reservations(b,self.NOW)
+            self.assertLessEqual(r,15.)
+            self.assertLessEqual(n,500.)
+            self.assertLessEqual(m,100.)
+
+    def test_target10_research_and_disabled_policy_unchanged(self):
+        p,b=self.p,self.book
+        c=self.target10_apt()
+        with patch.dict(os.environ,{'ALFA_PAPER_TARGET10':'false'}):
+            old=p.size(c,b); ref=p.size(c,b,research=True)
+        with patch.dict(os.environ,{'ALFA_PAPER_TARGET10':'true'}):
+            self.assertEqual(p.size(c,b,research=True),ref)
+        with patch.dict(os.environ,{'ALFA_PAPER_TARGET10':'false'}):
+            self.assertEqual(p.size(c,b),old)
+
+    def test_target10_rejects_insufficient_contract_volume(self):
+        c=self.target10_apt()
+        c['contract_spec']['maxVol']=7000
+        with patch.dict(os.environ,{'ALFA_PAPER_TARGET10':'true'}):
+            self.assertIsNone(self.p.size(c,self.book))
+        self.assertEqual(c.get('alpha_execution_reason'),'ALFA_TARGET10_NET_TP_UNAVAILABLE')
+
+    def test_target10_attribution_excludes_baseline_not_pending_integrity(self):
+        p,b=self.p,self.book
+        c=self.target10_apt()
+        with patch.dict(os.environ,{'ALFA_PAPER_TARGET10':'true'}):
+            z=p.size(c,b)
+        a=self.put(c,'PENDING_LIMIT',sizing=z)
+        self.assertFalse(p.old_evidence(a))
+        self.assertFalse(p.old_evidence({'alfa_target10_policy':'PAPER_TARGET10_V1'}))
+        self.assertTrue(p.old_evidence({}))
+        self.assertIsNone(p.pending_policy_reason(a))
+        self.assertEqual(p.pending_priority.cancel_record(a,self.NOW,'LIMIT_TEST')['alfa_target10_policy'],'PAPER_TARGET10_V1')
+
+    def test_target10_terminal_receipts_market_and_expiry(self):
+        import mexc_multi_scanner as sc
+        for phase,reason in [('OPEN','STOP_LOSS'),('PENDING_LIMIT','LIMIT_EXPIRED')]:
+            with self.subTest(phase=phase):
+                p,b=self.p,self.book
+                c=self.target10_apt()
+                with patch.dict(os.environ,{'ALFA_PAPER_TARGET10':'true'}):
+                    z=p.size(c,b)
+                a=self.put(c,phase,sizing=z)
+                result={'reason':reason,'quality':'OBSERVED_M1','closed_ts':self.NOW,'exit':c['stop']}
+                with patch.object(sc,'advance',return_value=result):
+                    sc._advance_single_slot(p.slot(c['symbol']),'CRYPTO',{'instruments':[{'symbol':c['symbol']}]},b,now_ms=self.NOW,advance_only=True)
+                suffix='_history' if phase=='OPEN' else '_unfilled'
+                h=b[p.slot(c['symbol'])+suffix][-1]
+                self.assertEqual(h['alfa_target10_policy'],'PAPER_TARGET10_V1')
+                self.assertFalse(p.old_evidence(h))
+
+    def test_target10_passive_observation_is_isolated(self):
+        from copy import deepcopy
+        import alfa_target10 as t
+        p,b=self.p,self.book
+        c=self.target10_apt();c['sizing']=p.size(c,b)
+        before=deepcopy((c,b))
+        with patch.dict(os.environ,{'ALFA_PAPER_TARGET10':'false','ALFA_PAPER_TARGET10_OBSERVE':'true'}):
+            o=t.observe(c,b,p.budget(b))
+        self.assertEqual((c,b),before)
+        self.assertEqual(o['decision'],'ELIGIBLE')
+        self.assertGreaterEqual(o['planned_net_tp_usd'],10.)
+        self.assertFalse(t.marked({'alfa_target10_observation':o}))
+        self.assertFalse(p.target10_enabled())
+        record={'alfa_target10_observation':o,'net_usd':2.,'net_r':1.,'quality':'OBSERVED_M1','cost_status':p.GOOD_FUND,'entry':c['entry'],'initial_stop':c['stop'],'tp':c['tp'],'contracts':c['sizing']['contracts']}
+        report=t.summary([record],[])
+        self.assertEqual(report['comparable_closed'],1)
+        self.assertGreater(report['hypothetical_same_path_net_usdt'],2.)
+
+
 class DecisionCoverageTests(unittest.TestCase):
     def test_stage_counts_and_private_trace_no_mutations(self):
         from alfa_decision_audit import CycleAudit, capture_private
