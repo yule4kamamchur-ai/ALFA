@@ -27,6 +27,8 @@ profitability.
 from __future__ import annotations
 import math, os
 
+from mexc_microstructure_v164 import REST_DEPTH_LAYOUT
+
 MIN = 60_000
 KEY = 'v176_gate'
 BASELINE_N = 90        # recent spread samples kept per symbol
@@ -206,7 +208,17 @@ def flow_check(c, snap, book, cfg=None):
         return dict(ok=False, reason='V176_SIDE_UNKNOWN', status='BAD_SIDE')
     sp = _snapshot_spread(snap, c)
     out['spread_bps'] = None if sp is None else round(sp, 3)
-    dq, dc = snap.get('depth_qty_imbalance'), snap.get('depth_count_imbalance')
+    layout = snap.get('depth_layout')
+    if layout == REST_DEPTH_LAYOUT:
+        # V164 still emits its historical aliases. Apply quantity and count
+        # thresholds to the correct units only for the documented REST layout.
+        dq, dc = snap.get('depth_count_imbalance'), snap.get('depth_qty_imbalance')
+        out['depth_layout'] = REST_DEPTH_LAYOUT
+    elif layout is None:
+        # Preserve behavior for unversioned historical/test inputs.
+        dq, dc = snap.get('depth_qty_imbalance'), snap.get('depth_count_imbalance')
+    else:
+        dq, dc = None, None
     ti, tc = snap.get('trade_imbalance'), snap.get('trade_count')
     # Side-adjusted: positive = supportive of the order, negative = against it.
     out['dq'] = round(side * dq, 4) if _valid(dq) else None
@@ -261,6 +273,8 @@ def _log_row(c, verdict, now):
     for short, key in (('age_s', 'age_s'), ('sp', 'spread_bps'), ('dq', 'dq'), ('dc', 'dc'), ('ti', 'ti'), ('tc', 'tc')):
         if verdict.get(key) is not None:
             row[short] = verdict[key]
+    if verdict.get('depth_layout') == REST_DEPTH_LAYOUT:
+        row['depth_layout'] = REST_DEPTH_LAYOUT
     return row
 
 
