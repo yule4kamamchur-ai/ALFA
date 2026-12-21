@@ -8,13 +8,16 @@ from contextvars import ContextVar
 from copy import deepcopy
 import fcntl
 import gzip
+import hashlib
+import io
+import re
 import base64
 import json
 import os
 from pathlib import Path
 import stat
 from uuid import uuid4
-from mexc_storage_v1716 import archival_cycle
+from mexc_storage_v1716 import archival_cycle, STAGE
 
 VERSION='ALFA_TARGET10_SHADOW_V1'
 FILE='target10-shadow.json'
@@ -22,6 +25,8 @@ _POLICY=ContextVar('alfa_shadow_policy',default=None)
 _FEED=ContextVar('alfa_shadow_feed',default=None)
 _HISTORY=ContextVar('alfa_shadow_baseline_history',default=())
 MAX_BYTES=128*1024*1024
+ARCHIVE_BATCH=20
+ARCHIVE_VERSION='ALFA_TARGET10_RECEIPT_ARCHIVE_V1'
 
 def current_policy():return _POLICY.get()
 
@@ -75,23 +80,144 @@ def initialize(state_root,destination):
     try:_write(fd,new_ledger(),initialize=True)
     finally:os.close(fd)
 
-def _validate(ledger):
-    if (ledger.get('version')!=VERSION or set(ledger.get('books',{}))!={'A','B','C'}
-            or not isinstance(ledger.get('receipts'),list)):
-        raise ValueError('Unexpected private ledger; never reset')
-    receipts=ledger['receipts'];last=ledger.get('last_ts');previous=None
-    for r in receipts:
+def _canonical(data):
+    return json.dumps(data,sort_keys=True,allow_nan=False,separators=(',',':')).encode()
+
+def _check_source(r):
+    source=r.get('source')
+    if source is None:return  # Legacy receipt: no invented historical binding.
+    if (not isinstance(source,dict) or source.get('asof_ts')!=r.get('asof_ts')
+            or not re.fullmatch('[0-9a-f]{40}',str(source.get('public_commit')))
+            or not re.fullmatch('[0-9a-f]{40}',str(source.get('public_parent')))
+            or type(source.get('run_id')) is not int or source['run_id']<=0):
+        raise ValueError('Invalid private receipt source')
+
+def bind_receipt(ledger,source):
+    if not isinstance(source,dict):raise ValueError('Missing receipt source')
+    r=ledger['receipts'][-1]
+    if r.get('source') is not None and r['source']!=source:
+        raise ValueError('Receipt source immutable')
+    candidate=dict(r,source=deepcopy(source))
+    _check_source(candidate)
+    r['source']=candidate['source']
+
+def _receipt_chain(rows,previous):
+    for r in rows:
         t=r.get('asof_ts')
         if type(t) is not int or r.get('previous_ts')!=previous or (previous is not None and t<=previous):
             raise ValueError('Private receipt chronology damaged')
+        _check_source(r)
         previous=t
+    return previous
+
+def _archive_ref(ref,offset,previous):
+    if (not isinstance(ref,dict) or set(ref)!={'file','sha256','start','count','first_ts','last_ts','previous_ts'}
+            or type(ref['start']) is not int or ref['start']!=offset or ref['count']!=ARCHIVE_BATCH
+            or not re.fullmatch('[0-9a-f]{64}',str(ref['sha256']))
+            or ref['file']!=f"target10-receipts-{offset:012d}-{ref['sha256']}.json.gz"
+            or ref['previous_ts']!=previous or type(ref['first_ts']) is not int
+            or type(ref['last_ts']) is not int or ref['last_ts']<=ref['first_ts']
+            or (previous is not None and ref['first_ts']<=previous)):
+        raise ValueError('Invalid private archive manifest')
+
+def archive_count(ledger):
+    return ARCHIVE_BATCH*len(ledger.get('archives',[]))+len(ledger['receipts'])
+
+def decode_archive(ref,blob):
+    """Check compressed bytes, content hash, interval and exact receipt chain."""
+    try:
+        if not 0<len(blob)<=MAX_BYTES:raise ValueError('Archive size')
+        with gzip.GzipFile(fileobj=io.BytesIO(blob)) as f:raw=f.read(MAX_BYTES+1)
+        if len(raw)>MAX_BYTES or hashlib.sha256(raw).hexdigest()!=ref['sha256']:raise ValueError('Archive digest')
+        obj=json.loads(raw)
+        if (_canonical(obj)!=raw or set(obj)!={'version','start','receipts','staged','staged_through_ts'}
+                or obj['version']!=ARCHIVE_VERSION or obj['start']!=ref['start']
+                or len(obj['receipts'])!=ARCHIVE_BATCH or obj['receipts'][0]['asof_ts']!=ref['first_ts']
+                or _receipt_chain(obj['receipts'],ref['previous_ts'])!=ref['last_ts']
+                or type(obj['staged_through_ts']) is not int or obj['staged_through_ts']<ref['last_ts']
+                or set(obj['staged'])!={'A','B','C'}
+                or any(not isinstance(v,dict) or any(not isinstance(rows,list) for rows in v.values()) for v in obj['staged'].values())):
+            raise ValueError('Archive shape')
+        return obj
+    except (TypeError,KeyError,OSError,ValueError,EOFError,IndexError) as exc:
+        raise ValueError('Invalid private archive') from exc
+
+def rotate_receipts(ledger,store):
+    """Write immutable batches before removing hot receipts/staged evictions.
+    Store must durably write and read back the exact verified archive. Failure
+    leaves the checkpoint untouched; unreferenced immutable blobs are harmless.
+    """
+    _validate(ledger)
+    rows=ledger['receipts']
+    n=len(rows)//ARCHIVE_BATCH
+    if not n:return []
+    refs=list(ledger.get('archives',[]));new=[]
+    staged={name:deepcopy(book.get(STAGE,{})) for name,book in ledger['books'].items()}
+    for k in range(n):
+        batch=rows[k*ARCHIVE_BATCH:(k+1)*ARCHIVE_BATCH]
+        offset=len(refs)*ARCHIVE_BATCH
+        # Stages may include rows evicted during a later hot receipt; identify
+        # actual collection cursor separately, never pretend they are labels.
+        obj=dict(version=ARCHIVE_VERSION,start=offset,receipts=batch,
+                 staged=staged if k==n-1 else {name:{} for name in staged},
+                 staged_through_ts=ledger['last_ts'])
+        raw=_canonical(obj)
+        if len(raw)>MAX_BYTES:raise ValueError('Private archive capacity')
+        digest=hashlib.sha256(raw).hexdigest()
+        ref=dict(file=f'target10-receipts-{offset:012d}-{digest}.json.gz',sha256=digest,
+                 start=offset,count=ARCHIVE_BATCH,first_ts=batch[0]['asof_ts'],
+                 last_ts=batch[-1]['asof_ts'],previous_ts=batch[0]['previous_ts'])
+        blob=gzip.compress(raw,mtime=0)
+        decode_archive(ref,blob)
+        store(ref,blob);refs.append(ref);new.append(ref)
+    ledger['archives']=refs
+    ledger['receipts']=rows[n*ARCHIVE_BATCH:]
+    for book in ledger['books'].values():book.pop(STAGE,None)
+    _validate(ledger)
+    return new
+
+def _read_archive_fd(fd,ref):
+    f=os.open(ref['file'],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
+    with os.fdopen(f,'rb') as src:
+        st=os.fstat(src.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or stat.S_IMODE(st.st_mode)!=0o600 or st.st_size>MAX_BYTES:
+            raise ValueError('Invalid private archive file')
+        blob=src.read(MAX_BYTES+1)
+    decode_archive(ref,blob)
+    return blob
+
+def _store_archive_fd(fd,ref,blob):
+    tmp='.archive-'+uuid4().hex
+    try:
+        f=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=fd)
+        with os.fdopen(f,'wb') as out:
+            out.write(blob);out.flush();os.fsync(out.fileno())
+        try:os.link(tmp,ref['file'],src_dir_fd=fd,dst_dir_fd=fd,follow_symlinks=False)
+        except FileExistsError:pass
+        os.fsync(fd)
+        if _read_archive_fd(fd,ref)!=blob:raise ValueError('Private archive collision')
+    finally:
+        try:os.unlink(tmp,dir_fd=fd)
+        except FileNotFoundError:pass
+
+def _validate(ledger):
+    if (ledger.get('version')!=VERSION or set(ledger.get('books',{}))!={'A','B','C'}
+            or not isinstance(ledger.get('receipts'),list) or not isinstance(ledger.get('archives',[]),list)):
+        raise ValueError('Unexpected private ledger; never reset')
+    receipts=ledger['receipts'];last=ledger.get('last_ts');previous=None;first=None;count=0
+    for ref in ledger.get('archives',[]):
+        _archive_ref(ref,count,previous)
+        if first is None:first=ref['first_ts']
+        previous=ref['last_ts'];count+=ARCHIVE_BATCH
+    if receipts and first is None:first=receipts[0]['asof_ts']
+    previous=_receipt_chain(receipts,previous);count+=len(receipts)
     if last!=previous:raise ValueError('Private checkpoint cursor mismatch')
     for b in ledger['books'].values():
         if not isinstance(b,dict):raise ValueError('Invalid private book')
-        if not receipts:
+        if not count:
             if b:raise ValueError('Unexpected nonempty initial book')
-        elif (b.get('cycles')!=len(receipts) or b.get('last_run_ts')!=last
-              or b.get('started_ts')!=receipts[0]['asof_ts']
+        elif (b.get('cycles')!=count or b.get('last_run_ts')!=last
+              or b.get('started_ts')!=first
               or b.get('_v168_asof')!=last or not b.get('_v167_slots')):
             raise ValueError('Private book missing or inconsistent; restore, never reset')
 
@@ -109,8 +235,10 @@ def transact(state_root,destination,advance):
                     raise ValueError('Invalid private ledger')
                 ledger=json.load(f)
             _validate(ledger)
+            for ref in ledger.get('archives',[])[-1:]:_read_archive_fd(fd,ref)
             result=advance(ledger)
             _validate(ledger)
+            rotate_receipts(ledger,lambda ref,blob:_store_archive_fd(fd,ref,blob))
             _write(fd,ledger)
             return result
     finally:os.close(fd)
@@ -182,9 +310,14 @@ def run_shadow_cycle(state_root,destination,**kwargs):
     state=None
     def committed_cycle(ledger):
         nonlocal state
+        last=ledger['last_ts'];prior_ts=None
+        if last is not None:
+            try:prior_ts=json.loads((Path(state_root)/'current'/STATE).read_text())['updated_ts']
+            except (OSError,KeyError,ValueError):pass
         with capture_feed() as feed:
             state=run_one(Path(state_root),**kwargs)
         root=Path(state_root)
+        if last is not None and prior_ts!=last:raise ValueError('Private primary source gap; hold without reset')
         if json.loads((root/'current'/STATE).read_text())!=state:
             raise ValueError('Primary snapshot changed')
         return advance_ledger(ledger,feed,state['updated_ts'])
