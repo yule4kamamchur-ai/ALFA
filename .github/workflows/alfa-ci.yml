@@ -21,4 +21,4 @@ jobs:
         with:
           python-version: '3.12'
       - name: Verify local ALFA entry point and persistence on generated fixtures
-        run: python3 -m unittest -v test_alfa_runtime test_alfa_mexc_depth_layout test_alfa_target10_adaptive test_alfa_target10_shadow
+        run: python3 -m unittest -v test_alfa_runtime test_alfa_mexc_depth_layout test_alfa_target10_adaptive test_alfa_target10_shadow test_alfa_shadow_transport
