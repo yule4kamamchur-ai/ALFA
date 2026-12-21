@@ -35,11 +35,18 @@ class TestTransport(unittest.TestCase):
         self.assertEqual(t.unpack(remote.read()[0])[0]['last_ts'],1800000360000)
         with self.assertRaises(ValueError):t.deliver(remote,'missing',raw)
 
-    def test_credential_scope_rejects_additional_private_repo(self):
+    def test_app_installation_scope_accepts_only_shadow_repo(self):
         sink=t.GitHubSink('fixture-only')
         def api(method,path,payload=None):
             if path.startswith('/repos/'):return {'id':t.DEST_ID,'full_name':t.DEST,'private':True,'visibility':'private'}
-            return [{'id':t.DEST_ID,'private':True},{'id':99,'private':True}]
+            return {'total_count':1,'repositories':[{'id':t.DEST_ID,'full_name':t.DEST,'private':True}]}
+        with patch.object(sink,'api',side_effect=api):sink.check_scope()
+
+    def test_app_installation_scope_rejects_additional_repo(self):
+        sink=t.GitHubSink('fixture-only')
+        def api(method,path,payload=None):
+            if path.startswith('/repos/'):return {'id':t.DEST_ID,'full_name':t.DEST,'private':True,'visibility':'private'}
+            return {'total_count':2,'repositories':[{'id':t.DEST_ID,'full_name':t.DEST,'private':True},{'id':99,'full_name':'other/private','private':True}]}
         with patch.object(sink,'api',side_effect=api):
             with self.assertRaises(ValueError):sink.check_scope()
 
