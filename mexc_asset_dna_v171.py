@@ -226,6 +226,82 @@ def _shadow_matches_calibration(h, calib):
             return False
     return True
 
+def _recovery_event_hint(h,*,ignore_side=False):
+    symbol=h.get('symbol');side=h.get('side');key=h.get('signal_event_key')
+    if not isinstance(symbol,str) or not symbol or not isinstance(key,str):return None
+    bits=key.rsplit(':',3)
+    if len(bits)!=4 or bits[0]!=symbol or bits[1] not in ('-1','1') or bits[2]!='EVENT':return None
+    if not ignore_side and type(side) is int and side in (-1,1) and side!=int(bits[1]):return None
+    bucket=bits[3]
+    if not bucket or len(bucket)>12 or not bucket.isascii() or not bucket.isdecimal() or bucket.startswith('0'):return None
+    return (symbol,key)
+
+
+def _native_recovery_event(h):
+    event=_recovery_event_hint(h);side=h.get('side')
+    start=h.get('placed_ts') or h.get('opened_ts')
+    if event is None or type(side) is not int or side not in (-1,1) or type(start) is not int:return None
+    bucket=int(event[1].rsplit(':',1)[1])
+    if bucket*300000>=start:return None
+    known=h.get('signal_known_ts')
+    if known is not None and (type(known) is not int or not 0<known<=start or bucket!=(known-1)//300000):return None
+    return event
+
+
+def _could_overlap_recovery(h,events,start,*,ignore_known=False,ignore_side=False,closed=None):
+    symbol=h.get('symbol');known=h.get('signal_known_ts');side=h.get('side')
+    # Native final admission caps age at <3m M1 / <10m otherwise. A missing LIMIT
+    # placement can make the first known clock up to 15m later than admission.
+    delay=180000 if h.get('trigger_tf')=='M1' else 600000
+    if h.get('placed_ts')!=start and (h.get('route') or h.get('order_type'))!='MARKET':delay+=900000
+    for sym,key in events:
+        if sym!=symbol:continue
+        _,event_side,_,bucket=key.rsplit(':',3)
+        if not ignore_side and type(side) is int and side in (-1,1) and side!=int(event_side):continue
+        begin=int(bucket)*300000;end=begin+300000
+        if start is None:
+            if type(closed) is not int or begin>=closed:continue
+            if ignore_known or (type(known) is int and begin<known<=min(end,closed)):return True
+        elif begin<start<end+delay:
+            if ignore_known or type(known) is not int or not 0<known<=start:return True
+            if begin<known<=end and start-known<delay:return True
+    return False
+
+
+def _independent_shadow_recovery(recovery,history,route,now):
+    """Check only the original last three; do not substitute older outcomes."""
+    events={_native_recovery_event(row[4]) for row in recovery}
+    if None in events or len(events)!=3:return False
+    symbols={symbol for symbol,_ in events}
+    for h in history:
+        source=h.get('source');same_route=h.get('v167_route')==route
+        if h.get('symbol') not in symbols or source=='SHADOW':continue
+        primary=source=='PAPER' or (source is None and h.get('alpha_profile')=='V168_PROFIT_5_7')
+        if not primary and not (same_route and source is None):continue
+        end=h.get('closed_ts');placed=h.get('placed_ts');opened=h.get('opened_ts')
+        if type(end) is not int or not 0<end<now or now-end>21*86400000:continue
+        if primary:
+            # Prefer a causal placement; the ledger permits opened==closed.
+            valid_open=type(opened) is int and 0<opened<=end
+            valid_place=type(placed) is int and 0<placed<=end and (not valid_open or placed<=opened)
+            start=placed if valid_place else opened if valid_open else None
+        else:
+            start=placed or opened
+            if type(start) is not int or not 0<start<end:continue
+            # Only infer an untyped legacy PAPER member from the stock route scope.
+            v=h.get('net_r')
+            if (start is None or h.get('alpha_exit_policy')!=POLICY or not str(h.get('model_schema') or '').startswith(SCHEMA_PREFIX)
+                    or h.get('quality') not in ('OBSERVED_M1','AMBIGUOUS_LIMIT_FILL','PARTIAL_ENTRY_BAR','QUOTE_EXIT_UNOBSERVED_INTRABAR')
+                    or h.get('close_origin')=='MANUAL' or h.get('cost_status')!='FUNDING_SETTLED_RATE_MARK_PROXY'
+                    or not isinstance(v,(int,float)) or not math.isfinite(v)):continue
+        # Neither incompatible economics nor one conflicting clock can make a
+        # credible matching identity independent. Never stretch proven chronology.
+        hint=_recovery_event_hint(h,ignore_side=primary)
+        if hint in events and _could_overlap_recovery(h,{hint},start,ignore_known=True,ignore_side=primary,closed=end):return False
+        if (hint is None or _native_recovery_event(h) is None) and _could_overlap_recovery(h,events,start,closed=end):return False
+    return True
+
+
 def admission(c,z,history,now,htf=None,local=None,*,evidence_cache=None,btc_pressure=None,rel_alpha=None,btc_macro=None,validated_challenger=False):
     ev=evidence_cache.get(c) if evidence_cache is not None else evidence(c,history,now);cls=asset_class(c['symbol']);preferred=c['v167_route'] in PREF[cls]
     # Adaptive Route Health: aggregate deduplicated outcomes (including Shadow probes) chronologically.
@@ -260,7 +336,9 @@ def admission(c,z,history,now,htf=None,local=None,*,evidence_cache=None,btc_pres
     expansion=(local.get('side')==side and float(local.get('er') or 0)>=.55 and float(local.get('move_atr') or 0)>=1.)
     is_sweep=route in SWEEP_ROUTES
     regime=htf.get('state','UNKNOWN')
-    route_quarantined=((ra_w>=3 and ra_s/ra_w<=-.35) or (ra_w>=2 and ra_wins==0 and ra_s<=-2.4)) and not rehabilitated and not (ev['route_exact_effective_n']>=2 and ev['route_exact_mean_r']>0)
+    route_negative=(ra_w>=3 and ra_s/ra_w<=-.35) or (ra_w>=2 and ra_wins==0 and ra_s<=-2.4)
+    exact_positive=ev['route_exact_effective_n']>=2 and ev['route_exact_mean_r']>0
+    route_quarantined=route_negative and not rehabilitated and not exact_positive
     probation=rehabilitated or (ra_w>=3 and -.35<ra_s/ra_w<=-.15) or drawdown_streak
     health='SHADOW_QUARANTINE' if route_quarantined else ('PROBATION_REHABILITATED' if rehabilitated else ('PROBATION_STRICT' if probation else 'ACTIVE'))
     calib=_route_calibration(route,[h for _,_,_,_,h in ra.values()]) if health in ('SHADOW_QUARANTINE','PROBATION_REHABILITATED') else {'limit_only':False,'require_htf_trend':False,'strict_expansion':False,'label_ua':''}
@@ -321,6 +399,10 @@ def admission(c,z,history,now,htf=None,local=None,*,evidence_cache=None,btc_pres
     )
     if reason is None and not preferred and c.get('order_type')=='MARKET' and not nonpref_market_proven and not moderate_market_ok:
         reason='V171_NONPREF_MARKET_NEEDS_PROOF'
+    if (reason is None and not validated_challenger and route_negative and rehabilitated and not exact_positive
+            and not (route=='MEMORY_RETEST' and htf.get('side')==side and (regime=='TREND' or expansion))
+            and not _independent_shadow_recovery(sh_after[-3:],history,route,now)):
+        reason='V171_RECOVERY_IDENTITY_UNCONFIRMED'
     if expansion:score+=1.
     if probation:score-=(.75 if rehabilitated else 1.0)
     if regime=='FLAT' and not is_sweep:score-=.5
