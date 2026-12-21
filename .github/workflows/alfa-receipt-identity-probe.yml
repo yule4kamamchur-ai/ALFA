@@ -76,7 +76,8 @@ jobs:
         run: |
           set -euo pipefail
           set +x
-          case "$(timeout --kill-after=1s 12s python3 -B - <<'ALFA_PROBE_PY'
+          status_code=0
+          status_text="$(timeout --kill-after=1s 12s python3 -B - 2>/dev/null <<'ALFA_PROBE_PY'
           """Public read-only PR check-ID timing experiment; no writes, secrets or receipts exported."""
           from dataclasses import dataclass
           import http.client,json,os,re,stat,time
@@ -97,16 +98,36 @@ jobs:
           MAX_BODY=192*1024
 
           class Hold(Exception):pass
+          class Schema(Hold):pass
+          class ApiStatus(Hold):pass
+          class ApiAccessOrRate(Hold):pass
+          class ClockBudget(Hold):pass
+
+          API_PHASES=("RUN","JOBS","CHECK")
+          API_KINDS=("SCHEMA","HTTP","ACCESS_OR_RATE","TRANSPORT","BINDING")
+          DIAGNOSTICS=(
+              "PROBE_DIAG_LOCAL_MARKER","PROBE_DIAG_LOCAL_CONTEXT","PROBE_DIAG_CLOCK_OR_BUDGET",
+              "PROBE_DIAG_SHELL_TIMEOUT","PROBE_DIAG_INTERNAL",
+              *(f"PROBE_DIAG_{phase}_{kind}" for phase in API_PHASES for kind in API_KINDS),
+          )
+          def diag(phase,kind):
+              a=f"PROBE_DIAG_{phase}_{kind}"
+              return a if a in DIAGNOSTICS else "PROBE_DIAG_INTERNAL"
           def must(ok):
               if not ok:raise Hold()
-          def obj(x):must(type(x) is dict);return x
+          def shape(ok):
+              if not ok:raise Schema()
+          def obj(x):shape(type(x) is dict);return x
+          def fields(o,**required):
+              shape(type(o) is dict and all(type(o.get(k)) is t for k,t in required.items()))
+              return o
           def integer(x,expected):return type(x) is int and x==expected
           def oid(x):return type(x) is str and OID.fullmatch(x) is not None
           def id_(x):return type(x) is str and COUNT.fullmatch(x) is not None
           def pairs(xs):
               d={}
               for k,v in xs:
-                  must(k not in d);d[k]=v
+                  shape(k not in d);d[k]=v
               return d
 
           @dataclass(frozen=True)
@@ -138,28 +159,38 @@ jobs:
                   h.request("GET",path,headers={"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2026-03-10",
                       "Accept-Encoding":"identity","User-Agent":"ALFA-PR-RECEIPT-CI"})
                   r=h.getresponse()
-                  must(r.status==200 and r.getheader("Content-Type","").split(";",1)[0] in
-                      {"application/json","application/vnd.github+json"} and r.getheader("Content-Encoding","identity")=="identity")
+                  if r.status in (401,403,429):raise ApiAccessOrRate()
+                  if r.status!=200:raise ApiStatus()
+                  shape(r.getheader("Content-Type","").split(";",1)[0] in
+                        {"application/json","application/vnd.github+json"} and r.getheader("Content-Encoding","identity")=="identity")
                   raw=r.read(MAX_BODY+1)
-                  must(0<len(raw)<=MAX_BODY)
-                  return obj(json.loads(raw,object_pairs_hook=pairs))
+                  shape(0<len(raw)<=MAX_BODY)
+                  try:return obj(json.loads(raw,object_pairs_hook=pairs))
+                  except (ValueError,RecursionError):raise Schema() from None
               finally:h.close()
 
-          def repo(p):return integer(obj(p).get("id"),REPO_ID) and p.get("full_name")==REPO and p.get("private") is False
+          def repo(p):
+              fields(p,id=int,full_name=str,private=bool)
+              return integer(p.get("id"),REPO_ID) and p.get("full_name")==REPO and p.get("private") is False
 
           def check_run_envelope(d,n):
+              fields(d,id=int,run_attempt=int,event=str,head_branch=str,path=str,repository=dict,head_repository=dict,
+                     head_sha=str,status=str,pull_requests=list)
               must(integer(d.get("id"),n.run) and integer(d.get("run_attempt"),1) and d.get("event")=="pull_request")
               must(d.get("head_branch")==BRANCH and d.get("path") in (PATH,PATH+f"@refs/pull/{n.n}/merge") and
                    repo(d.get("repository")) and repo(d.get("head_repository")) and
                    d.get("head_sha") in (n.pr_sha,n.merge_sha) and d.get("status")=="in_progress")
               pr=d.get("pull_requests")
-              must(type(pr) is list and len(pr)==1 and integer(obj(pr[0]).get("number"),n.n))
+              must(len(pr)==1)
+              fields(pr[0],number=int)
+              must(integer(pr[0]["number"],n.n))
               return d["head_sha"]
 
           def check_job(d,n,head):
-              s=d.get("jobs")
-              must(integer(d.get("total_count"),1) and type(s) is list and len(s)==1)
-              j=obj(s[0]);identifier=j.get("id")
+              fields(d,total_count=int,jobs=list)
+              s=d["jobs"]
+              must(integer(d.get("total_count"),1) and len(s)==1)
+              j=fields(s[0],id=int,run_id=int,head_sha=str,name=str,status=str,check_run_url=str,steps=list);identifier=j.get("id")
               must(type(identifier) is int and identifier>0 and integer(j.get("run_id"),n.run) and j.get("head_sha")==head and
                    j.get("name")==JOB and j.get("status")=="in_progress" and
                    j.get("check_run_url")=="https://"+HOST+PREFIX+f"/check-runs/{n.check}" and
@@ -169,7 +200,7 @@ jobs:
               xs=[v for v in steps if obj(v).get("name")==SURROGATE]
               if not xs:return False
               must(len(xs)==1)
-              status=xs[0].get("status"); con=xs[0].get("conclusion")
+              status=fields(xs[0],status=str)["status"]; con=xs[0].get("conclusion")
               if (status,con) in (("queued",None),("in_progress",None)):return False
               must((status,con)==("completed","success"))
               return True
@@ -192,29 +223,45 @@ jobs:
               return d["finished_mono_ns"]/1_000_000_000
 
           def measure(env,marker,*,reader=get_public,clock=time.monotonic,sleep=time.sleep):
+              try:n=context(env)
+              except (Hold,TypeError,ValueError,AttributeError):
+                  return "PROBE_DIAG_LOCAL_CONTEXT"
+              except Exception:
+                  return "PROBE_DIAG_INTERNAL"
+              phase="LOCAL"
               try:
-                  n=context(env)
                   started=clock();stop=started+TIMEBOX
-                  must(type(marker) in (int,float) and 0<=started-marker<=90)
+                  if not (type(marker) in (int,float) and 0<=started-marker<=90):raise ClockBudget()
                   def get(path):
-                      remain=stop-clock();must(0<remain<=TIMEBOX)
-                      v=reader(path,n,remain);must(clock()<stop)
+                      remain=stop-clock()
+                      if not 0<remain<=TIMEBOX:raise ClockBudget()
+                      v=reader(path,n,remain)
+                      if not clock()<stop:raise ClockBudget()
                       return v
                   a=PREFIX+f"/actions/runs/{n.run}/attempts/1"
+                  phase="RUN"
                   head=check_run_envelope(get(a),n)
+                  phase="JOBS"
                   for delay in POLL:
                       wait=started+delay-clock()
                       if wait>0:sleep(wait)
                       if check_job(get(a+"/jobs?per_page=2"),n,head):
-                          v=get(PREFIX+f"/check-runs/{n.check}")
+                          phase="CHECK"
+                          v=fields(get(PREFIX+f"/check-runs/{n.check}"),id=int,head_sha=str,app=dict,status=str)
+                          fields(v["app"],slug=str)
                           must(integer(v.get("id"),n.check) and v.get("head_sha")==head and
-                               obj(v.get("app")).get("slug")=="github-actions" and v.get("status")=="in_progress")
+                               v["app"]["slug"]=="github-actions" and v.get("status")=="in_progress")
                           visible=max(0.,clock()-marker)
                           bucket="0_2S" if visible<=2 else "2_5S" if visible<=5 else "5_10S" if visible<=10 else "OVER_10S"
                           return "PROBE_CHECK_ID_BOUND_STEP_VISIBLE_"+bucket
                   return "PROBE_STEP_NOT_VISIBLE_IN_BOUNDED_WINDOW"
-              except Exception:
-                  return "PROBE_UNCONFIRMED"
+              except ClockBudget:return "PROBE_DIAG_CLOCK_OR_BUDGET"
+              except ApiAccessOrRate:return diag(phase,"ACCESS_OR_RATE")
+              except ApiStatus:return diag(phase,"HTTP")
+              except Schema:return diag(phase,"SCHEMA")
+              except (OSError,http.client.HTTPException):return diag(phase,"TRANSPORT")
+              except Hold:return diag(phase,"BINDING")
+              except Exception:return "PROBE_DIAG_INTERNAL"
 
           if __name__=="__main__":
               try:
@@ -224,17 +271,27 @@ jobs:
                   data={k:os.environ.get(k) for k in keys}
                   tracked=read_local_marker(os.environ["RUNNER_TEMP"])
                   status=measure(data,tracked)
-              except Exception:status="PROBE_UNCONFIRMED"
+              except (OSError,Hold,ValueError,TypeError,KeyError,RecursionError):
+                  status="PROBE_DIAG_LOCAL_MARKER"
+              except Exception:
+                  status="PROBE_DIAG_INTERNAL"
               # Fixed, aggregate text. No API output, IDs, file paths, SHA, token, or content.
               print(status)
           ALFA_PROBE_PY
-          )" in
+          )" || status_code=$?
+          case "$status_code" in
+            124|137) echo PROBE_DIAG_SHELL_TIMEOUT; exit 1 ;;
+            0) ;;
+            *) echo PROBE_DIAG_INTERNAL; exit 1 ;;
+          esac
+          case "$status_text" in
             PROBE_CHECK_ID_BOUND_STEP_VISIBLE_0_2S) echo PROBE_CHECK_ID_BOUND_STEP_VISIBLE_0_2S ;;
             PROBE_CHECK_ID_BOUND_STEP_VISIBLE_2_5S) echo PROBE_CHECK_ID_BOUND_STEP_VISIBLE_2_5S ;;
             PROBE_CHECK_ID_BOUND_STEP_VISIBLE_5_10S) echo PROBE_CHECK_ID_BOUND_STEP_VISIBLE_5_10S ;;
             PROBE_CHECK_ID_BOUND_STEP_VISIBLE_OVER_10S) echo PROBE_CHECK_ID_BOUND_STEP_VISIBLE_OVER_10S ;;
             PROBE_STEP_NOT_VISIBLE_IN_BOUNDED_WINDOW) echo PROBE_STEP_NOT_VISIBLE_IN_BOUNDED_WINDOW; exit 1 ;;
-            *) echo PROBE_UNCONFIRMED; exit 1 ;;
+            PROBE_DIAG_LOCAL_MARKER|PROBE_DIAG_LOCAL_CONTEXT|PROBE_DIAG_CLOCK_OR_BUDGET|PROBE_DIAG_SHELL_TIMEOUT|PROBE_DIAG_INTERNAL|PROBE_DIAG_RUN_SCHEMA|PROBE_DIAG_RUN_HTTP|PROBE_DIAG_RUN_ACCESS_OR_RATE|PROBE_DIAG_RUN_TRANSPORT|PROBE_DIAG_RUN_BINDING|PROBE_DIAG_JOBS_SCHEMA|PROBE_DIAG_JOBS_HTTP|PROBE_DIAG_JOBS_ACCESS_OR_RATE|PROBE_DIAG_JOBS_TRANSPORT|PROBE_DIAG_JOBS_BINDING|PROBE_DIAG_CHECK_SCHEMA|PROBE_DIAG_CHECK_HTTP|PROBE_DIAG_CHECK_ACCESS_OR_RATE|PROBE_DIAG_CHECK_TRANSPORT|PROBE_DIAG_CHECK_BINDING) printf '%s\n' "$status_text"; exit 1 ;;
+            *) echo PROBE_DIAG_INTERNAL; exit 1 ;;
           esac
       - name: Remove disposable Git and private local stdout
         if: ${{ always() }}
