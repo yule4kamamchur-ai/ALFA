@@ -24,7 +24,6 @@ jobs:
       github.event.repository.private == false &&
       inputs.bootstrap == false &&
       github.event_name == 'workflow_dispatch'
-    environment: shadow-log-solo-delivery
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -46,12 +45,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ALFA_BOOTSTRAP: ${{ inputs.bootstrap }}
         run: bash ops/alfa_private_git.sh restore
-      - name: Verify private A/B/C pilot checkpoint and scoped permission
+      - name: Mint repository-scoped private Shadow installation token
+        id: shadow_app_token
+        if: ${{ success() && inputs.persist }}
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.ALFA_SHADOW_APP_ID }}
+          private-key: ${{ secrets.ALFA_SHADOW_APP_PRIVATE_KEY }}
+          owner: yule4kamamchur-ai
+          repositories: ALFA-SHADOW-LOG
+      - name: Verify private A/B/C checkpoint and App installation scope
         id: shadow_prepare
         if: ${{ success() && inputs.persist }}
         continue-on-error: true
         env:
-          ALFA_SHADOW_SINK_TOKEN: ${{ secrets.ALFA_SOLO_CANARY_SINK_TOKEN }}
+          ALFA_SHADOW_SINK_TOKEN: ${{ steps.shadow_app_token.outputs.token }}
         run: python3 -m ops.alfa_shadow_transport prepare
       - name: Run exactly one PAPER cycle using public GET data
         env:
@@ -77,5 +85,5 @@ jobs:
         if: ${{ success() && inputs.persist && steps.shadow_prepare.outcome == 'success' && steps.paper_persist.outcome == 'success' }}
         continue-on-error: true
         env:
-          ALFA_SHADOW_SINK_TOKEN: ${{ secrets.ALFA_SOLO_CANARY_SINK_TOKEN }}
+          ALFA_SHADOW_SINK_TOKEN: ${{ steps.shadow_app_token.outputs.token }}
         run: python3 -m ops.alfa_shadow_transport publish
