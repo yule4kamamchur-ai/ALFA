@@ -10,6 +10,7 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 import alfa_runtime as a
+from test_alfa_target10_adaptive import AdaptiveTests  # every existing offline CI/runtime check
 from test_alfa_alt_trend_pilot import PilotTests  # include in every existing offline CI/runtime check
 
 SYMBOLS = ('BTC_USDT', 'SOL_USDT', 'LINK_USDT', 'LTC_USDT', 'APT_USDT',
@@ -129,6 +130,11 @@ class RuntimeTests(unittest.TestCase):
             before = (root / 'current').resolve()
             self.assertEqual(first['alfa_runtime']['project'], 'ALFA')
             self.assertEqual(first['alfa_runtime']['mode'], 'PAPER')
+            adaptive=first['main_summary']['alfa_target10_adaptive']
+            self.assertEqual(adaptive['mode'],'PASSIVE_FINAL_ELIGIBLE_POOL')
+            self.assertNotIn(adaptive['status'],('OBSERVER_ERROR','RECEIPT_ERROR','DISABLED'))
+            self.assertFalse(adaptive['promotion_evidence'])
+            self.assertEqual(adaptive['cohorts']['closed'],0)
             self.assertEqual(first['main_summary']['initial_deposit'], 100)
             self.assertEqual(first['main_summary']['trades'], 0)
             self.assertEqual(first['manual_control']['mode'], 'DISABLED')
@@ -753,6 +759,35 @@ class TwoRiskSlotsTests(unittest.TestCase):
                 h=b[p.slot(c['symbol'])+suffix][-1]
                 self.assertEqual(h['alfa_target10_policy'],'PAPER_TARGET10_V1')
                 self.assertFalse(p.old_evidence(h))
+
+    def test_adaptive_actual_admission_receipt_isolation_and_terminal(self):
+        from copy import deepcopy
+        import mexc_multi_scanner as sc
+        import alfa_target10_adaptive as ad
+        import alfa_target10 as t
+        p=self.p;c=self.target10_apt();c['order_type']='MARKET'
+        c['sizing']=p.size(c,self.book);self.assertIsNotNone(c['sizing'])
+        results=[]
+        for mode in ('false','true'):
+            b=deepcopy(self.book);pick=deepcopy(c)
+            with patch.dict(os.environ,{'ALFA_PAPER_TARGET10_ADAPTIVE_OBSERVE':mode,'ALFA_PAPER_TARGET10':'false'}):
+                sc._advance_single_slot(p.slot(c['symbol']),'CRYPTO',{'instruments':[pick]},b,now_ms=self.NOW,budget=p.budget(b))
+                a=b[p.slot(c['symbol'])+'_active'];self.assertEqual(a['phase'],'OPEN')
+                if mode=='true':
+                    self.assertEqual(a[ad.COHORT]['contracts'],c['sizing']['contracts'])
+                    self.assertFalse(t.marked(a))
+                else:self.assertNotIn(ad.COHORT,a)
+                result={'reason':'STOP','quality':'OBSERVED_M1','closed_ts':self.NOW+60000,'exit':c['stop']}
+                with patch.object(sc,'advance',return_value=result), patch.object(sc,'funding_accrual',return_value=(0.,p.GOOD_FUND)):
+                    sc._advance_single_slot(p.slot(c['symbol']),'CRYPTO',{'instruments':[{'symbol':c['symbol']}]},b,now_ms=self.NOW+60000,advance_only=True)
+                h=b[p.slot(c['symbol'])+'_history'][-1]
+                if mode=='true':
+                    self.assertEqual(h[ad.TERMINAL]['label_known_ts'],self.NOW+60000)
+                    self.assertEqual(h[ad.COHORT]['policy'],h[ad.TERMINAL]['policy'])
+                    self.assertEqual(ad.cohort_summary([h],[],[])['closed'],1)
+                h.pop(ad.COHORT,None);h.pop(ad.TERMINAL,None)
+                results.append(b)
+        self.assertEqual(results[0],results[1])
 
     def test_target10_passive_observation_is_isolated(self):
         from copy import deepcopy
