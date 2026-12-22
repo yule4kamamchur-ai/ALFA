@@ -22,7 +22,7 @@ def links(s,scope):
         u=urlsplit(m[1])
         check(u.scheme=='https' and u.netloc=='api.github.com' and not u.fragment and
               u.path in (REPO+'/comments',f'/repositories/{scope.repository_id}/comments'),'HOLD_PAGINATION')
-        try:q=parse_qs(u.query,strict_parsing=True)
+        try:q=parse_qs(u.query,keep_blank_values=True,strict_parsing=True,max_num_fields=2)
         except ValueError:raise Hold('HOLD_PAGINATION') from None
         check(set(q)=={'per_page','page'} and q['per_page']==['1'] and len(q['page'])==1,'HOLD_PAGINATION')
         out[m[2]]=pg(q['page'][0])
@@ -34,7 +34,16 @@ class Baseline:
     def validate(self):
         check(index(self.first_id) and self.first_id>0 and hx(self.first_body_sha256,64),'HOLD_BASE_WITNESS')
 
-def tail_reader(scope,base,get):
+def empty_lookahead(obj,rel):
+    # URLs were origin/repo/query validated by links(), never followed. Only page 1 exists.
+    check(type(obj) is list,'HOLD_LOOKAHEAD_BODY_TYPE')
+    check(not obj,'HOLD_LOOKAHEAD_NONEMPTY')
+    check('next' not in rel,'HOLD_LOOKAHEAD_NEXT')
+    check('last' not in rel or rel['last']==1,'HOLD_LOOKAHEAD_LAST_AFTER_ONE')
+    check(all(v==1 for v in rel.values()),'HOLD_LOOKAHEAD_REL_NOT_ONE')
+    return 'LAST_PAGE_1_EMPTY' if 'last' in rel else 'EMPTY_NO_LAST'
+
+def tail_reader(scope,base,get,*,observe_singleton=None):
     scope.validate();base.validate()
     def low(path):
         status,item,link=get(path)
@@ -70,12 +79,10 @@ def tail_reader(scope,base,get):
         if not l:
             # A proxy could strip Link even when rows exist; result must be truly singleton.
             empty,extra=low(REPO+'/comments?per_page=1&page=2')
-            check(type(empty) is list and empty==[] and 'next' not in extra and 'last' not in extra
-                  and all(z==1 for z in extra.values()),'HOLD_BASE_WITNESS_LOOKAHEAD')
-            return x,1
+            return x,1,empty_lookahead(empty,extra)
         check(set(l)=={'next','last'} and l['next']==2 and l['last']>=2,'HOLD_LAST_PAGE_UNKNOWN')
-        return x,l['last']
-    start,n=first()
+        return x,l['last'],None
+    start,n,shape=first()
     last=start;w=None
     if n>1:
         last,l=p(n);check('next' not in l and 'last' not in l and l.get('prev')==n-1 and
@@ -86,6 +93,7 @@ def tail_reader(scope,base,get):
         check(pre['id']<last['id'] and pre['created_at']<=last['created_at'],'HOLD_WITNESS_ORDER')
     readback,l=low(REPO+'/comments/'+str(last['id']))
     check(not l and page_witness(readback,n)==w and (readback['id'],readback['body'],readback['created_at'])==(last['id'],last['body'],last['created_at']),'HOLD_WITNESS_BY_ID')
-    end,nn=first()
-    check(start==end and n==nn,'HOLD_WITNESS_VIEW_CHANGED')
+    end,nn,end_shape=first()
+    check(start==end and n==nn and shape==end_shape,'HOLD_WITNESS_VIEW_CHANGED')
+    if observe_singleton is not None and n==1:observe_singleton(shape)
     return Tail(w,True,scope_tuple(scope))

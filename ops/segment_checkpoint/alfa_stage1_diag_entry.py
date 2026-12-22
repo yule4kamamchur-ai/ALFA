@@ -3,7 +3,7 @@ from pathlib import Path
 import sys,os,time,json
 from urllib.request import build_opener,Request,HTTPRedirectHandler,ProxyHandler
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from alfa_stage1_get_diagnostic import diagnose,route,PHASES,ROUTES,GATES,OUTCOMES
+from alfa_stage1_get_diagnostic import diagnose,route,PHASES,ROUTES,GATES,OUTCOMES,PASS_RESULTS
 from first_writer import exact_config,OWNER,PUB,WF as WRITER_WF
 from private_fence import Hold,hx
 SOURCE='cecf5b36132f8cfa8f955867b1227b2cb7be8c91'
@@ -46,4 +46,4 @@ def main(e):
 if __name__=='__main__':
     p,r,c=main(os.environ)
     if p not in PHASES or r not in ROUTES or c not in GATES|OUTCOMES:p,r,c='CONFIG','NONE','UNCLASSIFIED_HOLD'
-    print('ALFA_STAGE1_READONLY',p,r,c);sys.exit(0 if c=='PASS' else 2)
+    print('ALFA_STAGE1_READONLY',p,r,c);sys.exit(0 if c in PASS_RESULTS else 2)
