@@ -3,7 +3,7 @@ Two unprotected OPEN or PENDING_LIMIT risks at a time; protected OPENs retain ma
 Historical transfer is weak evidence; exact-policy shadow probes remain distinct.
 """
 from __future__ import annotations
-import math, os
+import math, os, json
 import mexc_universe_v1718 as universe
 import mexc_manual_v17165 as manual
 import mexc_paper_session_reset as paper_session
@@ -34,6 +34,7 @@ import alfa_alt_trend_pilot as alt_trend_pilot
 import alfa_target10 as target10_audit
 import alfa_target10_adaptive as adaptive
 import alfa_target10_shadow as independent_shadow
+import alfa_paper_entry_guards_cat_a as cat_a
 from mexc_microstructure_v164 import fresh as flow_fresh
 from mexc_direction import closed_prefix
 from mexc_equity_v165 import equity
@@ -849,7 +850,102 @@ def market_beats_pending(pick,pending):
     return quality_rank(pick)>quality_rank(pending)
 
 
-def admit_market_replacement(sc,book,a,pick,now,cap):
+def _cat_a_observation(book,pick,now,res):
+    """Count distinct plan decisions at this source clock, not fills or trade PnL."""
+    st=book.setdefault('cat_a_counts',{'gate_pass':0,'gate_reject':0,'atr_known':0,'atr_unknown':0,
+        'by_reason':dict.fromkeys(('CAT_A_EXHAUSTED_IMPULSE','CAT_A_BREAK_ONLY_IN_TRANSITION',
+                                    'CAT_A_HTF_NEUTRAL_BOTH_ZERO','CAT_A_LOW_NET_RR'),0)})
+    cache=book.get('cat_a_cycle')
+    if not cache or cache['ts']!=now:
+        cache=book['cat_a_cycle']={'ts':now,'seen':{}}
+    ids=('symbol','signal_event_key','signal_id','v167_route','model_schema','side','order_type','entry','stop','tp')
+    k=json.dumps([pick.get(n) for n in ids],separators=(',',':'))
+    if k in cache['seen']:return False
+    cache['seen'][k]=True
+    st['gate_pass' if res['allowed'] else 'gate_reject']+=1
+    # A consumed duplicate never reached the ATR check: not the same as missing data.
+    if res.get('atr_status') in ('KNOWN','UNKNOWN'):
+        st['atr_known' if res['atr_status']=='KNOWN' else 'atr_unknown']+=1
+    for reason in set(res['triggered_guards']):
+        st['by_reason'][reason]=st['by_reason'].get(reason,0)+1
+    return True
+
+
+def _cat_a_admit_check(book,pick,now,diag=None):
+    """Category A entry-quality gate at the actual PAPER admission point.
+
+    Applies to both MARKET and LIMIT entries on primary PAPER only.
+    Never modifies Shadow books, SL/TP/BE, Profit Lock, Runner, or risk rules.
+    """
+    if independent_shadow.current_policy() is not None or not cat_a.guards_enabled():
+        return True,None
+    # A misconfigured activation may hold new admissions only; management continues.
+    cfg=cat_a.config_from_env()
+    rr_setting=os.getenv('ALFA_CAT_A_MIN_NET_RR','1.93').strip()
+    try:approved=float(rr_setting)==cat_a.APPROVED_MIN_NET_RR
+    except (ValueError,OverflowError):approved=False
+    if not approved or os.getenv('ALFA_CAT_A_RELATIVE_OPPOSED','false').strip().lower()!='false':
+        res={'allowed':False,'primary_reason':'CAT_A_CONFIGURATION_HOLD','triggered_guards':['CAT_A_CONFIGURATION_HOLD']}
+        _cat_a_observation(book,pick,now,res)
+        if diag is not None and pick.get('symbol') in diag:
+            diag[pick['symbol']].setdefault('entry_routes',{})[pick.get('v167_route','UNKNOWN')]=res['primary_reason']
+        return False,res
+    # Explicit duplicate-signal prevention
+    sig_id=pick.get('signal_id')
+    if any(x is not None and (x in book.get('consumed_signals',{}) or str(x) in book.get('consumed_signals',{})) for x in (sig_id,pick.get('signal_event_key'))):
+        if diag is not None and pick.get('symbol') in diag:
+            diag[pick['symbol']].setdefault('entry_routes',{})[pick.get('v167_route','UNKNOWN')]='CAT_A_DUPLICATE_SIGNAL'
+        res={'allowed':False,'primary_reason':'CAT_A_DUPLICATE_SIGNAL','triggered_guards':['CAT_A_DUPLICATE_SIGNAL']}
+        _cat_a_observation(book,pick,now,res)
+        return False,res
+    z=pick.get('sizing') or {}
+    payload={
+        'symbol':pick.get('symbol'),
+        'side':pick.get('side'),
+        'entry':pick.get('entry'),
+        'stop':pick.get('stop'),
+        'initial_stop':pick.get('initial_stop') if pick.get('initial_stop') is not None else pick.get('stop'),
+        'tp':pick.get('tp'),
+        'order_type':pick.get('order_type') or pick.get('entry_type') or pick.get('execution_type') or ('LIMIT' if pick.get('v177_two_step_limit') or pick.get('phase')=='PENDING_LIMIT' else 'MARKET'),
+        'quote_ts':pick.get('quote_ts') if pick.get('quote_ts') is not None else pick.get('v168_checked_quote_ts'),
+        'planned_net_tp_usd':z.get('v168_net_tp_usd') if z.get('v168_net_tp_usd') is not None else pick.get('planned_net_tp_usd'),
+        'planned_loss_usd':z.get('portfolio_reserved_risk_usd') if z.get('portfolio_reserved_risk_usd') is not None else pick.get('planned_loss_usd'),
+        'cost_model':pick.get('cost_model'),
+        'round_trip_cost_bps':pick.get('round_trip_cost_bps'),
+        'cost_complete':pick.get('cost_complete'),
+        'cost_source':pick.get('cost_source'),
+        'context':pick.get('context') or pick.get('v178_context') or {},
+        'trade_count':pick.get('trade_count'),
+        'executable_size':pick.get('executable_size'),
+    }
+    # Native fees and slip are configured planning assumptions, not exchange fills.
+    if payload['cost_model'] is None and any(key in pick for key in cat_a.COST_COMPONENT_KEYS):
+        if not (payload['cost_source']=='OBSERVED_SOURCE_COST' and payload['cost_complete'] is True and payload['round_trip_cost_bps'] is not None):
+            payload['cost_model']={key:pick[key] for key in cat_a.COST_COMPONENT_KEYS if key in pick}
+            payload['cost_source']='NATIVE_PLAN_ESTIMATE'
+    facts=(diag or {}).get(pick.get('symbol'),{}).get('cat_a_source')
+    if facts is not None:
+        if payload['quote_ts'] is None:payload['quote_ts']=facts.get('quote_ts')
+        if not facts['atr_valid']:payload['context']={**payload['context'],'local_move_atr':None}
+    res=cat_a.evaluate_entry_cat_a(payload,now_ts=now,cfg=cfg)
+    fresh=_cat_a_observation(book,pick,now,res)
+    if not res['allowed']:
+        reason=res['primary_reason'] or 'CAT_A_BLOCKED'
+        sym=pick.get('symbol')
+        route=pick.get('v167_route','UNKNOWN')
+        if diag is not None and sym in diag:
+            diag[sym].setdefault('entry_routes',{})[route]=reason
+            rj=diag[sym].setdefault('rejections',[])
+            if reason not in rj:rj.append(reason)
+        if not fresh:return False,res
+        log=book.setdefault('cat_a_rejections',[])
+        log.append({'ts':int(now),'symbol':sym,'route':route,'signal_id':sig_id,'signal_event_key':pick.get('signal_event_key'),'atr_status':res['atr_status'],'order_type':res['order_type'],'reason':reason,'triggers':list(res['triggered_guards']),'cost_source':res['rr_audit'].get('cost_source'),'net_rr':res['rr_audit'].get('net_rr')})
+        if len(log)>200:del log[:-200]
+        return False,res
+    return True,res
+
+
+def admit_market_replacement(sc,book,a,pick,now,cap,diag=None):
     """PAPER transaction: stage real scanner admission; commit cancellation
     only if an independently eligible MARKET actually opens. No global risk bypass.
     """
@@ -857,6 +953,10 @@ def admit_market_replacement(sc,book,a,pick,now,cap):
     if book.get(slot(a['symbol'])+'_active') is not a or a.get('phase')!='PENDING_LIMIT' or a.get('opened_ts') is not None or not market_beats_pending(pick,a):return None
     trial=replacement_book(book,a);k=slot(pick['symbol'])
     if not risk_slots(trial,now,cap)['free_slots'] or trial.get(k+'_active'):return None
+    cat_ok,_=_cat_a_admit_check(book,pick,now,diag)
+    if not cat_ok:return None
+    # Re-copy bookkeeping after the gate: do not restore an older cycle on commit.
+    if 'cat_a_cycle' in book:trial['cat_a_cycle']=book['cat_a_cycle']
     trial['consumed_signals']=dict(book.get('consumed_signals',{}))
     # _advance_single_slot may roll the daily record; isolate those writes.
     for suf in ('_daily','_prior_daily'):
@@ -884,7 +984,7 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None)
         if not free:
             if replaceable is None or selected:break
             if not market_beats_pending(pick,replaceable):break
-            record=admit_market_replacement(sc,book,replaceable,pick,now,cap)
+            record=admit_market_replacement(sc,book,replaceable,pick,now,cap,diag)
             if record is None:continue
             limit_cancellations[replaceable['symbol']]=record
             replaceable=None
@@ -893,6 +993,8 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None)
             actual=size(pick,book,cap)
             if actual is None:continue
             pick['sizing']=actual
+            cat_ok,_=_cat_a_admit_check(book,pick,now,diag=diag)
+            if not cat_ok:continue
             meta=pick.get('v167_expected') or {}
             meta.update(net_tp_usd=actual['v168_net_tp_usd'],planned_loss_usd=actual['portfolio_reserved_risk_usd'])
             if not pick.get('v171_runner') and isinstance(meta.get('p_fill'),(float,int)) and isinstance(meta.get('expected_r'),(float,int)):
@@ -1041,6 +1143,13 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
         smc_zones=smc.structure_map(series,now,float(base['tick']))
         early_new,early_reasons,local=early.select(sc,base,book['consumed_signals'],now,m1=m1,m5=m5,m15=m15,h1=h1,spec=specs[sym])
         smc_new,smc_reasons=smc.select(sc,base,series,specs[sym],now,book['consumed_signals'],smc_zones,local=local)
+        if private_policy is None and cat_a.guards_enabled():
+            # Native wave() returns 0 for insufficient/gapped/stale bars or zero scale.
+            # Retain its value for legacy algorithms; mark only Category A evidence.
+            f=potential.complete(m5,300000,now)
+            d['cat_a_source']={'quote_ts':base.get('quote_ts'),'atr_valid':bool(f and
+                0<=now-f[-1].ts-300000<300000 and early.contiguous(f,300000,5)
+                and math.isfinite(local.get('atr') or 0.) and (local.get('atr') or 0.)>0)}
         d['local_structure']=local
         d['smc_zones']=[{k:z[k] for k in ('kind','side','low','high','known','step','touches')} for z in sorted(smc_zones,key=lambda z:abs((z['low']+z['high'])/2-float(base['price'])))[:16]] if base.get('price') else []
         rebuilt,research_diag=setups.select(sc,base,series,specs[sym],now,book['consumed_signals'])
@@ -1299,6 +1408,9 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
         pilot_report['actual_paper']={'status':'INCOMPLETE'}
     summary['alt_trend_paper_pilot']=pilot_report
     if private_policy is None:weak_report['admitted']=len(selected)
+    if private_policy is None and cat_a.guards_enabled():
+        summary['cat_a_entry_audit']={'version':cat_a.VERSION,'enabled':True,'min_net_rr':cat_a.config_from_env().min_net_rr,
+            'relative_opposed':cat_a.config_from_env().enable_relative_opposed_guard,'counts':deepcopy(book.get('cat_a_counts',{}))}
     summary['weak_route_paper_filter']=weak_report
     summary['decision_audit']=audit.finish(diag,pool,audit_available,audit_after_gate,audit_after_pressure,selected,after_pilot=eligible,pilot_reasons=pilot_reasons) or {'version':'ALFA_DECISION_COVERAGE_1','status':'INCOMPLETE'}
     # Continue measuring the unfiltered research challengers alongside the explicit PAPER pilot.
