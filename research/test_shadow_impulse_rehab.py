@@ -101,6 +101,28 @@ class ShadowImpulseRehabTests(unittest.TestCase):
         self.assertEqual(s["rehabilitated_realized"]["net_r"], 1.5)
         self.assertEqual(s["vetoed_counterfactual"]["net_r"], -1.0)
 
+    def test_unknown_atr_not_counted_as_confirmed_rehabilitation(self):
+        book = ShadowImpulseRehabBook()
+        book.record_decision("known", "RETEST_12", {"local_move_atr": 0.8})
+        book.record_decision("unknown", "RETEST_12", {})
+        book.record_decision("excluded", "EARLY_TREND_M1", {})
+        book.record_outcome("known", -1.0)
+        book.record_outcome("unknown", 4.0)
+        summary = book.summary()
+        self.assertEqual(summary["confirmed_rehab_realized"]["net_r"], -1.0)
+        self.assertEqual(summary["unknown_atr_admitted_realized"]["net_r"], 4.0)
+        self.assertEqual(summary["unknown_atr_admitted_count"], 1)
+        self.assertEqual(summary["unknown_atr_count"], 2)
+        cols = ["v167_route", "v168_tp_band", "net_r", "placed_ts", "v178_context"]
+        memory = {"parallel_v164": {"books": {"V168_PROFIT_5_7": {
+            "v168_probe_history": {"schemas": [cols], "rows": [
+                [0, "RETEST_12", "BASE", 4.0, 1000, {}],
+                [0, "RETEST_12", "BASE", -1.0, 2000, {"local_move_atr": 0.8}],
+            ]}}}}}
+        result = replay_snapshot(memory)["v168_base_probes"]["rehab3_subset_in_band"]["all"]
+        self.assertEqual(result["known_atr"]["net_r"], -1.0)
+        self.assertEqual(result["unknown_atr"]["net_r"], 4.0)
+
     def test_replay_snapshot_metrics(self) -> None:
         cols = ["v167_route", "v168_tp_band", "net_r", "placed_ts", "v178_context"]
         memory = {

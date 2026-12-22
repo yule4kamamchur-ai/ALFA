@@ -173,9 +173,16 @@ def replay_snapshot(
                 ctx_getter(r), min_move_atr=min_move_atr, max_move_atr=max_move_atr
             ).allowed,
         }
+        def stratified(selected):
+            known = [r for r in selected if _parse_move_atr(ctx_getter(r)) is not None]
+            unknown = [r for r in selected if _parse_move_atr(ctx_getter(r)) is None]
+            # Retain original fail-open aggregate for reproducibility, not as proof of ATR coverage.
+            return {**_metrics(selected, r_getter),
+                    "known_atr_count": len(known), "unknown_atr_count": len(unknown),
+                    "known_atr": _metrics(known, r_getter), "unknown_atr": _metrics(unknown, r_getter)}
         return {
             mode_name: {
-                part_name: _metrics([r for r in part_rows if pred(r)], r_getter)
+                part_name: stratified([r for r in part_rows if pred(r)])
                 for part_name, part_rows in parts.items()
             }
             for mode_name, pred in modes.items()

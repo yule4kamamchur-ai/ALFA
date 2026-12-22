@@ -168,8 +168,18 @@ class ShadowImpulseRehabBook:
             if r["decision"] != "VETO" and r["rehabilitated"] and r["net_r"] is not None
         ]
         vetoed_r = [r["net_r"] for r in ordered if r["decision"] == "VETO" and r["net_r"] is not None]
+        unknown_admitted = [r for r in ordered if r["decision"] == "ALLOW_UNKNOWN"]
+        confirmed_admitted = [r for r in ordered if r["decision"] == "ALLOW"]
+        confirmed_rehab = [r for r in confirmed_admitted if r["rehabilitated"]]
         return {
             "total_observed": len(ordered),
+            "unknown_atr_count": sum(r["local_move_atr"] is None for r in ordered),
+            "unknown_atr_admitted_count": len(unknown_admitted),
+            "known_atr_admitted_count": len(confirmed_admitted),
+            "confirmed_rehab_admitted_count": len(confirmed_rehab),
+            "unknown_atr_admitted_realized": _metrics([r["net_r"] for r in unknown_admitted if r["net_r"] is not None]),
+            "known_atr_admitted_realized": _metrics([r["net_r"] for r in confirmed_admitted if r["net_r"] is not None]),
+            "confirmed_rehab_realized": _metrics([r["net_r"] for r in confirmed_rehab if r["net_r"] is not None]),
             "admitted_count": sum(1 for r in ordered if r["decision"] != "VETO"),
             "rehabilitated_admitted_count": sum(
                 1 for r in ordered if r["decision"] != "VETO" and r["rehabilitated"]
@@ -246,8 +256,15 @@ def replay_snapshot(
                 ).allowed
             ),
         }
+        def stratified(selected):
+            known = [x for x in selected if _parse_move_atr(ctx_getter(x)) is not None]
+            unknown = [x for x in selected if _parse_move_atr(ctx_getter(x)) is None]
+            return {**_metrics([float(r_getter(x)) for x in selected]),
+                    "known_atr_count": len(known), "unknown_atr_count": len(unknown),
+                    "known_atr": _metrics([float(r_getter(x)) for x in known]),
+                    "unknown_atr": _metrics([float(r_getter(x)) for x in unknown])}
         return {
-            name: {p: _metrics([float(r_getter(x)) for x in prows if pred(x)]) for p, prows in parts.items()}
+            name: {p: stratified([x for x in prows if pred(x)]) for p, prows in parts.items()}
             for name, pred in modes.items()
         }
 

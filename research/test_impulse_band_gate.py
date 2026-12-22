@@ -77,6 +77,20 @@ class ImpulseBandGateTests(unittest.TestCase):
 
         _assert_prefix_invariance(compute_decisions, rows)
 
+    def test_unknown_atr_metrics_separate_from_confirmed_band(self):
+        cols = ["v167_route", "v168_tp_band", "net_r", "placed_ts", "v178_context"]
+        memory = {"parallel_v164": {"books": {"V168_PROFIT_5_7": {
+            "v168_probe_history": {"schemas": [cols], "rows": [
+                [0, "SMC_FVG", "BASE", 3.0, 1000, {}],
+                [0, "SMC_FVG", "BASE", -1.0, 2000, {"local_move_atr": 0.8}],
+                [0, "SMC_FVG", "BASE", 9.0, 3000, {"local_move_atr": 0.1}],
+            ]}}}}}
+        result = replay_snapshot(memory)["v168_base_probes"]["main_plus_impulse_band"]["all"]
+        self.assertEqual(result["n"], 2)
+        self.assertEqual(result["known_atr"]["net_r"], -1.0)
+        self.assertEqual(result["unknown_atr"]["net_r"], 3.0)
+        self.assertEqual(result["unknown_atr_count"], 1)
+
     def test_replay_snapshot_separates_populations(self) -> None:
         cols = ["v167_route", "v168_tp_band", "net_r", "placed_ts", "v178_context"]
         memory = {
