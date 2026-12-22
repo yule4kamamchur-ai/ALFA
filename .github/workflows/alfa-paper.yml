@@ -57,6 +57,10 @@ jobs:
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -m ops.alfa_shadow_transport prepare
       - name: Run exactly one PAPER cycle using public GET data
         env:
+          # Off until the reviewed release is explicitly activated. No new scheduler.
+          ALFA_PAPER_CAT_A_GUARDS: ${{ vars.ALFA_PAPER_CAT_A_GUARDS == 'true' && 'true' || 'false' }}
+          ALFA_CAT_A_RELATIVE_OPPOSED: 'false'
+          ALFA_CAT_A_MIN_NET_RR: '1.93'
           ALFA_AUDITED_NEW_SEGMENT_CAPTURE: ${{ inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS') }}
           ALFA_NEW_LEDGER: ${{ steps.restore.outputs.new_ledger }}
           ALFA_SHADOW_PREPARE: ${{ steps.shadow_prepare.outcome }}
