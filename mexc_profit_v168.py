@@ -287,6 +287,28 @@ def route(c):
     if c.get('family')=='LIQUIDITY_SWEEP' and not c.get('research_variant'):return ROUTES[3]
     return None
 
+# Owner-authorized PAPER-only pilot, frozen from the 2026-12-22 10:24
+# Kyiv historical model snapshot. Not a validated forward profit claim.
+WEAK_ROUTE_PAPER_V1=frozenset(('EARLY_TREND_M1','LOCAL_M1_IGNITION','SMC_ACCUMULATION','RETEST_12'))
+WEAK_ROUTE_PAPER_REASON='ALFA_WEAK_ROUTE_PAPER_V1'
+
+def weak_route_paper_pool(candidates, *, private_policy):
+    """Veto new primary admissions only; leave isolated books and probes intact."""
+    active=private_policy is None
+    kept=[]; reasons={}; blocked={}
+    for c in candidates:
+        name=c.get('v167_route')
+        if active and name in WEAK_ROUTE_PAPER_V1:
+            reasons[id(c)]=WEAK_ROUTE_PAPER_REASON
+            blocked[name]=blocked.get(name,0)+1
+        else:
+            kept.append(c)
+    return kept,reasons,dict(version=WEAK_ROUTE_PAPER_REASON,
+                             mode='PAPER_ENTRY_FILTER' if active else 'DISABLED_IN_SHADOW',
+                             checked=len(candidates) if active else 0,
+                             blocked=sum(blocked.values()),blocked_by_route=blocked,
+                             admitted=0,excluded_routes=sorted(WEAK_ROUTE_PAPER_V1))
+
 def starting_balance(book):
     return float(book.get(CAPITAL_KEY,{}).get('starting_balance_usdt',INITIAL_BALANCE))
 
@@ -1207,6 +1229,11 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
     if pilot_active:
         alt_trend_pilot.apply_diagnostics(audit_after_pressure,eligible,pilot_reasons,diag)
         for c in eligible:alt_trend_pilot.annotate_pass(c,now)
+    before_weak=list(eligible)
+    eligible,weak_reasons,weak_report=weak_route_paper_pool(eligible,private_policy=private_policy)
+    if weak_reasons:
+        alt_trend_pilot.apply_diagnostics(before_weak,eligible,weak_reasons,diag)
+        pilot_reasons.update(weak_reasons)
     adaptive_plan=None
     adaptive_report={'version':adaptive.VERSION,'mode':'PASSIVE_FINAL_ELIGIBLE_POOL','status':'DISABLED','promotion_evidence':False}
     if private_policy=='C':
@@ -1271,6 +1298,8 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
     except Exception:
         pilot_report['actual_paper']={'status':'INCOMPLETE'}
     summary['alt_trend_paper_pilot']=pilot_report
+    if private_policy is None:weak_report['admitted']=len(selected)
+    summary['weak_route_paper_filter']=weak_report
     summary['decision_audit']=audit.finish(diag,pool,audit_available,audit_after_gate,audit_after_pressure,selected,after_pilot=eligible,pilot_reasons=pilot_reasons) or {'version':'ALFA_DECISION_COVERAGE_1','status':'INCOMPLETE'}
     # Continue measuring the unfiltered research challengers alongside the explicit PAPER pilot.
     try:
