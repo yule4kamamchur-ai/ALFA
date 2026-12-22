@@ -21,9 +21,10 @@ if __name__=='__main__':
             mod=__import__(name);e.ok(Path(mod.__file__).resolve().parent==HERE/'d_model_only','HOLD_D_MODULE_SCOPE')
         sys.addaudithook(guard)
         x=e.only_safely(sys.stdin.buffer.read(e.LIMIT+1))
-        e.ok(set(x)=={'scope','gen','material','ct','full','stage','source','gap'},'HOLD_D_REQUEST')
+        e.ok(set(x)-{'epoch'}=={'scope','gen','material','ct','full','stage','source','gap'},'HOLD_D_REQUEST')
         sc=Scope(*x['scope']);sc.validate()
         g=SimpleNamespace(genesis=x['gen'],s=sc,seed_material=x['material'])
+        if 'epoch' in x:g.boundary,g.boundary_digest=x['epoch']
         v=SimpleNamespace(sealed_bytes=e.encoded(x['stage']))
         with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
             out=d._offline_adapt(g,x['ct'],x['full'],v,x['source'],x['gap'])

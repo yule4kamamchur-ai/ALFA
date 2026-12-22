@@ -117,6 +117,7 @@ jobs:
         env:
           ALFA_SEGMENT_EPOCH_PINS: ${{ secrets.ALFA_SEGMENT_EPOCH_PINS }}
           ALFA_ECONOMIC_GENESIS: ${{ secrets.ALFA_ECONOMIC_GENESIS }}
+          ALFA_ECONOMIC_CUTOVER: ${{ secrets.ALFA_ECONOMIC_CUTOVER }}
           ALFA_ECONOMIC_APPROVED_BUILD: ${{ vars.ALFA_ECONOMIC_APPROVED_BUILD }}
           ALFA_SHADOW_ECONOMIC_MODE: ${{ vars.ALFA_SHADOW_ECONOMIC_MODE }}
           PRIVATE_WITNESS_TOKEN: ${{ steps.shadow_witness.outputs.token }}

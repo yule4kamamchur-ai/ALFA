@@ -15,9 +15,13 @@ def _offline_adapt(g,ct,full,v,source,initial_ancestry):
     # D HOLD never causes A/B/C or PAPER to stop; partial D cannot be called 3/3.
     import alfa_target10_d_offline as d,alfa_target10_d_segment as seg
     old=ct.get('d_checkpoint');prior=ct['prior'];gen,obs,catalog=g.seed_material;s=g.s
-    writer=(g.genesis,s.fields(),gen,obs,catalog)
-    ctrl=seg.from_writer(s.fields(),gen,obs,catalog=catalog,private_commit=g.genesis,
-      expected_packet_sha256=e.h(list(writer)),expected_authority_sha256=e.h([s.repository_id,s.installation_id,s.actor_id,s.anchor]))
+    if hasattr(g,'boundary'):
+        import epoch_d_control as seg
+        ctrl=seg.from_epoch_boundary(g.boundary,expected_boundary_sha256=g.boundary_digest,expected_issuer_sha256=e.h([s.repository_id,s.installation_id,s.actor_id,s.anchor]))
+    else:
+        writer=(g.genesis,s.fields(),gen,obs,catalog)
+        ctrl=seg.from_writer(s.fields(),gen,obs,catalog=catalog,private_commit=g.genesis,
+          expected_packet_sha256=e.h(list(writer)),expected_authority_sha256=e.h([s.repository_id,s.installation_id,s.actor_id,s.anchor]))
     root=seg.h(ctrl)
     if old is None:
         e.ok(prior['ordinal']==0,'HOLD_D_REPLAY_FROM_OWN_GENESIS_REQUIRED');old=seg.genesis(ctrl,expected_control_sha256=root,offline=True)
@@ -54,6 +58,7 @@ def adapt(g,ct,full,v,source,initial_ancestry):
     f=Path(__file__).resolve().parent/'d_worker.py'
     row=dict(scope=g.s.fields(),gen=g.genesis,material=list(g.seed_material),ct=ct,full=full,
              stage=e.only_safely(v.sealed_bytes),source=source,gap=initial_ancestry)
+    if hasattr(g,"boundary"):row["epoch"]=[g.boundary,g.boundary_digest]
     inp=e.encoded(row)
     child=subprocess.run([sys.executable,'-I','-B',str(f)],input=inp,stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,timeout=12,close_fds=True,check=False,env={'LANG':'C.UTF-8'},cwd=str(f.parent))
