@@ -49,7 +49,7 @@ def _parse_move_atr(context: Mapping[str, Any] | None) -> float | None:
         return None
     try:
         val = float(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if not math.isfinite(val) or val < 0.0:
         return None
@@ -63,7 +63,9 @@ def evaluate_impulse_band(
     max_move_atr: float = DEFAULT_MAX_MOVE_ATR,
 ) -> ImpulseBandVerdict:
     """Evaluate a single candidate using only causal placement-time context."""
-    if min_move_atr < 0.0 or max_move_atr <= min_move_atr:
+    if (type(min_move_atr) not in (int, float) or type(max_move_atr) not in (int, float)
+            or not math.isfinite(min_move_atr) or not math.isfinite(max_move_atr)
+            or not 0 <= min_move_atr < max_move_atr):
         raise ValueError("Require 0 <= min_move_atr < max_move_atr")
     val = _parse_move_atr(context)
     if val is None:
@@ -87,7 +89,7 @@ def _metrics(rows: Sequence[Mapping[str, Any]], r_getter: Callable[[Mapping[str,
     for row in rows:
         try:
             rv = float(r_getter(row))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         if math.isfinite(rv):
             rs.append(rv)

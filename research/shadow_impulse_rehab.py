@@ -55,7 +55,7 @@ def _parse_move_atr(context: Mapping[str, Any] | None) -> float | None:
         return None
     try:
         val = float(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if not math.isfinite(val) or val < 0.0:
         return None
@@ -70,7 +70,9 @@ def evaluate_shadow_candidate(
     max_move_atr: float = DEFAULT_MAX_MOVE_ATR,
 ) -> ShadowVerdict:
     """Evaluate a candidate strictly from placement-time route and causal context."""
-    if min_move_atr < 0.0 or max_move_atr <= min_move_atr:
+    if (type(min_move_atr) not in (int, float) or type(max_move_atr) not in (int, float)
+            or not math.isfinite(min_move_atr) or not math.isfinite(max_move_atr)
+            or not 0 <= min_move_atr < max_move_atr):
         raise ValueError("Require 0 <= min_move_atr < max_move_atr")
     norm_route = str(route or "").strip().upper()
     is_rehab = norm_route in REHABILITATED_ROUTES
@@ -129,6 +131,10 @@ class ShadowImpulseRehabBook:
         *,
         placed_ts: int | None = None,
     ) -> ShadowVerdict:
+        prior = self.entries.get(episode_id)
+        if prior is not None:
+            return ShadowVerdict(prior["decision"], prior["reason"], prior["route"],
+                                 prior["rehabilitated"], prior["local_move_atr"])
         verdict = evaluate_shadow_candidate(
             route,
             context,
@@ -149,11 +155,15 @@ class ShadowImpulseRehabBook:
 
     def record_outcome(self, episode_id: str, net_r: float) -> bool:
         rec = self.entries.get(episode_id)
-        if rec is None or not math.isfinite(float(net_r)):
+        if rec is None or rec["net_r"] is not None or type(net_r) not in (int, float):
             return False
-        if rec["net_r"] is not None:
+        try:
+            value = float(net_r)
+        except (TypeError, ValueError, OverflowError):
             return False
-        rec["net_r"] = float(net_r)
+        if not math.isfinite(value):
+            return False
+        rec["net_r"] = value
         return True
 
     def summary(self) -> dict[str, Any]:
