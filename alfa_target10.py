@@ -25,6 +25,7 @@ def receipt(row,observed_at=None):
     for k in FIELDS:
         if k in row:out[k]=row[k]
         elif isinstance(z,dict) and k in z:out[k]=z[k]
+    if 'alfa_d_lineage' in row and z.get(MARKER)=='D_ADAPTIVE_SHADOW_4':out['alfa_d_lineage']=deepcopy(row['alfa_d_lineage'])
     if OBS in row:out[OBS]=deepcopy(row[OBS])
     # Separate passive V2 receipt, never an actual TARGET10 policy marker.
     from alfa_target10_adaptive import OBS as ADAPTIVE_OBS, COHORT, TERMINAL, fingerprint

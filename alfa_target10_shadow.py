@@ -27,7 +27,7 @@ def current_policy():return _POLICY.get()
 
 @contextmanager
 def policy(name,history=()):
-    if name not in ('A','B','C'):raise ValueError('Unknown private policy')
+    if name not in ('A','B','C','D'):raise ValueError('Unknown private policy')
     t=_POLICY.set(name); h=_HISTORY.set(history)
     try:yield
     finally:_HISTORY.reset(h);_POLICY.reset(t)

@@ -435,6 +435,13 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
     A binding cap reduces quantity, never extends SL/TP.
     """
     def fail(reason):c['alpha_execution_reason']=reason;return None
+    d_scope=independent_shadow.current_policy()=='D'
+    if d_scope:
+        if book.get('_isolated_d')!='D_ADAPTIVE_SHADOW_4':return fail('ISOLATED_D_BOOK_REQUIRED')
+        if target10_override is None and not research:
+            from alfa_target10_d_offline import quantity
+            chosen=quantity(c)
+            if chosen is not None:target10_override=True;target10_contract_cap=chosen
     if c.get('target_kind')=='SMC_PLACEHOLDER':return fail('SMC_NO_STRUCTURAL_TARGET')
     if not research and c.get('retired_symbol'):return fail('V172_SYMBOL_RETIRED')
     if not research and c.get('v167_route') in RESEARCH_ROUTES:return fail('V1684_RECONSTRUCTED_RESEARCH')
@@ -465,7 +472,7 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
     room=max(0.,cap['deposit_usdt']-margin)
     target10=not research and (target10_enabled() if target10_override is None else target10_override is True)
     if target10 and rehab.marker(c):return fail('ALFA_TARGET10_V180_SEPARATE')
-    margin_limit=TARGET10_MARGIN if target10 else POSITION_MARGIN
+    margin_limit=TARGET10_MARGIN if target10 and not d_scope else POSITION_MARGIN
     allocation=min(TRADE_ALLOCATION,room) if research else (min(margin_limit,room) if target10 else min(margin_limit,cap['deposit_usdt']/COLLATERAL_SLOTS,room))
     risk_limit=min(MAX_RISK,cap['risk_usd']) if research else min(TRADE_RISK,cap['risk_usd']/MAX_UNPROTECTED,max(0.,cap['risk_usd']-used))
     nb=min(max(0.,cap['notional_usd']-nom),allocation/(1/lev+loss_cost/e))
@@ -1224,7 +1231,17 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
             adaptive_plan=adaptive.plan(eligible,book,rows(book,'_history'),{sym:row[4] for sym,row in data.items()},now)
         except Exception:
             adaptive_report['status']='OBSERVER_ERROR'
-    selected=admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable)
+    if private_policy=='D':
+        from alfa_target10_d_offline import nominate,bind_market_evidence
+        d_pool=bind_market_evidence(eligible,inputs,now)
+        d_selected,adaptive_report=nominate(sc,book,d_pool,now,diag,limit_cancellations,
+                                      {sym:row[4] for sym,row in data.items()},independent_shadow.baseline_history())
+        # Identity, not coincident text IDs, is used by the later auxiliary probe path.
+        # Returned D evidence copies must not trigger duplicate probes for admitted candidates.
+        originals={id(bound):original for bound,original in zip(d_pool,eligible)}
+        selected=[originals[id(chosen)] for chosen in d_selected]
+    else:
+        selected=admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable)
     if adaptive_plan is not None:
         try:
             adaptive_report=adaptive.attach(adaptive_plan,selected,book)

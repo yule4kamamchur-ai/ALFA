@@ -193,7 +193,7 @@ def _risk_score(c,z,b,bars,p,now):
     return penalty,n
 
 
-def plan(pool,book,history,bars,now,*,shadow=False):
+def plan(pool,book,history,bars,now,*,shadow=False,choice_gate=None):
     """Bounded enumeration of up to two sequential nominations, on one pre-gate portfolio.
 
     Uses size() for every reservation. Composite score is stressed conditional
@@ -242,6 +242,7 @@ def plan(pool,book,history,bars,now,*,shadow=False):
             if any(q['candidate']['symbol']==c['symbol'] for q in picks):continue
             choices,_=_choices(c,b,p)
             for z,lo,hi in choices:
+                if choice_gate is not None and not choice_gate(c,z,b,p,now):continue
                 corr=_risk_score(c,z,b,bars,p,now)
                 if corr is None:unknowns+=1;continue
                 penalty,n=corr
