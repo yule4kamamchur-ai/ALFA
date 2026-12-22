@@ -81,6 +81,8 @@ class Private:
     def leaf(self,head,path,*,allow_absent=False):
         guard(path in ('target10/checkpoint.json','decision-observation/v1/baseline.json','decision-observation/v1/new-segment-genesis.json','decision-observation/v1/first-control.json')
               or re.fullmatch(r'decision-observation/v1/records/[a-f0-9]{64}\.json',path) or re.fullmatch(PATH_RE,path),'HOLD_FILE_SCOPE')
+        return self._read_checked_leaf(head,path,allow_absent)
+    def _read_checked_leaf(self,head,path,allow_absent):
         tree=self.obj('commits',head)['tree']['sha'];parts=path.split('/')
         for i,k in enumerate(parts):
             a0=[r for r in self.obj('trees',tree)['tree'] if r.get('path')==k]
@@ -163,6 +165,8 @@ class Private:
     def send(self,expected,step,files):
         guard(step is self.fresh and expected==step.prev and a.CTRL in files and a.STATE in files and len(files) in (3,4) and
               all(re.fullmatch(PATH_RE,k) for k in files) and sum(map(len,files.values()))<=13_000_000,'HOLD_ECONOMIC_MUTATION_SCOPE')
+        return self._send_approved(expected,step,files)
+    def _send_approved(self,expected,step,files):
         data={'branch':{'repositoryNameWithOwner':f.FULL,'branchName':f.REF},'expectedHeadOid':expected,
               'message':{'headline':'Private isolated Shadow economic cycle'},'clientMutationId':step.seal(self.s),
               'fileChanges':{'additions':[{'path':k,'contents':base64.b64encode(b).decode()} for k,b in sorted(files.items())]}}

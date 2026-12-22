@@ -22,12 +22,12 @@ def issue(s,i,**kw):
 KEY=rsa.generate_private_key(public_exponent=65537,key_size=2048)
 CLIENT=SimpleNamespace(get_signing_key=lambda kid:SimpleNamespace(key=KEY.public_key()))
 def verify(tok,**k):return sa.attest(tok,jwk_client=CLIENT,**k)
-def testsources(ret_memory=False):
+def testsources(ret_memory=False,*,cycles=(711,712,713)):
     from uuid import UUID
     with tempfile.TemporaryDirectory() as td,patch.dict(os.environ,{'GITHUB_ACTIONS':'false','GITHUB_RUN_ATTEMPT':'1'},clear=False):
         root=Path(td)/'.alfa-state';root.mkdir();(root/'identity.json').write_text(json.dumps(dict(rt.IDENTITY,instance='87ce9395a35a493788c238a09162ebd1')))
         out=[];calls=[]
-        for i in (711,712,713):
+        for i in cycles:
             os.environ['GITHUB_RUN_ID']=str(i)
             def runner(*args,**kw):
                 calls.append(i)
@@ -42,7 +42,7 @@ def testsources(ret_memory=False):
                 parent='a'*40 if i==711 else ('%040x'%(i-1)),git_blob=hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest(),
                 bytes_sha256=e.digest(raw),memory_blob=e.hashlib.sha1(b'blob '+str(len(memory)).encode()+b'\0'+memory).hexdigest(),lifetime=[book['started_ts'],book['cycles']],run_completed_success=True,persisted_exact_commit=True))
             out.append((cap.stage,raw,obj,issue(e.digest(cap.stage),i))+((memory,) if ret_memory else ()))
-        assert calls==[711,712,713]
+        assert calls==list(cycles)
     return out
 class Tests(unittest.TestCase):
     @classmethod

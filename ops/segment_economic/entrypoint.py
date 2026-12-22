@@ -50,6 +50,9 @@ def pin_oidc_wheel(env):
     import jwt,cryptography
     e.ok(jwt.__version__=='2.15.0' and str(jwt.__file__).startswith(str(wh)+'/'),'HOLD_DEPENDENCY_PROVENANCE')
 def publish(env=os.environ):
+    if env.get("ALFA_SHADOW_ECONOMIC_MODE")=="CONTINUOUS":
+        from epoch_entry import publish as successor
+        return successor(env)
     get_approved(env);pin_oidc_wheel(env);v,source=src.read_verified_current() # issuer verified BEFORE minting any private tags or collating a receipt
     g=connect(env,'economic');cp,n,seal=sink.pf.consistent(g,g.s);ct=g.payloads[cp.head];prior=ct['prior']
     e.ok(prior['ordinal']+1==n,'HOLD_PRIVATE_ORDINAL')
@@ -66,6 +69,9 @@ def publish(env=os.environ):
     e.ok(g.payloads[oid]==ct2,'HOLD_EXACT_PRIVATE_READBACK')
     return 'PRIVATE_NORMAL_MODEL_SOURCE_PENDING_FRESH_PUBLIC_COMPLETION'
 def verify(env=os.environ):
+    if env.get("ALFA_SHADOW_ECONOMIC_MODE")=="CONTINUOUS":
+        from epoch_entry import verify as successor
+        return successor(env)
     g=connect(env,'readonly');cp,n,seal=sink.pf.consistent(g,g.s);ct=g.payloads[cp.head];p=ct['prior']
     e.ok(p['ordinal']>0 and p['ordinal']+1==n,'HOLD_NO_ECONOMIC_RECORD')
     # Independently reconfirm up to three immutable consecutive normal private commits. D coverage is private
