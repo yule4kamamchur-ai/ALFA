@@ -1,0 +1,69 @@
+name: ALFA private source receipt read-only diagnostic
+'on':
+  pull_request:
+    paths:
+      - '.github/workflows/alfa-private-segment-get-diagnostic.yml'
+      - 'ops/segment_checkpoint/alfa_stage1_*.py'
+      - 'test_alfa_stage1_get_diagnostic.py'
+  workflow_dispatch:
+    inputs:
+      reviewed_head:
+        description: Independently reviewed protected main diagnostic SHA
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: alfa-private-segment-diagnostic-${{ github.event_name }}-${{ github.event.pull_request.number || 'single' }}
+  cancel-in-progress: false
+jobs:
+  offline:
+    if: >-
+      github.repository == 'yule4kamamchur-ai/ALFA' && github.repository_id == '1503999681' &&
+      (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify diagnostic offline
+        run: python3 -B -m unittest -q test_alfa_stage1_get_diagnostic
+  read-only:
+    needs: offline
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.actor_id == '286479969' && github.triggering_actor == github.actor &&
+      github.repository == 'yule4kamamchur-ai/ALFA' && github.repository_id == '1503999681' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.event.repository.private == false && github.run_attempt == 1 && github.sha == inputs.reviewed_head
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    environment: shadow-log-solo-delivery
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Obtain temporary private read-only credential
+        id: private_read
+        uses: actions/create-github-app-token@29824e69f54612133e76f7eaac726eef6c875baf
+        with:
+          app-id: ${{ vars.ALFA_SHADOW_APP_ID }}
+          private-key: ${{ secrets.ALFA_SHADOW_APP_PRIVATE_KEY }}
+          owner: yule4kamamchur-ai
+          repositories: ALFA-SHADOW-LOG
+          permission-contents: read
+      - name: Return bounded read-only stage and reason only
+        env:
+          ALFA_SEGMENT_EPOCH_PINS: ${{ secrets.ALFA_SEGMENT_EPOCH_PINS }}
+          PRIVATE_READ_TOKEN: ${{ steps.private_read.outputs.token }}
+          READ_INSTALLATION_ID: ${{ steps.private_read.outputs.installation-id }}
+          PUBLIC_READ_TOKEN: ${{ github.token }}
+          REVIEWED_HEAD: ${{ inputs.reviewed_head }}
+        run: python3 -I -B ops/segment_checkpoint/alfa_stage1_diag_entry.py
