@@ -34,3 +34,8 @@ jobs:
       - name: Synthetic-only chronological validation and optimizer smoke tests
         run: |
           "$RUNNER_TEMP/alfa-research/bin/python" -m unittest -v research.test_quality research.test_residual_veto research.test_alfa_limit_replay_v4 research.test_relative_execution_study research.test_alt_trend_research
+      - name: Verify detached MEXC snapshot observer (fixtures only; no scanner)
+        working-directory: research/market_rest_observer_off
+        run: |
+          python -B -m unittest -v test_alfa_market_observer
+          python -B verify_native_parity.py ../../mexc_microstructure_v164.py
