@@ -48,6 +48,69 @@ class T(unittest.TestCase):
             return status,obj,link
         self.assertEqual(self.one(w,pr=priv),('WITNESS','WITNESS_PAGE','HOLD_PAGINATION'))
         self.assertEqual(w.writes,[])
+    def test_empty_lookahead_matrix_sanitized_and_no_writes(self):
+        w=Wire();one=w.link
+        cases=[(200,[],one(1,'last'),'PASS_LAST_PAGE_1_EMPTY'),
+               (200,[],', '.join(one(1,r) for r in ['prev','last','first']),'PASS_LAST_PAGE_1_EMPTY'),
+               (200,[],one(1,'first'),'PASS'),(200,[],'','PASS'),
+               (200,[],one(2,'last'),'HOLD_LOOKAHEAD_LAST_AFTER_ONE'),
+               (200,[],one(2,'first'),'HOLD_LOOKAHEAD_REL_NOT_ONE'),
+               (200,[],one(2,'prev'),'HOLD_LOOKAHEAD_REL_NOT_ONE'),
+               (200,[],one(1,'next'),'HOLD_LOOKAHEAD_NEXT'),
+               (200,[],one(2,'next'),'HOLD_LOOKAHEAD_NEXT'),
+               (200,[{}],one(1,'last'),'HOLD_LOOKAHEAD_NONEMPTY'),
+               (200,[{},{}],one(1,'last'),'HOLD_LOOKAHEAD_NONEMPTY'),
+               (200,{},one(1,'last'),'HOLD_LOOKAHEAD_BODY_TYPE'),
+               (200,None,'','HOLD_LOOKAHEAD_BODY_TYPE'),
+               (206,[],one(1,'last'),'SCHEMA_ERROR'),
+               (200,[],one(1,'last')+','+one(1,'last'),'HOLD_PAGINATION'),
+               (200,[],one(1,'last').replace('api.github.com','example.invalid'),'HOLD_PAGINATION'),
+               (200,[],one(1,'last').replace('per_page=1','per_page=1&extra='),'HOLD_PAGINATION'),
+               (200,[],one(1,'last').replace('per_page=1','per_page=1&per_page='),'HOLD_PAGINATION'),
+               (200,[],one(1,'last').replace('per_page=1','per_page=2'),'HOLD_PAGINATION'),
+               (200,[],one(1,'last').replace('page=1>','page=01>'),'HOLD_PAGINATION')]
+        for status,body,link,expected in cases:
+            with self.subTest(expected=expected):
+                observed=[]
+                def get(path):
+                    if path.endswith('/comments?per_page=1&page=2'):
+                        observed.append('tail');return status,body,link
+                    if '/comments/' in path:observed.append('by-id')
+                    return w.lane('GET',path)
+                outcome=self.one(w,pr=get)
+                self.assertEqual(outcome[-1],expected)
+                if expected.startswith('PASS'):self.assertEqual(observed,['tail','by-id','tail'])
+                else:self.assertEqual(outcome[:2],('WITNESS','WITNESS_PAGE'))
+                self.assertEqual(w.writes,[])
+    def test_redundant_last_must_be_stable_and_by_id_must_agree(self):
+        for change in ('repeated_row','different_shape','by_id','unset_baseline','surplus_first_header'):
+            with self.subTest(change=change):
+                w=Wire();kc=0
+                def get(p):
+                    nonlocal kc
+                    status,b,l=w.lane('GET',p)
+                    if p.endswith('/comments?per_page=1&page=2'):
+                        kc+=1;l=w.link(1,'last')
+                        if kc==2 and change=='different_shape':l=''
+                        if kc==2 and change=='repeated_row':b=[w.comments[0]]
+                    elif '/comments/' in p and change=='by_id':b={**b,'updated_at':'not-a-timestamp'}
+                    elif p.endswith('/comments?per_page=1&page=1'):
+                        if change=='unset_baseline':b=[]
+                        if change=='surplus_first_header':l=w.link(1,'last')
+                    return status,b,l
+                self.assertFalse(self.one(w,pr=get)[-1].startswith('PASS'));self.assertFalse(w.writes)
+    def test_writer_contract_redundant_last_exactly_one_fake_insert_and_readback(self):
+        w=Wire();og=w.get
+        def get(p):
+            b,l=og(p)
+            if p.endswith('/comments?per_page=1&page=2') and b==[]:l+=', '+w.link(1,'last')
+            return b,l
+        w.get=get
+        self.assertTrue(w.execute().startswith('PRIVATE_SEGMENT_INITIAL'))
+        before=list(w.writes);self.assertIn('CONFIRMED',w.execute(ro=True))
+        self.assertEqual(w.writes,before)
+        with self.assertRaises(f.Hold):w.execute()
+        self.assertEqual(w.writes,before)
     def test_reject_paths_outside_immutable_or_bounded_scope(self):
         for path,public in [('/graphql',False),('/repos/other/repo',True),(f.BASE+'/issues/1',False),(f.BASE+'/git/refs',False),(f.gp.SBASE+'/actions/runs/999',True),(f.gp.SBASE+'/compare/'+'.'*41,True)]:
             with self.assertRaises(Exception):route(path,public,99)
