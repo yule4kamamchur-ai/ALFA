@@ -43,6 +43,7 @@ class CycleAudit:
         self.private = _PRIVATE.get()
         self.counts = Counter({k:0 for k in ('symbols','fresh_quotes','missing_fresh_quotes','trade_count_observed','trade_count_missing','executable_size_unavailable','closed_m1_observed','closed_m1_missing','raw_candidates')})
         self.raw_reasons = Counter()
+        self.trade_count_missing_reasons = Counter()
         self.targets = []
         self.raw = []
         self.market = {}
@@ -57,7 +58,13 @@ class CycleAudit:
                  0 <= self.now-q <= 60000 and _num(bid) and _num(ask) and 0 < bid <= ask)
         self.counts['fresh_quotes' if fresh else 'missing_fresh_quotes'] += 1
         # Current flow collector saves imbalance, not absolute executable size.
-        self.counts['trade_count_observed' if type(flow.get('trade_count')) is int else 'trade_count_missing'] += 1
+        if type(flow.get('trade_count')) is int:
+            self.counts['trade_count_observed'] += 1
+        else:
+            self.counts['trade_count_missing'] += 1
+            reason = ('DEALS_REQUEST_OR_PARSE_ERROR' if flow.get('deals_error')
+                      else 'NO_FRESH_VALID_TRADE_WINDOW')
+            self.trade_count_missing_reasons[reason] += 1
         self.counts['executable_size_unavailable'] += 1
         self.counts['closed_m1_observed' if series[0] else 'closed_m1_missing'] += 1
         if self.private is not None:
@@ -133,4 +140,11 @@ class CycleAudit:
         return dict(version=VERSION,asof_ts=self.now,status='INCOMPLETE' if self.errors else 'OBSERVED',
             **dict(self.counts),route_status_counts=dict(route_counts),raw_dispositions=dict(self.raw_reasons),
             target_count=len(self.targets),target_outcomes=dict(outcomes),pool_count=len(pool),
-            admitted_count=len(selected),private_persistence='NOT_CONFIGURED',observer_errors=self.errors)
+            admitted_count=len(selected),
+            # This immutable scan is persisted before any external delivery/readback.
+            # Do not infer success or configuration from capture or environment flags.
+            private_persistence='NOT_OBSERVED_BY_SCANNER',
+            private_persistence_scope='EXTERNAL_POST_PERSIST_DELIVERY',
+            trade_count_missing_reasons=dict(self.trade_count_missing_reasons),
+            executable_size_status='NOT_COLLECTED_AS_EXECUTABLE_SIZE',
+            observer_errors=self.errors)

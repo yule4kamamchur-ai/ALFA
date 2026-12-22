@@ -108,7 +108,9 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(coverage['symbols'],7)
             self.assertEqual(coverage['fresh_quotes'],7)
             self.assertEqual(coverage['executable_size_unavailable'],7)
-            self.assertEqual(coverage['private_persistence'],'NOT_CONFIGURED')
+            self.assertEqual(coverage['private_persistence'],'NOT_OBSERVED_BY_SCANNER')
+            self.assertEqual(coverage['private_persistence_scope'],'EXTERNAL_POST_PERSIST_DELIVERY')
+            self.assertEqual(coverage['executable_size_status'],'NOT_COLLECTED_AS_EXECUTABLE_SIZE')
             self.assertEqual(first['main_summary']['relative_research']['mode'],'OBSERVATION_ONLY')
             self.assertIn('prepared',first['main_summary']['relative_research'])
             observed=first['main_summary']['alt_trend_research']
@@ -832,6 +834,19 @@ class DecisionCoverageTests(unittest.TestCase):
         self.assertIsNone(trace[0]['market']['LINK_USDT']['executable_size'])
         self.assertEqual((candidates,opts),before)
         self.assertEqual(result['trade_count_missing'],1)
+        self.assertEqual(result['trade_count_missing_reasons'],{'NO_FRESH_VALID_TRADE_WINDOW':1})
+
+    def test_trade_count_missing_reasons_and_valid_zero(self):
+        from alfa_decision_audit import CycleAudit
+        audit=CycleAudit(100)
+        for sym,flow in [('A',{'deals_error':'HTTPError'}),('B',{}),('C',{'trade_count':0})]:
+            audit.symbol(sym,{},[[],[],[],[],[]],flow)
+        result=audit.finish({},[],[],[],[],[])
+        self.assertEqual(result['trade_count_missing_reasons'],
+                         {'DEALS_REQUEST_OR_PARSE_ERROR':1,'NO_FRESH_VALID_TRADE_WINDOW':1})
+        self.assertEqual(result['trade_count_observed'],1)
+        self.assertEqual(result['trade_count_missing'],2)
+        self.assertEqual(result['private_persistence'],'NOT_OBSERVED_BY_SCANNER')
 
     def test_observation_failure_does_not_change_trade_decisions(self):
         from alfa_decision_audit import CycleAudit
