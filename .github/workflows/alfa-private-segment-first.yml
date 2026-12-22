@@ -1,0 +1,130 @@
+name: ALFA private observation segment first receipt
+'on':
+  workflow_dispatch:
+    inputs:
+      reviewed_head:
+        description: Independently reviewed public ALFA main SHA
+        type: string
+        required: true
+      source_commit:
+        description: Approved immutable ordinary public alfa-runtime SHA
+        type: string
+        required: true
+      source_run_id:
+        description: Approved ordinary public ALFA PAPER run ID
+        type: string
+        required: true
+  pull_request:
+    paths:
+      - '.github/workflows/alfa-private-segment-first.yml'
+      - 'ops/segment_checkpoint/**'
+      - 'test_alfa_private_segment_first.py'
+permissions: {}
+concurrency:
+  group: alfa-private-segment-first-${{ github.event_name }}-${{ github.event.pull_request.number || 'single' }}
+  cancel-in-progress: false
+jobs:
+  offline:
+    if: >-
+      github.repository == 'yule4kamamchur-ai/ALFA' && github.repository_id == '1503999681' &&
+      (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Offline only no private environment
+        run: python3 -B -m unittest -v test_alfa_private_segment_first
+  first:
+    needs: offline
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.actor_id == '286479969' && github.triggering_actor == github.actor &&
+      github.repository == 'yule4kamamchur-ai/ALFA' && github.repository_id == '1503999681' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.event.repository.private == false && github.run_attempt == 1 && github.sha == inputs.reviewed_head
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    environment: shadow-log-solo-delivery
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Short-lived refs credential for one private repository
+        id: refs
+        uses: actions/create-github-app-token@29824e69f54612133e76f7eaac726eef6c875baf
+        with:
+          app-id: ${{ vars.ALFA_SHADOW_APP_ID }}
+          private-key: ${{ secrets.ALFA_SHADOW_APP_PRIVATE_KEY }}
+          owner: yule4kamamchur-ai
+          repositories: ALFA-SHADOW-LOG
+          permission-contents: write
+      - name: Short-lived witness credential for one private repository
+        id: witness
+        uses: actions/create-github-app-token@29824e69f54612133e76f7eaac726eef6c875baf
+        with:
+          app-id: ${{ vars.ALFA_SHADOW_APP_ID }}
+          private-key: ${{ secrets.ALFA_SHADOW_APP_PRIVATE_KEY }}
+          owner: yule4kamamchur-ai
+          repositories: ALFA-SHADOW-LOG
+          permission-contents: read
+      - name: Fixed reviewed operation; never emit private artifacts or identifiers
+        env:
+          ALFA_SEGMENT_EPOCH_PINS: ${{ secrets.ALFA_SEGMENT_EPOCH_PINS }}
+          PRIVATE_WITNESS_TOKEN: ${{ steps.witness.outputs.token }}
+          WITNESS_INSTALLATION_ID: ${{ steps.witness.outputs.installation-id }}
+          PUBLIC_SOURCE_READ_TOKEN: ${{ github.token }}
+          REVIEWED_HEAD: ${{ inputs.reviewed_head }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          PRIVATE_REF_TOKEN: ${{ steps.refs.outputs.token }}
+          WRITER_INSTALLATION_ID: ${{ steps.refs.outputs.installation-id }}
+          STAGE1_MODE: first
+        run: python3 -I -B ops/segment_checkpoint/first_writer.py
+  recover:
+    needs: [offline, first]
+    if: >-
+      always() && needs.offline.result == 'success' && (needs.first.result == 'success' || needs.first.result == 'failure') && github.event_name == 'workflow_dispatch' && github.actor_id == '286479969' && github.triggering_actor == github.actor &&
+      github.repository == 'yule4kamamchur-ai/ALFA' && github.repository_id == '1503999681' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.event.repository.private == false && github.run_attempt == 1 && github.sha == inputs.reviewed_head
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    environment: shadow-log-solo-delivery
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Short-lived witness credential for one private repository
+        id: witness
+        uses: actions/create-github-app-token@29824e69f54612133e76f7eaac726eef6c875baf
+        with:
+          app-id: ${{ vars.ALFA_SHADOW_APP_ID }}
+          private-key: ${{ secrets.ALFA_SHADOW_APP_PRIVATE_KEY }}
+          owner: yule4kamamchur-ai
+          repositories: ALFA-SHADOW-LOG
+          permission-contents: read
+      - name: Fixed reviewed operation; never emit private artifacts or identifiers
+        env:
+          ALFA_SEGMENT_EPOCH_PINS: ${{ secrets.ALFA_SEGMENT_EPOCH_PINS }}
+          PRIVATE_WITNESS_TOKEN: ${{ steps.witness.outputs.token }}
+          WITNESS_INSTALLATION_ID: ${{ steps.witness.outputs.installation-id }}
+          PUBLIC_SOURCE_READ_TOKEN: ${{ github.token }}
+          REVIEWED_HEAD: ${{ inputs.reviewed_head }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          WRITER_INSTALLATION_ID: ${{ steps.witness.outputs.installation-id }}
+          STAGE1_MODE: read-only
+        run: python3 -I -B ops/segment_checkpoint/first_writer.py
