@@ -7,6 +7,15 @@ on:
         required: false
         default: false
         description: Verify exact public signed pair and compute isolated in-memory model proposal
+      approve_public_evidence_export:
+        type: boolean
+        required: false
+        default: false
+        description: Export exact verified public signature evidence only; no model or signer
+      reviewed_evidence_build:
+        type: string
+        required: false
+        description: Exact independently reviewed evidence exporter branch SHA
       reviewed_pair_build:
         type: string
         required: false
@@ -21,7 +30,7 @@ permissions:
   contents: read
 jobs:
   offline:
-    if: github.event_name != 'workflow_dispatch' || !inputs.approve_exact_pair_dryrun
+    if: github.event_name != 'workflow_dispatch' || (!inputs.approve_exact_pair_dryrun && !inputs.approve_public_evidence_export)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -32,11 +41,11 @@ jobs:
         with:
           python-version: '3.12'
       - name: Verify local ALFA entry point and persistence on generated fixtures
-        run: python3 -m unittest -v test_alfa_runtime test_alfa_mexc_depth_layout test_alfa_target10_adaptive test_alfa_target10_shadow test_alfa_shadow_transport test_alfa_weak_route_paper test_alfa_alt_trend_pilot test_alfa_paper_entry_guards_cat_a test_target10_pair_dryrun
+        run: python3 -m unittest -v test_alfa_runtime test_alfa_mexc_depth_layout test_alfa_target10_adaptive test_alfa_target10_shadow test_alfa_shadow_transport test_alfa_weak_route_paper test_alfa_alt_trend_pilot test_alfa_paper_entry_guards_cat_a test_target10_pair_dryrun test_export_public_pair_evidence
 
   signed_pair_dryrun:
     if: >-
-      github.event_name == 'workflow_dispatch' && inputs.approve_exact_pair_dryrun &&
+      github.event_name == 'workflow_dispatch' && inputs.approve_exact_pair_dryrun && !inputs.approve_public_evidence_export &&
       github.repository == 'yule4kamamchur-ai/ALFA' && github.repository_id == '1503999681' &&
       github.event.repository.private == false &&
       github.ref == 'refs/heads/research/target10-signed-pair-dryrun-20261223' &&
@@ -63,3 +72,42 @@ jobs:
           export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1 GIT_ASKPASS=/bin/false
           timeout 120s git clone --quiet --filter=blob:none --no-checkout --depth=64 --single-branch --branch alfa-runtime https://github.com/yule4kamamchur-ai/ALFA.git "$RUNNER_TEMP/alfa-source-proof" >/dev/null 2>&1 || { echo HOLD_PUBLIC_SOURCE_FETCH; exit 3; }
           python3 -B target10_pair_dryrun.py
+
+  public_signed_evidence_export:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.approve_public_evidence_export && !inputs.approve_exact_pair_dryrun &&
+      github.repository == 'yule4kamamchur-ai/ALFA' && github.repository_id == '1503999681' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/research/target10-signed-pair-dryrun-20261223' &&
+      github.actor_id == '286479969' && github.triggering_actor == github.actor &&
+      github.run_attempt == 1 && github.sha == inputs.reviewed_evidence_build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Export exact public signed evidence with native repository read token
+        shell: bash
+        env:
+          APPROVE_PAIR_EVIDENCE_EXPORT: ${{ inputs.approve_public_evidence_export }}
+          REVIEWED_EVIDENCE_BUILD: ${{ inputs.reviewed_evidence_build }}
+          ALFA_EVIDENCE_READ_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_EVIDENCE_BUILD" =~ ^[a-f0-9]{40}$ && "$(git rev-parse HEAD)" == "$REVIEWED_EVIDENCE_BUILD" ]]
+          unset GH_TOKEN GITHUB_TOKEN ALFA_SOURCE_READ_TOKEN
+          python3 -B export_public_pair_evidence.py
+      - name: Publish only verified public hash receipt evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: alfa-signed-public-pair-evidence-v1
+          path: '${{ runner.temp }}/alfa-signed-public-evidence/signed-pair.json'
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: false
+          include-hidden-files: false

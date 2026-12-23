@@ -57,7 +57,7 @@ class Pair(unittest.TestCase):
         with patch.object(d,'preflight',side_effect=v.Hold('missing proof')),patch.object(d.economic,'propose') as propose:
             with self.assertRaises(v.Hold):d.dry_run('source','a'*40)
             propose.assert_not_called()
-        job=(Path(__file__).parent/'.github/workflows/alfa-ci.yml').read_text().split('  signed_pair_dryrun:\n')[1]
+        job=(Path(__file__).parent/'.github/workflows/alfa-ci.yml').read_text().split('  signed_pair_dryrun:\n')[1].split('  public_signed_evidence_export:\n')[0]
         for forbidden in ('id-token: write','attestations: write','secrets.','environment:','actions/attest','alfa_runtime.py','upload-artifact','GITHUB_OUTPUT','contents: write'):
             self.assertNotIn(forbidden,job)
         self.assertIn(d.BRANCH,job);self.assertIn('persist-credentials: false',job)
