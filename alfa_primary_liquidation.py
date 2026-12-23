@@ -101,7 +101,7 @@ def tier(f,q,side):
     require(0<=mmr<imr<=1)
     return level,mmr,imr,1/imr
 
-def verify(candidate,z,lev,now,price_cost,funding):
+def verify(candidate,z,lev,now,price_cost,funding,*,primary_leverage_cap=5):
     """Return (reason, public planning evidence). Never infer a missing venue field.
     Stress fair basis uses observed adverse mark/executable spread; costs use the
     existing native fee, slip, funding reserve on the stressed exit (no double
@@ -119,7 +119,9 @@ def verify(candidate,z,lev,now,price_cost,funding):
         require(qty==q*cs and dec(z['contract_size'])==cs and dec(z['contract_step'])==step and q%step==0 and minq<=maxq and minq<=limitq)
         if q<minq or q>maxq or candidate['order_type']=='LIMIT' and q>limitq:return RISK,None
         lo=dec(f['minLeverage']);hi=dec(f['maxLeverage']);country=dec(f['countryConfigContractMaxLeverage'],zero=True)
-        require(lo<=hi and (country==0 or country>=lo) and L<=5)
+        require(type(primary_leverage_cap) is int and primary_leverage_cap in (5,10))
+        require(lo<=hi and (country==0 or country>=lo) and L<=primary_leverage_cap)
+        if primary_leverage_cap==10:require(L==L.to_integral_value())
         if L<lo or L>hi or country and L>country:return RISK,None
         side=candidate['side'];require(type(side) is int and side in (-1,1))
         t=tier(f,q,side)
