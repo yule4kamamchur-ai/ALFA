@@ -18,6 +18,17 @@ def drain_legacy_pending(memory,now):
             memory[key+'_active']=None
 
 
+def _displayed_option_reason(best):
+    # Final actual-attempt result takes precedence over preview eligibility.
+    # Do not borrow a route-level reason from another geometrical variant.
+    if best.get('final_admission_status')=='REJECTED' and best.get('final_admission_reason'):
+        return best['final_admission_reason']
+    if best.get('reason'):return best['reason']
+    if best.get('eligible') and best.get('final_admission_status') not in ('ADMITTED','NOT_EVALUATED'):
+        return 'V168_NOT_SELECTED'
+    return None
+
+
 def publish(sc,state,memory):
     """Publish only the selected account, even when it is empty or fails.
     Group cards are display groupings, not allocations. All active assets remain visible.
@@ -82,8 +93,8 @@ def publish(sc,state,memory):
             if opts:
                 best=max(opts,key=lambda o:(bool(o.get('eligible')),bool(o.get('money_ok')),tuple(o.get('decision_rank') or decision.option_rank(o)),-float(o.get('barrier_strength') or 0),-float(o.get('barriers') or 0)))
                 row['v168_best_potential']=best
-                if best.get('reason'):row['rejection_codes']=[best['reason']]
-                elif best.get('eligible'):row['rejection_codes']=['V168_NOT_SELECTED']
+                reason=_displayed_option_reason(best)
+                if reason:row['rejection_codes']=[reason]
             if not row['rejection_codes'] and d.get('entry_routes') and all(v=='DATA_UNAVAILABLE' for v in d['entry_routes'].values()):
                 row['reason_ua']='Недостатньо свіжих даних для перевірки маршрутів'
                 row['rejection_codes']=['ST_DATA_UNAVAILABLE']

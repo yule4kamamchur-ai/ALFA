@@ -110,7 +110,7 @@ class CycleAudit:
         self.targets.append((raw_id,candidate,option))
 
     @_safe
-    def finish(self, diag, pool, available, after_gate, after_pressure, selected, *, after_pilot=None, pilot_reasons=None):
+    def finish(self, diag, pool, available, after_gate, after_pressure, selected, *, after_pilot=None, pilot_reasons=None, final_rejections=None):
         if after_pilot is None:after_pilot=after_pressure
         pilot_reasons=pilot_reasons or {}
         pools = [set(map(id, x)) for x in (pool,available,after_gate,after_pressure,after_pilot,selected)]
@@ -120,13 +120,22 @@ class CycleAudit:
         for i,(raw,c,o) in enumerate(self.targets,1):
             ident = id(c)
             if ident in pools[5]: reason='ADMITTED'
-            elif ident in pools[4]: reason='NOT_SELECTED'
+            elif ident in pools[4]: reason=(final_rejections or {}).get(ident,'NOT_SELECTED')
             elif ident in pools[3]: reason=pilot_reasons.get(ident,'ALFA_ALT_TREND_CONTEXT_UNAVAILABLE')
             elif ident in pools[2]: reason='BTC_PRESSURE_FILTER'
             elif ident in pools[1]: reason='SIGNAL_GATE_FILTER'
             elif ident in pools[0]: reason='ADMISSION_UNAVAILABLE'
             else: reason=str(o.get('reason') or 'NOT_ELIGIBLE')
             outcomes[reason] += 1
+            if final_rejections is not None:
+                # Published option fields are observational only, appended AFTER
+                # final selection. Keep legacy preview rank/eligible unchanged.
+                o['preview_eligible']=bool(o.get('eligible'))
+                o['final_admission_status']=('ADMITTED' if ident in pools[5] else
+                    'REJECTED' if ident in pools[4] and ident in final_rejections else
+                    'NOT_SELECTED' if ident in pools[4] else 'NOT_EVALUATED')
+                o['final_admission_reason']=reason if o['final_admission_status']=='REJECTED' else None
+                o['final_eligible']=True if o['final_admission_status']=='ADMITTED' else False if o['final_admission_status']=='REJECTED' else None
             if self.private is not None:
                 sym=c.get('symbol')
                 detail.append(dict(id=f'{self.now}:{sym}:target:{i}',raw_id=f'{self.now}:{sym}:raw:{raw}' if raw else None,
