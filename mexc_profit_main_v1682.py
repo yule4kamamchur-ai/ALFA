@@ -6,7 +6,7 @@ import mexc_universe_v1718 as universe
 import mexc_asset_dna_v171 as dna
 from mexc_risk_v172 import REFERENCE_BALANCE, REFERENCE_MAX_RISK
 from mexc_paper_session_reset import session_history
-from mexc_profit_v168 import PROFILE, MIN_RISK, MAX_RISK, MIN_TP, budget, positions, rows, MAX_POSITIONS, MAX_UNPROTECTED, locked_profit, POSITION_MARGIN, TRADE_RISK, COLLATERAL_SLOTS, INITIAL_BALANCE, PORTFOLIO_RISK, MIN_LEVERAGE, MAX_LEVERAGE, RISK_SCALE, recorded_scale, compatible_reservation, REFERENCE_MIN_TP, position_margin_limit, target10_enabled, TARGET10_NET_TP
+from mexc_profit_v168 import PROFILE, MIN_RISK, MAX_RISK, MIN_TP, budget, positions, rows, MAX_POSITIONS, MAX_UNPROTECTED, locked_profit, POSITION_MARGIN, TRADE_RISK, COLLATERAL_SLOTS, INITIAL_BALANCE, PORTFOLIO_RISK, MIN_LEVERAGE, MAX_LEVERAGE, RISK_SCALE, recorded_scale, compatible_reservation, REFERENCE_MIN_TP, position_margin_limit, target10_enabled, TARGET10_NET_TP, PRIMARY_MIN_NET_TP, PRIMARY_ADAPTIVE_MARGIN, PRIMARY_ALLOCATION_MODE
 
 GROUPS=(('oil','OIL'),('cm','CRYPTO'),('metal','METAL'))
 
@@ -27,7 +27,10 @@ def publish(sc,state,memory):
     state['main_profile']=PROFILE
     state['slot_layout']='V172_MULTI_POSITION'  # retain dashboard contract, two unprotected risks, multiple protected OPENs
     state['main_policy']={'reference_balance_usdt':REFERENCE_BALANCE,'reference_max_risk_usdt':REFERENCE_MAX_RISK,'min_risk_usd':MIN_RISK,'max_risk_usd':TRADE_RISK,'portfolio_risk_usdt':PORTFOLIO_RISK,'risk_scale':RISK_SCALE,'min_net_tp_usd':dna.MIN_TP if dna.enabled() else MIN_TP,'reference_min_net_tp_usd':dna.MIN_TP if dna.enabled() else MIN_TP,'reference_target_risk_usd':dna.RISK_TARGET if dna.enabled() else None,'target_risk_usd':None,'sizing_policy':'FIXED_100_RISK_CEILING','strict_risk':dna.strict_risk() if dna.enabled() else False,'max_leverage':MAX_LEVERAGE,'min_leverage':MIN_LEVERAGE,'max_unprotected':MAX_UNPROTECTED,'collateral_slots':COLLATERAL_SLOTS,'max_positions':MAX_POSITIONS,'position_margin_usdt':position_margin_limit(),'initial_balance_usdt':INITIAL_BALANCE,'trade_allocation_usdt':position_margin_limit()}
-    if target10_enabled():state['main_policy'].update(actual_min_net_tp_usd=TARGET10_NET_TP,allocation_mode='FLEX_COLLATERAL_TARGET10')
+    if target10_enabled():state['main_policy'].update(actual_min_net_tp_usd=TARGET10_NET_TP,allocation_mode='EXPERIMENTAL_MARGIN_CONFLICT_HOLD')
+    else:state['main_policy'].update(actual_min_net_tp_usd=PRIMARY_MIN_NET_TP,actual_min_net_rr=1.93,
+        allocation_mode=PRIMARY_ALLOCATION_MODE,position_margin_usdt=PRIMARY_ADAPTIVE_MARGIN,
+        trade_allocation_usdt=PRIMARY_ADAPTIVE_MARGIN,collateral_slots=None)
     summary=state.get('parallel_v164',{}).get('accounts',{}).get(PROFILE,{})
     book=memory.get('parallel_v164',{}).get('books',{}).get(PROFILE,{})
     now=state['updated_ts']; valid=summary.get('mode')=='PAPER_SEPARATE_ACCOUNT' and summary.get('asof_ts')==now
@@ -62,7 +65,7 @@ def publish(sc,state,memory):
     cap=budget(book)
     state['main_policy']['initial_balance_usdt']=cap['initial_balance_usdt']
     state['defaults']={'deposit_usdt':cap['deposit_usdt'],'risk_pct':100*PORTFOLIO_RISK/REFERENCE_BALANCE,'max_leverage':MAX_LEVERAGE,'min_leverage':MIN_LEVERAGE,'position_margin_usdt':position_margin_limit(),'max_positions':MAX_POSITIONS}
-    state['portfolio']={**cap,'risk_policy':'V168_TWO_RISK_SLOTS','allocation':'TWO_UNPROTECTED_ASSETS','used_risk_usd':summary.get('reserved_usdt') if valid else None,'used_notional_usd':summary.get('reserved_notional_usdt') if valid else None,'margin_used_usdt':summary.get('margin_used_usdt') if valid else None,'open_count':len(active),'free_slots':summary.get('free_slots',0) if valid else 0,'protected_count':summary.get('protected_count',0) if valid else 0,'unprotected_count':summary.get('unprotected_count',len(active)) if valid else len(active),'free_margin_usdt':summary.get('free_margin_usdt') if valid else None,'status':('OVER_CAP' if summary.get('over_cap') else 'OK') if valid else 'ERROR'}
+    state['portfolio']={**cap,'allocation_mode':state['main_policy'].get('allocation_mode'),'collateral_slots':state['main_policy'].get('collateral_slots'),'risk_policy':'V168_TWO_RISK_SLOTS','allocation':'TWO_UNPROTECTED_ASSETS','used_risk_usd':summary.get('reserved_usdt') if valid else None,'used_notional_usd':summary.get('reserved_notional_usdt') if valid else None,'margin_used_usdt':summary.get('margin_used_usdt') if valid else None,'open_count':len(active),'free_slots':summary.get('free_slots',0) if valid else 0,'protected_count':summary.get('protected_count',0) if valid else 0,'unprotected_count':summary.get('unprotected_count',len(active)) if valid else len(active),'free_margin_usdt':summary.get('free_margin_usdt') if valid else None,'status':('OVER_CAP' if summary.get('over_cap') else 'OK') if valid else 'ERROR'}
     for row in state['instruments']:
         sym=row['symbol']; a=by_sym.get(sym); d=diag.get(sym,{})
         # Strip old trade/idea fields and never expose a legacy READY or position.

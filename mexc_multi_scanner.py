@@ -290,8 +290,10 @@ def _validate_live_ticker(ticker, quote_ts):
     return min(stamp, quote_ts)
 
 
-def fetch_contract_ticks(fetcher=_http_json, contract_specs=None) -> dict[str, float]:
+def fetch_contract_ticks(fetcher=_http_json, contract_specs=None, liquidation_specs=None) -> dict[str, float]:
+    from alfa_primary_liquidation import capture_detail, required_fields_present, DETAIL_SOURCE, COUNTRY_SOURCE
     payload = fetcher(f"{MEXC_BASE}/api/v1/contract/detail")
+    received=int(time.time()*1000)
     rows = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(rows, list):
         return {}
@@ -302,12 +304,29 @@ def fetch_contract_ticks(fetcher=_http_json, contract_specs=None) -> dict[str, f
         if sym and contract_specs is not None:
             spec=portfolio_intel.contract_spec(row)
             if spec is not None: contract_specs[sym]=spec
+        if sym and liquidation_specs is not None and sym in {x['symbol'] for x in INSTRUMENTS}:
+            liquidation_specs[sym]=capture_detail(row,received,DETAIL_SOURCE)
         if sym and unit:
             try:
                 val = float(unit)
                 if math.isfinite(val) and val > 0:
                     out[sym] = val
             except (TypeError, ValueError):
+                pass
+    # One documented public fallback only if core detail lacked risk metadata.
+    # Failure is unknown for NEW admission, not a failure of existing management.
+    if liquidation_specs is not None:
+        missing={x['symbol'] for x in INSTRUMENTS if not required_fields_present(liquidation_specs.get(x['symbol']))}
+        if missing:
+            try:
+                alt=fetcher(f"{MEXC_BASE}{COUNTRY_SOURCE}")
+                t=int(time.time()*1000);rows=alt.get("data") if isinstance(alt,dict) else None
+                if isinstance(rows,list):
+                    for row in rows:
+                        if isinstance(row,dict) and row.get('symbol') in missing:
+                            sym=row['symbol'];m=capture_detail(row,t,COUNTRY_SOURCE)
+                            if required_fields_present(m):liquidation_specs[sym]=m
+            except Exception:
                 pass
     return out
 
@@ -1184,7 +1203,7 @@ def _advance_single_slot(
                     **({target10_adaptive.COHORT:adaptive_cohort} if adaptive_cohort is not None else {}),
                     **({target10_audit.OBS:target10_observation} if target10_observation is not None else {}),
                     "phase": "PENDING_LIMIT" if pending else "OPEN",
-                    **{k:pick[k] for k in ("alpha_profile","alpha_exit_policy","alpha_limit_strict","v167_route","v167_expected","v168_tp_band","v168_barrier_count","v168_barrier_class","v1684_policy","v1684_predicted_tp","v1684_raw_tp","setup_timeframe","v1685_features","v1686_zone","v1686_target_zone","v1688_projection","target_kind","v171_runner","v171_asset_class","v171_entry","v178_origin","v178_context","v1713_policy","v177_two_step_limit","v177_limit_stage","v177_distal_entry","v177_prox_entry","v177_prox_risk","v177_repriced_ts","v177_reversal_risk","v177_reversal_risk_ts") if k in pick},
+                    **{k:pick[k] for k in ("alpha_profile","alpha_exit_policy","alpha_limit_strict","v167_route","v167_expected","v168_tp_band","v168_barrier_count","v168_barrier_class","v1684_policy","v1684_predicted_tp","v1684_raw_tp","setup_timeframe","v1685_features","v1686_zone","v1686_target_zone","v1688_projection","target_kind","primary_target_origin","primary_target_frozen","v171_runner","v171_asset_class","v171_entry","v178_origin","v178_context","v1713_policy","v177_two_step_limit","v177_limit_stage","v177_distal_entry","v177_prox_entry","v177_prox_risk","v177_repriced_ts","v177_reversal_risk","v177_reversal_risk_ts") if k in pick},
                     "placed_ts":now_ms,"processed_until_ts":now_ms,"expires_ts":min(now_ms+int(pick.get("limit_ttl_min") or 8)*60000,((pick.get("v167_expected") or {}).get("v180_activation") or {}).get("expires_ts",now_ms+int(pick.get("limit_ttl_min") or 8)*60000)),
                     "stop_effective_ts":now_ms,"quality":"OBSERVED_M1",
                     "alignment_tier":pick.get("alignment_tier"),"risk_multiplier":pick.get("risk_multiplier"),
@@ -1477,7 +1496,7 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
              memory=None, apply_locks=True, primary_profit=False) -> dict[str, Any]:
     """Bounded parallel data collection, independent failures, quote fetched last."""
     started=time.monotonic(); cut=now_ms if now_ms is not None else int(time.time()*1000)
-    memory=memory or {}; errors=[]; data={}; ticks={}; contract_specs={}; timings={}
+    memory=memory or {}; errors=[]; data={}; ticks={}; contract_specs={}; liquidation_specs={}; timings={}
     active_symbols={a["symbol"]:a for a in (memory.get("oil_active"),memory.get("cm_active"),memory.get("metal_active")) if a}
     import mexc_parallel_v164 as parallel
     parallel_on=parallel.enabled() or primary_profit
@@ -1512,7 +1531,7 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
     # Confirm broad access denial using two different public endpoints BEFORE fan-out.
     # A denied endpoint is not retried in the same cycle. No alternate proxy/host bypass.
     try:
-        ticks=fetch_contract_ticks(fetcher,contract_specs)
+        ticks=fetch_contract_ticks(fetcher,contract_specs,liquidation_specs)
         if not ticks: errors.append("DETAIL/: empty response")
     except Exception as exc:
         record_error(("DETAIL",""),exc)
@@ -1547,7 +1566,7 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
         with ThreadPoolExecutor(max_workers=4) as pool:
             retry={}
             for sym,tf in failed:
-                if sym=="DETAIL": retry[pool.submit(fetch_contract_ticks,fetcher,contract_specs)]=(sym,tf)
+                if sym=="DETAIL": retry[pool.submit(fetch_contract_ticks,fetcher,contract_specs,liquidation_specs)]=(sym,tf)
                 else:
                     count=counts[(sym,tf)]
                     retry[pool.submit(fetch_klines,sym,tf,count,cut,fetcher)]=(sym,tf)
@@ -1644,6 +1663,10 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
             res["_potential_series"]={tf:[{**x,"v":b.volume} for x,b in zip(mexc_h1_trend.pack(potential_data.get((sym,tf),[])),potential_data.get((sym,tf),[]))] for tf in ("Min1","Min5","Min15","Min60","Hour4")}
             res["trend_tick_valid"]=sym in ticks
             res["contract_spec"]=contract_specs.get(sym)
+            from alfa_primary_liquidation import capture_mark, required_fields_present
+            res["liquidation_metadata"]=liquidation_specs.get(sym)
+            res["liquidation_mark"]=capture_mark(tickers.get(sym),quote_ts)
+            res["liquidation_input_status"]='INPUTS_PRESENT_UNVERIFIED' if required_fields_present(res["liquidation_metadata"]) and res["liquidation_mark"] is not None else 'UNKNOWN'
             res["require_contract_spec"]=True
             # v16.1 production PAPER execution only. Entry/exit challengers stay in offline replay.
             if os.getenv("BZU_ALPHA_EXECUTION_V161","true").lower() in ("true","1","yes"):
