@@ -33,12 +33,23 @@ from research.target10_v3_shadow import (
     load_model_config,
     private_summary,
     read_verified_state,
-    reconcile_checkpoint,
+    _reconcile_checkpoint,
+    _recover_if_interrupted,
+    _write_unlocked,
+    ledger_lock,
     safe_status,
-    write_state,
 )
 
 
+
+def write_fixture(state,state_dir,*,simulate_crash_after=None,checkpoint=None):
+    with ledger_lock(state_dir):
+        _write_unlocked(state,Path(state_dir),simulate_crash_after=simulate_crash_after,checkpoint=checkpoint)
+
+def recover_fixture(state_dir,*,checkpoint=None):
+    with ledger_lock(state_dir):
+        _recover_if_interrupted(Path(state_dir),checkpoint=checkpoint)
+    return read_verified_state(state_dir,checkpoint=checkpoint)
 
 def run_cycle(repo, state_dir, **kwargs):
     # Synthetic runner integration fixture, never a provider assertion.
@@ -248,15 +259,15 @@ class Target10V3Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as sd, tempfile.TemporaryDirectory() as cpd:
             cp = ExternalCheckpoint(Path(cpd) / "checkpoint.json", forbid_inside=sd)
             s0 = initialize("a" * 40, 1000)
-            write_state(s0, sd, checkpoint=cp)
+            write_fixture(s0, sd, checkpoint=cp)
             s1 = advance(s0, "b" * 40, 1200, {"active": {}, "results": []})
             with self.assertRaises(RuntimeError):
-                write_state(s1, sd, simulate_crash_after="PRE_CHECKPOINT", checkpoint=cp)
+                write_fixture(s1, sd, simulate_crash_after="PRE_CHECKPOINT", checkpoint=cp)
             # Silent read MUST refuse uncheckpointed local advancement
             with self.assertRaisesRegex(CheckpointError, "UNCHECKPOINTED_LOCAL_ADVANCEMENT"):
                 read_verified_state(sd, auto_recover=False, checkpoint=cp)
             # Explicit reconcile verifies prev_state against checkpoint witness and advances checkpoint
-            rec = reconcile_checkpoint(sd, cp)
+            rec = _reconcile_checkpoint(sd, cp)
             self.assertEqual(rec["cycles"], 1)
             self.assertEqual(read_verified_state(sd, checkpoint=cp)["cycles"], 1)
 
@@ -310,8 +321,8 @@ class Target10V3Tests(unittest.TestCase):
             cp_before = Path(cp_path).read_text(encoding="utf-8")
             dummy = advance(st, "c" * 40, 1400, {"active": {}, "results": []},model_config=protected_config(load_model_config()))
             with self.assertRaises(RuntimeError):
-                write_state(dummy, sd, simulate_crash_after=STATE_FILE, checkpoint=cp)
-            rec = read_verified_state(sd, auto_recover=True, checkpoint=cp)
+                write_fixture(dummy, sd, simulate_crash_after=STATE_FILE, checkpoint=cp)
+            rec = recover_fixture(sd,checkpoint=cp)
             self.assertEqual(rec["cycles"], 2)
             self.assertEqual(Path(cp_path).read_text(encoding="utf-8"), cp_before)
 

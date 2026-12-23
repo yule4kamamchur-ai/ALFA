@@ -229,7 +229,7 @@ def run_cycle(
         if (target / STATE_FILE).exists():
             # The state file is atomically replaced; the verified manifest check is repeated under lock.
             _check_state_policy(json.loads((target / STATE_FILE).read_text(encoding="utf-8")))
-    if fetch:
+    if fetch and not dry_run:
         remote, branch = target_ref.split("/", 1) if "/" in target_ref else ("origin", target_ref)
         _run_git(repo_dir, ["fetch", "--no-tags", remote, branch])
     head_sha = _run_git(repo_dir, ["rev-parse", target_ref])
@@ -335,6 +335,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     dry_run = "--dry-run" in args
     loop_mode = "--loop" in args
     show_priv = "--print-private-summary" in args
+    if show_priv and (os.getenv("GITHUB_ACTIONS")=="true" or not sys.stdout.isatty()):
+        sys.stderr.write("INTEGRITY_HALT: HOLD_PRIVATE_TTY_REQUIRED\n");return 3
     allow_no_cp = "--allow-no-checkpoint-test-mode" in args
     approved_proxy = "--approved-proxy" in args
     if not dry_run and not approved_proxy:
@@ -357,8 +359,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             json.dump(res, sys.stdout, indent=2)
             sys.stdout.write("\n")
             return 0
-        except (IntegrityError, CheckpointError) as exc:
-            sys.stderr.write(f"INTEGRITY_HALT: {exc}\n")
+        except Exception:
+            sys.stderr.write("INTEGRITY_HALT: HOLD_PRIVATE_STATE_OR_SOURCE\n")
             return 3
 
     while not _STOP:
@@ -368,10 +370,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stdout.write("\n")
             sys.stdout.flush()
         except (IntegrityError, CheckpointError) as exc:
-            sys.stderr.write(f"INTEGRITY_HALT: {exc}\n")
+            sys.stderr.write("INTEGRITY_HALT: HOLD_PRIVATE_STATE_OR_SOURCE\n")
             return 3
         except Exception as exc:
-            sys.stderr.write(f"CYCLE_ERROR: {type(exc).__name__}\n")
+            sys.stderr.write("CYCLE_ERROR: HOLD_PRIVATE_STATE_OR_SOURCE\n")
         for _ in range(interval):
             if _STOP:
                 break

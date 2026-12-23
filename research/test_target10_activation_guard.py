@@ -8,7 +8,9 @@ from pathlib import Path
 from unittest.mock import patch
 from research import target10_v3_runner as runner
 from research.target10_v3_shadow import ExternalCheckpoint, CheckpointError, initialize, load_model_config, write_state
-from research.test_target10_v3 import _git, _commit_mem
+from research.test_target10_v3 import _git, _commit_mem, write_fixture
+from research import target10_v3_shadow as engine
+import io
 
 
 def hashes(root):
@@ -50,7 +52,7 @@ class ActivationGuardTests(unittest.TestCase):
                 self.assert_held_before_io(state, cp,'HOLD_UNAPPROVED_PROXY_CONFIGURATION',approved_proxy=True)
             with patch.object(runner, 'protected_config',return_value=raw):
                 self.assert_held_before_io(state, cp,'HOLD_UNAPPROVED_PROXY_CONFIGURATION',approved_proxy=True)
-            write_state(initialize('1'*40, 1000),state,checkpoint=cp)
+            write_fixture(initialize('1'*40, 1000),state,checkpoint=cp)
             before=hashes(root)
             with patch.object(runner, '_run_git') as git, patch.object(runner, 'ledger_lock') as lock:
                 with self.assertRaisesRegex(CheckpointError, 'HOLD_UNAPPROVED_PROXY_STATE'):
@@ -129,3 +131,33 @@ class ActivationGuardTests(unittest.TestCase):
         with patch.dict(runner.os.environ,{'GIT_REPLACE_REF_BASE':'refs/replace-other','GIT_OBJECT_DIRECTORY':'elsewhere','GIT_DIR':'evil','GIT_CONFIG_COUNT':'2'}):
             e=runner._git_env();self.assertEqual(e['GIT_NO_REPLACE_OBJECTS'],'1')
             self.assertNotIn('GIT_REPLACE_REF_BASE',e);self.assertNotIn('GIT_OBJECT_DIRECTORY',e);self.assertNotIn('GIT_DIR',e);self.assertNotIn('GIT_CONFIG_COUNT',e)
+
+    def test_legacy_public_writers_and_recovery_refuse_before_io(self):
+        with tempfile.TemporaryDirectory() as d:
+            target=Path(d)/'state';cp=ExternalCheckpoint(Path(d)/'anchor')
+            with patch.object(engine,'_write_unlocked') as write,patch.object(engine,'ledger_lock') as lock,patch.object(engine,'_recover_if_interrupted') as recover:
+                with self.assertRaisesRegex(CheckpointError,'HOLD_USE_GUARDED_TARGET10_RUNNER'):engine.write_state(initialize('1'*40,1000),target,checkpoint=cp)
+                with self.assertRaisesRegex(CheckpointError,'HOLD_SEPARATE_VERIFIED_RECOVERY_REQUIRED'):engine.reconcile_checkpoint(target,cp)
+                with self.assertRaisesRegex(CheckpointError,'HOLD_SEPARATE_VERIFIED_RECOVERY_REQUIRED'):engine.read_verified_state(target,auto_recover=True,checkpoint=cp)
+                write.assert_not_called();lock.assert_not_called();recover.assert_not_called()
+            self.assertFalse(target.exists());self.assertFalse(cp.path.exists())
+    def test_default_read_only_no_recovery(self):
+        with tempfile.TemporaryDirectory() as d:
+            target=Path(d)/'state';cp=ExternalCheckpoint(Path(d)/'anchor')
+            write_fixture(initialize('1'*40,1000),target,checkpoint=cp);before=hashes(Path(d))
+            with patch.object(engine,'_recover_if_interrupted') as recover,patch.object(engine,'_write_unlocked') as write:
+                engine.read_verified_state(target,checkpoint=cp)
+                recover.assert_not_called();write.assert_not_called()
+            self.assertEqual(hashes(Path(d)),before)
+    def test_public_actions_summary_and_private_error_blocked(self):
+        with patch.dict(runner.os.environ,{'GITHUB_ACTIONS':'true'}),patch.object(runner,'run_cycle') as cycle,patch.object(runner.sys,'stderr',new_callable=io.StringIO):
+            self.assertEqual(runner.main(['--dry-run','--print-private-summary']),3)
+            cycle.assert_not_called()
+        with patch.object(runner,'run_cycle',side_effect=ValueError('PRIVATE_TEST_VALUE')),patch.object(runner.sys,'stderr',new_callable=io.StringIO) as err:
+            self.assertEqual(runner.main(['--repo','test','--state-dir','test','--dry-run']),3)
+            self.assertNotIn('PRIVATE_TEST_VALUE',err.getvalue())
+    def test_dry_run_never_fetches(self):
+        with tempfile.TemporaryDirectory() as d,patch.object(runner,'_run_git',return_value='a'*40) as git:
+            out=runner.run_cycle('fake',Path(d)/'state',dry_run=True,fetch=True)
+            self.assertEqual(out['status'],'DRY_RUN_WOULD_INIT')
+            git.assert_called_once_with('fake',['rev-parse',runner.DEFAULT_REF])

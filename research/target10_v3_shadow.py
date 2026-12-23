@@ -885,12 +885,15 @@ def _write_unlocked(
 
 
 def write_state(state: Mapping[str, Any], state_dir: str | Path, *, simulate_crash_after: str | None = None, checkpoint: ExternalCheckpoint | None = None) -> None:
-    with ledger_lock(state_dir):
-        _write_unlocked(state, Path(state_dir), simulate_crash_after=simulate_crash_after, checkpoint=checkpoint)
+    raise CheckpointError("HOLD_USE_GUARDED_TARGET10_RUNNER")
 
 
 def reconcile_checkpoint(state_dir: str | Path, checkpoint: ExternalCheckpoint) -> dict[str, Any]:
-    """Explicit recovery ONLY for a verified crash between local COMMITTED and checkpoint write."""
+    """Public reconciliation requires separately audited recovery authority."""
+    raise CheckpointError("HOLD_SEPARATE_VERIFIED_RECOVERY_REQUIRED")
+
+def _reconcile_checkpoint(state_dir: str | Path, checkpoint: ExternalCheckpoint) -> dict[str, Any]:
+    """Internal recovery primitive; not an operational entrypoint."""
     with ledger_lock(state_dir):
         target = Path(state_dir)
         wit = checkpoint.read()
@@ -954,13 +957,13 @@ def _recover_if_interrupted(target: Path, *, checkpoint: ExternalCheckpoint | No
 def read_verified_state(
     state_dir: str | Path,
     *,
-    auto_recover: bool = True,
+    auto_recover: bool = False,
     checkpoint: ExternalCheckpoint | None = None,
     allow_uncheckpointed_ahead: bool = False,
 ) -> dict[str, Any]:
     target = Path(state_dir)
     if auto_recover:
-        _recover_if_interrupted(target, checkpoint=checkpoint)
+        raise CheckpointError("HOLD_SEPARATE_VERIFIED_RECOVERY_REQUIRED")
     tx = json.loads((target / TX_FILE).read_text(encoding="utf-8"))
     if tx.get("status") != "COMMITTED":
         raise IntegrityError("Interrupted transaction detected")
