@@ -5,10 +5,10 @@ primitives with immutable child pins, and never emits signer outputs or a digest
 import os
 from urllib.request import build_opener
 import alfa_detached_receipt as d
-RUN=51323395908
+RUN=51324244659
 BUILD='142d4b137c0a9dc8e9b486f9f6be730ee88f5ef9'
-DIGEST='f4f197ef235857078e60a07662cfe51238215bd980a4875a6aa1b75a34523ea3'
-ARTIFACT=17658316902
+DIGEST='5d5dab7625ee042fcf8e8cf7be82dac26ab8764791c5685e58787040cad7ee79'
+ARTIFACT=17659575136
 BRANCH='refs/heads/research/detached-reader-diagnostic-20261223'
 
 def lane(env):
