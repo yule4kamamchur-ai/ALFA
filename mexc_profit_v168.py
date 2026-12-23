@@ -266,6 +266,10 @@ def position_margin_limit():
 TRADE_RISK=PORTFOLIO_RISK/MAX_UNPROTECTED
 ALLOCATION_POLICY='ALFA_TWO_RISK_SLOTS_V1'
 CAPITAL_KEY='v172_capital' 
+PRIMARY_MIN_NET_TP=10.  # Mandatory funded-position floor, independent of experimental margin pilot.
+OWNER_CANCEL_SUI_ID="SUI_USDT:1:SMC_ORDER_BLOCK:300000:1798010400000:LIMIT:DNA:0.5594"
+OWNER_CANCEL_SUI_PLACED=1798010765529
+OWNER_CANCEL_SUI_REQUESTED=1798010950000
 REFERENCE_MIN_TP=7.
 MIN_TP=REFERENCE_MIN_TP  # reference economics, NOT a new dollar target
 MIN_STOP=.002
@@ -450,7 +454,27 @@ def side_heat(c,book):
     return n,(steps[n] if n<len(steps) else 0.)
 
 
-def size(c,book,cap=None,*,research=False,target10_override=None,target10_contract_cap=None):
+def _primary_final_floor_reason(c,net_tp):
+    """Only primary funded admissions; native sizing has computed stressed net TP."""
+    if independent_shadow.current_policy() is not None:return None
+    if c.get('order_type')=='LIMIT' and c.get('v177_two_step_limit'):
+        # Existing resting two-stage orders retain chronological management.
+        # New repricing is not eligible until both funded geometries prove the floor.
+        return 'ALFA_PRIMARY_DYNAMIC_LIMIT_NET_TP_UNVERIFIED'
+    if not isinstance(net_tp,(int,float)) or isinstance(net_tp,bool) or not math.isfinite(net_tp):
+        return 'ALFA_PRIMARY_NET_TP_UNKNOWN'
+    if net_tp<PRIMARY_MIN_NET_TP:return 'ALFA_PRIMARY_NET_TP_LT_10'
+    return None
+
+
+def _primary_native_cost_known(c):
+    # Native execution fee/slip fallback must itself be explicit, not default zero.
+    def valid(x):return isinstance(x,(int,float)) and not isinstance(x,bool) and math.isfinite(x) and x>=0
+    return all(valid(c.get(k,c.get(fallback))) for k,fallback in
+               (('entry_fee_rate','fee_rate'),('exit_fee_rate','fee_rate'),('entry_slip_rate','slippage_rate'),('exit_slip_rate','slippage_rate'))) and valid(c.get('spread_cost_rate'))
+
+
+def size(c,book,cap=None,*,research=False,target10_override=None,target10_contract_cap=None,primary_final=False):
     """Evaluate the unchanged 100/5 reference economics, THEN size the same levels.
     Each new main position uses at most a third of funded collateral by default.
     The disabled TARGET10 pilot flexes collateral only; stressed-loss and
@@ -478,7 +502,12 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
     rr=s*(tp-e)/d
     if not math.isfinite(rr) or rr<1.8-1e-8:return fail('V168_TARGET_R_RANGE')
     if rr>MAX_RR+1e-8 and not (c.get('target_kind') in ('V1684_CONFIRMED_ZONE','V1688_MEASURED_MOVE') and c.get('model_schema') in SCHEMAS and str(c.get('model_schema')).startswith(('MEXC_V1684_','MEXC_V171_',dna.SCHEMA_PREFIX))):return fail('V168_TARGET_R_RANGE')
-    f=funding_rate_reserve(c); loss_cost=price_cost(c,stop,f); gain_cost=price_cost(c,tp,f)
+    if primary_final and not research and independent_shadow.current_policy() is None and not _primary_native_cost_known(c):
+        return fail('ALFA_PRIMARY_NET_TP_UNKNOWN')
+    try:
+        f=funding_rate_reserve(c); loss_cost=price_cost(c,stop,f); gain_cost=price_cost(c,tp,f)
+    except (TypeError,ValueError,OverflowError,KeyError):
+        return fail('ALFA_PRIMARY_NET_TP_UNKNOWN' if primary_final and not research and independent_shadow.current_policy() is None else 'V168_INVALID_COST')
     if not all(math.isfinite(x) and x>=0 for x in (f,loss_cost,gain_cost)):return fail('V168_INVALID_COST')
     spec=c.get('contract_spec') or {}; lev=min(5.,float(spec.get('maxLeverage',5.)))
     if not math.isfinite(lev) or lev<=0:return fail('V168_CONTRACT_LEVERAGE')
@@ -487,6 +516,8 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
     # Margin plus stressed costs must fit both caps; no unrealised profit is spent.
     room=max(0.,cap['deposit_usdt']-margin)
     target10=not research and (target10_enabled() if target10_override is None else target10_override is True)
+    if primary_final and not research and independent_shadow.current_policy() is None:
+        if target10:return fail('ALFA_PRIMARY_EXPERIMENTAL_MARGIN_CONFLICT')
     if target10 and rehab.marker(c):return fail('ALFA_TARGET10_V180_SEPARATE')
     margin_limit=TARGET10_MARGIN if target10 else POSITION_MARGIN
     allocation=min(TRADE_ALLOCATION,room) if research else (min(margin_limit,room) if target10 else min(margin_limit,cap['deposit_usdt']/COLLATERAL_SLOTS,room))
@@ -526,6 +557,9 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
             if z is None:return fail(reason)
     if z['contracts']>ref['contracts']*scale_target+1e-8:return fail('BUDGET_ROUNDING_ERROR')
     k=z['contracts']/ref['contracts'];planned=z['reserve_usd'];net_tp=z['qty']*(s*(tp-e)-gain_cost)
+    if primary_final and not research:
+        final_reason=_primary_final_floor_reason(c,net_tp)
+        if final_reason:return fail(final_reason)
     if target10 and net_tp<TARGET10_NET_TP:return fail('ALFA_TARGET10_NET_TP_UNAVAILABLE')
     target_risk=dna.RISK_TARGET*k
     if planned>risk_limit+1e-8 or planned+used>cap['risk_usd']+1e-8:return fail('V172_RISK_OVER_15')
@@ -823,6 +857,21 @@ def cancel_pending(book,a,now,reason,**details):
     return record
 
 
+def owner_cancel_exact_sui(book,data,now):
+    """One owner-authorized pending-only cancellation; never rewind past fills."""
+    if independent_shadow.current_policy() is not None or type(now) is not int or now<OWNER_CANCEL_SUI_REQUESTED:return None
+    a=book.get(slot('SUI_USDT')+'_active')
+    if not (isinstance(a,dict) and a.get('symbol')=='SUI_USDT' and a.get('phase')=='PENDING_LIMIT'
+            and a.get('opened_ts') is None and a.get('placed_ts')==OWNER_CANCEL_SUI_PLACED
+            and (a.get('trade_id') or a.get('signal_id'))==OWNER_CANCEL_SUI_ID
+            and a.get('signal_id')==OWNER_CANCEL_SUI_ID and 'SUI_USDT' in data):
+        return None
+    # Native safe_pending enforces current M1 cursor/fresh quote/no data gap/no
+    # ambiguous possible fill. Never manufacture a cancellation on missing data.
+    if not pending_priority.safe_pending(a,data['SUI_USDT'][0],now):return None
+    return cancel_pending(book,a,now,'LIMIT_OWNER_CANCEL_NET_TP_LT_10')
+
+
 def replacement_book(book,a):
     # Shallow preview: all protected OPENs, collateral, history stay intact.
     # Only the unfilled LIMIT is removed from the hypothetical reservation.
@@ -953,7 +1002,15 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None):
     if book.get(slot(a['symbol'])+'_active') is not a or a.get('phase')!='PENDING_LIMIT' or a.get('opened_ts') is not None or not market_beats_pending(pick,a):return None
     trial=replacement_book(book,a);k=slot(pick['symbol'])
     if not risk_slots(trial,now,cap)['free_slots'] or trial.get(k+'_active'):return None
-    cat_ok,_=_cat_a_admit_check(book,pick,now,diag)
+    staged=deepcopy(pick)
+    try:actual=size(staged,trial,cap,primary_final=True)
+    except (KeyError,ValueError,TypeError,OverflowError):actual=None
+    final_reason=(staged.get('alpha_execution_reason') or 'ALFA_PRIMARY_NET_TP_UNKNOWN') if actual is None else _primary_final_floor_reason(staged,actual.get('v168_net_tp_usd'))
+    if final_reason:
+        if diag is not None and pick['symbol'] in diag:diag[pick['symbol']].setdefault('entry_routes',{})[pick['v167_route']]=final_reason
+        return None
+    staged['sizing']=actual
+    cat_ok,_=_cat_a_admit_check(book,staged,now,diag)
     if not cat_ok:return None
     # Re-copy bookkeeping after the gate: do not restore an older cycle on commit.
     if 'cat_a_cycle' in book:trial['cat_a_cycle']=book['cat_a_cycle']
@@ -961,7 +1018,6 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None):
     # _advance_single_slot may roll the daily record; isolate those writes.
     for suf in ('_daily','_prior_daily'):
         if k+suf in trial:trial[k+suf]=deepcopy(trial[k+suf])
-    staged=deepcopy(pick)
     sc._advance_single_slot(k,sc._slot_group(staged['cluster']),{'instruments':[staged]},trial,now_ms=now,budget=cap)
     opened=trial.get(k+'_active')
     if not opened or opened.get('phase')!='OPEN' or opened.get('opened_ts')!=now:return None
@@ -971,6 +1027,7 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None):
     oldkey=slot(a['symbol'])+'_unfilled'
     trial[oldkey]=list(book.get(oldkey,[]))+[record]
     book.update(trial)
+    pick['sizing']=deepcopy(staged['sizing'])
     return record
 
 
@@ -990,11 +1047,18 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None)
             replaceable=None
         else:
             if book.get(k+'_active'):continue
-            actual=size(pick,book,cap)
-            if actual is None:continue
+            actual=size(pick,book,cap,primary_final=True)
+            if actual is None:
+                if pick.get('alpha_execution_reason'):
+                    diag[pick['symbol']]['entry_routes'][pick['v167_route']]=pick['alpha_execution_reason']
+                continue
             pick['sizing']=actual
             cat_ok,_=_cat_a_admit_check(book,pick,now,diag=diag)
             if not cat_ok:continue
+            final_reason=_primary_final_floor_reason(pick,actual.get('v168_net_tp_usd'))
+            if final_reason:
+                diag[pick['symbol']]['entry_routes'][pick['v167_route']]=final_reason
+                continue
             meta=pick.get('v167_expected') or {}
             meta.update(net_tp_usd=actual['v168_net_tp_usd'],planned_loss_usd=actual['portfolio_reserved_risk_usd'])
             if not pick.get('v171_runner') and isinstance(meta.get('p_fill'),(float,int)) and isinstance(meta.get('expected_r'),(float,int)):
@@ -1053,6 +1117,8 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
     # Chronological fills and expiry were resolved before these decisions.
     # Administrative cancellation is not a closed trade or a historical fill label.
     limit_cancellations={}
+    owner_cancelled=owner_cancel_exact_sui(book,data,now)
+    if owner_cancelled is not None:limit_cancellations['SUI_USDT']=owner_cancelled
     # Cancel only excess, provably still-unfilled reservations after advancement.
     # If a verified lock lapses, already filled positions continue to be managed.
     for a in sorted(positions(book),key=lambda a:(a.get('placed_ts',0),a['symbol']),reverse=True):
