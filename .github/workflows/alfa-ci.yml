@@ -1,6 +1,16 @@
 name: ALFA offline PAPER verification
 on:
   workflow_dispatch:
+    inputs:
+      approve_exact_reader_diagnostic:
+        type: boolean
+        required: false
+        default: false
+        description: Read-only diagnostic for one exact failed child receipt; never sign
+      reviewed_diagnostic_build:
+        type: string
+        required: false
+        description: Exact independently reviewed diagnostic branch commit
   pull_request:
   push:
     paths:
@@ -11,6 +21,7 @@ permissions:
   contents: read
 jobs:
   offline:
+    if: github.event_name != 'workflow_dispatch' || !inputs.approve_exact_reader_diagnostic
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -21,4 +32,32 @@ jobs:
         with:
           python-version: '3.12'
       - name: Verify local ALFA entry point and persistence on generated fixtures
-        run: python3 -m unittest -v test_alfa_runtime test_alfa_mexc_depth_layout test_alfa_target10_adaptive test_alfa_target10_shadow test_alfa_shadow_transport test_alfa_weak_route_paper test_alfa_alt_trend_pilot test_alfa_paper_entry_guards_cat_a test_alfa_persist_receipt test_alfa_detached_receipt
+        run: python3 -m unittest -v test_alfa_runtime test_alfa_mexc_depth_layout test_alfa_target10_adaptive test_alfa_target10_shadow test_alfa_shadow_transport test_alfa_weak_route_paper test_alfa_alt_trend_pilot test_alfa_paper_entry_guards_cat_a test_alfa_persist_receipt test_alfa_detached_receipt test_detached_reader_probe
+
+  exact_reader_diagnostic:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.approve_exact_reader_diagnostic &&
+      github.repository == 'yule4kamamchur-ai/ALFA' && github.repository_id == '1503999681' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/research/detached-reader-diagnostic-20261223' &&
+      github.actor_id == '286479969' && github.triggering_actor == github.actor &&
+      github.run_attempt == 1 && github.sha == inputs.reviewed_diagnostic_build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Diagnose exact failed public hash-only receipt without signer
+        shell: bash
+        env:
+          APPROVE_READER_DIAGNOSTIC: ${{ inputs.approve_exact_reader_diagnostic }}
+          REVIEWED_DIAGNOSTIC_BUILD: ${{ inputs.reviewed_diagnostic_build }}
+          ALFA_SOURCE_READ_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_DIAGNOSTIC_BUILD" =~ ^[a-f0-9]{40}$ && "$(git rev-parse HEAD)" == "$REVIEWED_DIAGNOSTIC_BUILD" ]]
+          python3 -B ops/detached_reader_probe.py

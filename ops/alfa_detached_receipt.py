@@ -7,7 +7,7 @@ is one SHA-256 digest; no source/market data, URL, token or exception detail.
 from __future__ import annotations
 import hashlib,io,json,os,re,stat,subprocess,tempfile,zipfile
 from pathlib import Path
-from urllib.error import HTTPError
+from urllib.error import HTTPError,URLError
 from urllib.parse import urlsplit
 from urllib.request import Request,build_opener,HTTPRedirectHandler
 from alfa_persist_receipt import REPO,REPO_ID,OWNER_ID,WORKFLOW,STATE,MEMORY,IDENT,git_blob,sha,require,Hold
@@ -16,6 +16,52 @@ DETACHED=".github/workflows/alfa-receipt-attest.yml"
 NAME="alfa-paper-persist-receipt-v1"
 API="https://api.github.com/repos/"+REPO
 RECEIPT_KEYS={"version","repository_id","run_id","run_attempt","workflow","build_sha","runtime_sha","runtime_parent","runtime_tree","state_blob","memory_blob","updated_ts"}
+class DiagnosticHold(Hold):pass
+# Only these locally defined stage/reason names can reach the public log.
+STAGES=frozenset(('INPUT','TOKEN','SOURCE_RUN','ARTIFACT_META','ARTIFACT_DOWNLOAD',
+                  'RECEIPT_DECODE','ANCESTRY','GIT_INIT','GIT_FETCH','GIT_HEAD',
+                  'NATIVE_BYTES','OUTPUT'))
+REASONS=frozenset((
+    'HOLD_ACTIONS_READ_TOKEN',
+    'HOLD_API_CAP',
+    'HOLD_API_SCOPE',
+    'HOLD_ARTIFACT_COUNT',
+    'HOLD_ARTIFACT_META',
+    'HOLD_ARTIFACT_REDIRECT',
+    'HOLD_DETACHED_INPUTS',
+    'HOLD_DETACHED_LANE',
+    'HOLD_DOWNLOAD_SCOPE',
+    'HOLD_EXPECTED_REDIRECT',
+    'HOLD_NATIVE_BLOB_BYTES',
+    'HOLD_NATIVE_BLOB_IDS',
+    'HOLD_NATIVE_COMMIT',
+    'HOLD_NATIVE_HEAD',
+    'HOLD_NATIVE_PARENT_TREE',
+    'HOLD_NATIVE_TWIN',
+    'HOLD_OUTPUT_DIGEST',
+    'HOLD_OUTPUT_SCOPE',
+    'HOLD_RECEIPT_PIN',
+    'HOLD_RECEIPT_SCHEMA',
+    'HOLD_RUNTIME_ANCESTRY',
+    'HOLD_SOURCE_RUN',
+    'HOLD_ZIP_DIGEST',
+    'HOLD_ZIP_MEMBERS'))
+def stage(name,fn,*args,**kw):
+    if name not in STAGES:raise DiagnosticHold('HOLD_DETACHED_UNKNOWN_STAGE')
+    try:return fn(*args,**kw)
+    except DiagnosticHold:raise
+    except Hold as exc:
+        reason=str(exc);category=reason[5:] if reason in REASONS else 'CHECK_HOLD'
+    except HTTPError as exc:category='HTTP_'+(str(exc.code) if exc.code in (401,403,404,429,500,502,503,504) else 'OTHER')
+    except URLError:category='TRANSPORT'
+    except (subprocess.TimeoutExpired,TimeoutError):category='TIMEOUT'
+    except subprocess.CalledProcessError:category='GIT_EXIT'
+    except zipfile.BadZipFile:category='ZIP_SCHEMA'
+    except (KeyError,TypeError,ValueError,AttributeError,IndexError,UnicodeError):category='SCHEMA'
+    except OSError:category='IO'
+    except Exception:category='UNAVAILABLE'
+    raise DiagnosticHold('HOLD_DETACHED_'+name+'_'+category) from None
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*a,**kw):return None
 
@@ -110,24 +156,24 @@ def native_bytes(d,git,repo):
             and str(h.get("run_attempt"))=="1" and h.get("status")=="OK","HOLD_NATIVE_TWIN")
 
 def verify_native(d,opener):
-    c=get_json(opener,"/compare/"+d["runtime_sha"]+"...alfa-runtime?per_page=1")
-    require(c.get("status") in ("ahead","identical") and c.get("merge_base_commit",{}).get("sha")==d["runtime_sha"],"HOLD_RUNTIME_ANCESTRY")
+    c=stage("ANCESTRY",get_json,opener,"/compare/"+d["runtime_sha"]+"...alfa-runtime?per_page=1")
+    stage("ANCESTRY",require,c.get("status") in ("ahead","identical") and c.get("merge_base_commit",{}).get("sha")==d["runtime_sha"],"HOLD_RUNTIME_ANCESTRY")
     with tempfile.TemporaryDirectory(prefix="alfa-receipt-read-") as p:
-        git_read(p,"init","--quiet")
-        git_read(p,"remote","add","origin","https://github.com/"+REPO+".git")
-        git_read(p,"fetch","--depth=1","--no-tags","origin",d["runtime_sha"])
+        stage("GIT_INIT",git_read,p,"init","--quiet")
+        stage("GIT_INIT",git_read,p,"remote","add","origin","https://github.com/"+REPO+".git")
+        stage("GIT_FETCH",git_read,p,"fetch","--depth=1","--no-tags","origin",d["runtime_sha"])
         # Keep runtime data in objects, never materialize a checkout.
-        git_read(p,"update-ref","HEAD",d["runtime_sha"])
-        native_bytes(d,git_read,p)
+        stage("GIT_HEAD",git_read,p,"update-ref","HEAD",d["runtime_sha"])
+        stage("NATIVE_BYTES",native_bytes,d,git_read,p)
 
 def verify(env,opener=None):
-    run,build,digest=inputs(env);token=env.get("ALFA_SOURCE_READ_TOKEN","")
-    require(type(token) is str and 12<=len(token)<=4096,"HOLD_ACTIONS_READ_TOKEN")
+    run,build,digest=stage("INPUT",inputs,env);token=env.get("ALFA_SOURCE_READ_TOKEN","")
+    stage("TOKEN",require,type(token) is str and 12<=len(token)<=4096,"HOLD_ACTIONS_READ_TOKEN")
     opener=opener or build_opener(NoRedirect())
-    source_run(get_json(opener,f"/actions/runs/{run}",token),run,build)
-    meta=artifact_meta(get_json(opener,f"/actions/runs/{run}/artifacts?name={NAME}&per_page=2",token),run,build)
-    d=decode_receipt(download(opener,token,meta[0]),meta,run,build,digest)
-    verify_native(d,opener)
+    stage("SOURCE_RUN",source_run,stage("SOURCE_RUN",get_json,opener,f"/actions/runs/{run}",token),run,build)
+    meta=stage("ARTIFACT_META",artifact_meta,stage("ARTIFACT_META",get_json,opener,f"/actions/runs/{run}/artifacts?name={NAME}&per_page=2",token),run,build)
+    d=stage("RECEIPT_DECODE",decode_receipt,stage("ARTIFACT_DOWNLOAD",download,opener,token,meta[0]),meta,run,build,digest)
+    stage("NATIVE_BYTES",verify_native,d,opener)
     return "sha256:"+digest
 
 def emit(env,digest):
@@ -142,7 +188,8 @@ def emit(env,digest):
         require(os.write(fd,raw)==len(raw),"HOLD_OUTPUT_SCOPE")
     finally:os.close(fd)
 def main():
-    try:emit(os.environ,verify(os.environ))
-    except Exception:print("HOLD_DETACHED_RECEIPT");return 3
+    try:stage("OUTPUT",emit,os.environ,verify(os.environ))
+    except DiagnosticHold as exc:print(str(exc));return 3
+    except Exception:print("HOLD_DETACHED_UNKNOWN_STAGE");return 3
     print("DETACHED_RECEIPT_VERIFIED");return 0
 if __name__=="__main__":raise SystemExit(main())

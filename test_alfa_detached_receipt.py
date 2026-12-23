@@ -1,4 +1,6 @@
-import hashlib,io,json,sys,unittest,zipfile
+import hashlib,io,json,sys,unittest,zipfile,subprocess
+from urllib.error import HTTPError,URLError
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).parent/"ops"))
@@ -53,6 +55,34 @@ class TestDetachedReceipt(unittest.TestCase):
             old=data[k];data[k]=old+b" "
             with self.assertRaises(d.Hold):d.native_bytes(r,git,"mock")
             data[k]=old
+    def test_bounded_reader_stage_diagnostics(self):
+        def fail(exc):
+            def call(*a,**kw):raise exc
+            return call
+        for stage,exc,expected in (
+            ('INPUT',d.Hold('HOLD_DETACHED_INPUTS'),'DETACHED_INPUT_DETACHED_INPUTS'),
+            ('ARTIFACT_DOWNLOAD',HTTPError('https://example.test/secret',403,'secret',None,None),'DETACHED_ARTIFACT_DOWNLOAD_HTTP_403'),
+            ('ARTIFACT_DOWNLOAD',URLError('secret'),'DETACHED_ARTIFACT_DOWNLOAD_TRANSPORT'),
+            ('GIT_FETCH',subprocess.CalledProcessError(128,['git','secret']),'DETACHED_GIT_FETCH_GIT_EXIT'),
+            ('GIT_FETCH',subprocess.TimeoutExpired(['git','secret'],45),'DETACHED_GIT_FETCH_TIMEOUT'),
+            ('NATIVE_BYTES',d.Hold('HOLD_NATIVE_TWIN'),'DETACHED_NATIVE_BYTES_NATIVE_TWIN'),
+            ('RECEIPT_DECODE',zipfile.BadZipFile('secret'),'DETACHED_RECEIPT_DECODE_ZIP_SCHEMA'),
+            ('RECEIPT_DECODE',ValueError('secret'),'DETACHED_RECEIPT_DECODE_SCHEMA'),
+            ('OUTPUT',OSError('secret'),'DETACHED_OUTPUT_IO'),
+            ('TOKEN',d.Hold('secret'),'DETACHED_TOKEN_CHECK_HOLD')):
+            with self.subTest(stage=stage,expected=expected):
+                with self.assertRaisesRegex(d.DiagnosticHold,'^HOLD_'+expected+'$'):
+                    d.stage(stage,fail(exc))
+        # Nested stages retain exact earliest error, and main prints no raw exception.
+        with patch.object(d,'verify',side_effect=d.DiagnosticHold('HOLD_DETACHED_GIT_FETCH_TIMEOUT')),patch.object(d,'emit') as emit:
+            out=io.StringIO()
+            with redirect_stdout(out):self.assertEqual(d.main(),3)
+            self.assertEqual(out.getvalue(),'HOLD_DETACHED_GIT_FETCH_TIMEOUT\n');emit.assert_not_called()
+    def test_early_block_and_no_later_read(self):
+        env={**self.env,'ALFA_SOURCE_READ_TOKEN':'mock-only-not-a-secret'}
+        with patch.object(d,'get_json',side_effect=URLError('secret')),patch.object(d,'download') as download,patch.object(d,'verify_native') as native:
+            with self.assertRaisesRegex(d.DiagnosticHold,'^HOLD_DETACHED_SOURCE_RUN_TRANSPORT$'):d.verify(env,object())
+            download.assert_not_called();native.assert_not_called()
     def test_workflow_no_trading_or_secrets_and_least_privilege(self):
         wf=(Path(__file__).parent/".github/workflows/alfa-receipt-attest.yml").read_text()
         self.assertNotIn("schedule:",wf);self.assertNotIn("secrets.",wf);self.assertNotIn("environment:",wf)
