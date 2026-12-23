@@ -252,7 +252,9 @@ MAX_POSITIONS=len(universe.ACTIVE_SYMBOLS)  # one position per active symbol
 MAX_UNPROTECTED=2
 PORTFOLIO_RISK=MAX_RISK
 COLLATERAL_SLOTS=MAX_UNPROTECTED+1  # leave room for a replacement after profit lock
-POSITION_MARGIN=33.33  # exact new-admission USD cent ceiling incl. stressed costs
+POSITION_MARGIN=33.33  # legacy/isolated allocation only; never primary adaptive
+PRIMARY_ADAPTIVE_MARGIN=100.00  # upper bound; actual funded free collateral is binding
+PRIMARY_ALLOCATION_MODE='PRIMARY_ADAPTIVE_FUNDED_COLLATERAL_V1'
 TARGET10_MARGIN=65.00  # experimental collateral incl. stressed costs
 TARGET10_NET_TP=10.00
 
@@ -262,7 +264,8 @@ def target10_enabled():
     return os.getenv('ALFA_PAPER_TARGET10','false').lower() == 'true'
 
 def position_margin_limit():
-    return TARGET10_MARGIN if target10_enabled() else POSITION_MARGIN
+    if target10_enabled():return TARGET10_MARGIN
+    return PRIMARY_ADAPTIVE_MARGIN if independent_shadow.current_policy() is None else POSITION_MARGIN
 TRADE_RISK=PORTFOLIO_RISK/MAX_UNPROTECTED
 ALLOCATION_POLICY='ALFA_TWO_RISK_SLOTS_V1'
 CAPITAL_KEY='v172_capital' 
@@ -454,9 +457,33 @@ def side_heat(c,book):
     return n,(steps[n] if n<len(steps) else 0.)
 
 
+PRIMARY_TARGET_ID_FIELDS=('symbol','signal_event_key','signal_id','side','entry','stop','tp','order_type')
+PRIMARY_TARGET_ORIGIN='primary_target_origin'
+PRIMARY_TARGET_FROZEN='primary_target_frozen'
+
+def _primary_target_origin_reason(c,*,required=False):
+    """No independently audited intraday horizon receipt producer exists today.
+    Do not accept candidate booleans or extrapolate target reach from rank.
+    Natural detector targets do not receive an arbitrary gross R:R cap.
+    """
+    if independent_shadow.current_policy() is not None:return None
+    origin=c.get(PRIMARY_TARGET_ORIGIN)
+    if origin is None and c.get('v168_tp_band') is None and not required:
+        # Legacy/synthetic direct fixtures lack generated target provenance.
+        # All native produced target candidates are marked before eligibility.
+        return None
+    if origin not in ('NATIVE_DETECTOR','NATIVE_BASE'):
+        return 'ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN'
+    frozen=c.get(PRIMARY_TARGET_FROZEN)
+    if type(frozen) is not list or frozen!=[c.get(k) for k in PRIMARY_TARGET_ID_FIELDS]:
+        return 'ALFA_PRIMARY_TARGET_IDENTITY_CHANGED'
+    return None
+
 def _primary_final_floor_reason(c,net_tp):
     """Only primary funded admissions; native sizing has computed stressed net TP."""
     if independent_shadow.current_policy() is not None:return None
+    target_reason=_primary_target_origin_reason(c,required=True)
+    if target_reason:return target_reason
     if c.get('order_type')=='LIMIT' and c.get('v177_two_step_limit'):
         # Existing resting two-stage orders retain chronological management.
         # New repricing is not eligible until both funded geometries prove the floor.
@@ -476,9 +503,9 @@ def _primary_native_cost_known(c):
 
 def size(c,book,cap=None,*,research=False,target10_override=None,target10_contract_cap=None,primary_final=False):
     """Evaluate the unchanged 100/5 reference economics, THEN size the same levels.
-    Each new main position uses at most a third of funded collateral by default.
-    The disabled TARGET10 pilot flexes collateral only; stressed-loss and
-    same-side limits remain binding. Shadow retains standalone economics.
+    New primary uses actual free funded collateral, capped at 100 USDT including
+    stressed costs. Isolated Shadow and explicit TARGET10 override retain prior
+    allocations and economics. Risk, geometry and same-side limits remain binding.
     A binding cap reduces quantity, never extends SL/TP.
     """
     def fail(reason):c['alpha_execution_reason']=reason;return None
@@ -486,6 +513,18 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
     if not research and c.get('retired_symbol'):return fail('V172_SYMBOL_RETIRED')
     if not research and c.get('v167_route') in RESEARCH_ROUTES:return fail('V1684_RECONSTRUCTED_RESEARCH')
     cap=cap or budget(book); now=int(book.get('_v168_asof',0))
+    target10=not research and (target10_enabled() if target10_override is None else target10_override is True)
+    primary_adaptive=not research and independent_shadow.current_policy() is None and target10_override is None and not target10
+    if primary_adaptive:
+        # A stale caller budget cannot create collateral or increase risk.
+        funded=budget(book)
+        keys=('deposit_usdt','risk_usd','notional_usd')
+        if not all(isinstance(x,(int,float)) and not isinstance(x,bool) and math.isfinite(x) and x>=0
+                   for m in (cap,funded) for x in (m.get(k) for k in keys)):
+            return fail('ALFA_PRIMARY_FUNDED_COLLATERAL_UNKNOWN')
+        cap={**cap,**{k:min(cap[k],funded[k]) for k in keys}}
+        target_reason=_primary_target_origin_reason(c,required=primary_final)
+        if target_reason:return fail(target_reason)
     used,nom,margin=reservations(book,now)
     if any(a['symbol']==c['symbol'] for a in positions(book)):return fail('V168_SYMBOL_BUSY')
     # Pending LIMITs reserve risk too. Protected positions keep margin/notional.
@@ -515,13 +554,23 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
     # Existing positions consume portfolio room, not this trade's own allowance.
     # Margin plus stressed costs must fit both caps; no unrealised profit is spent.
     room=max(0.,cap['deposit_usdt']-margin)
-    target10=not research and (target10_enabled() if target10_override is None else target10_override is True)
     if primary_final and not research and independent_shadow.current_policy() is None:
         if target10:return fail('ALFA_PRIMARY_EXPERIMENTAL_MARGIN_CONFLICT')
     if target10 and rehab.marker(c):return fail('ALFA_TARGET10_V180_SEPARATE')
-    margin_limit=TARGET10_MARGIN if target10 else POSITION_MARGIN
-    allocation=min(TRADE_ALLOCATION,room) if research else (min(margin_limit,room) if target10 else min(margin_limit,cap['deposit_usdt']/COLLATERAL_SLOTS,room))
-    risk_limit=min(MAX_RISK,cap['risk_usd']) if research else min(TRADE_RISK,cap['risk_usd']/MAX_UNPROTECTED,max(0.,cap['risk_usd']-used))
+    if primary_adaptive:
+        # Funded cash/equity already conservatively limited by budget(); do not
+        # manufacture a second collateral allocation merely because slots remain.
+        if not all(isinstance(x,(int,float)) and not isinstance(x,bool) and math.isfinite(x) and x>=0
+                   for x in (cap['deposit_usdt'],cap['risk_usd'],cap['notional_usd'],used,nom,margin)):
+            return fail('ALFA_PRIMARY_FUNDED_COLLATERAL_UNKNOWN')
+        margin_limit=PRIMARY_ADAPTIVE_MARGIN
+        allocation=min(margin_limit,room)
+        risk_limit=min(TRADE_RISK,max(0.,cap['risk_usd']-used))
+    else:
+        margin_limit=TARGET10_MARGIN if target10 else POSITION_MARGIN
+        allocation=min(TRADE_ALLOCATION,room) if research else (min(margin_limit,room) if target10 else min(margin_limit,cap['deposit_usdt']/COLLATERAL_SLOTS,room))
+        risk_limit=min(MAX_RISK,cap['risk_usd']) if research else min(TRADE_RISK,cap['risk_usd']/MAX_UNPROTECTED,max(0.,cap['risk_usd']-used))
+    if primary_adaptive and (allocation<=0. or risk_limit<=0.):return fail('ALFA_PRIMARY_FUNDED_COLLATERAL_UNAVAILABLE')
     nb=min(max(0.,cap['notional_usd']-nom),allocation/(1/lev+loss_cost/e))
     scale_target=float(cap.get('risk_scale',RISK_SCALE))
     if not math.isfinite(scale_target) or not 1.<=scale_target<=3.:return fail('INVALID_INPUT_OR_BUDGET')
@@ -560,16 +609,22 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
     if primary_final and not research:
         final_reason=_primary_final_floor_reason(c,net_tp)
         if final_reason:return fail(final_reason)
+        if primary_adaptive and (not math.isfinite(planned) or planned<=0 or net_tp/planned<cat_a.APPROVED_MIN_NET_RR):
+            return fail('ALFA_PRIMARY_NET_RR_LT_1_93')
     if target10 and net_tp<TARGET10_NET_TP:return fail('ALFA_TARGET10_NET_TP_UNAVAILABLE')
     target_risk=dna.RISK_TARGET*k
     if planned>risk_limit+1e-8 or planned+used>cap['risk_usd']+1e-8:return fail('V172_RISK_OVER_15')
     trade_margin=z['notional']/lev+z['qty']*loss_cost
-    if not research and max(trade_margin,z['notional']/lev+(z['notional']/e)*loss_cost)>margin_limit:return fail('V168_MARGIN')
-    if trade_margin>allocation+1e-8 or z['notional']+nom>cap['notional_usd']+1e-8 or trade_margin+margin>cap['deposit_usdt']+1e-8:return fail('V168_MARGIN')
+    reserved_margin=max(trade_margin,z['notional']/lev+(z['notional']/e)*loss_cost)
+    if not research and reserved_margin>margin_limit:return fail('V168_MARGIN')
+    if (reserved_margin if primary_adaptive else trade_margin)>allocation+1e-8 or z['notional']+nom>cap['notional_usd']+1e-8 or (reserved_margin if primary_adaptive else trade_margin)+margin>cap['deposit_usdt']+1e-8:return fail('V168_MARGIN')
     if spec.get('maxVol') is not None and z['contracts']>float(spec['maxVol'])+1e-8:return fail('BUDGET_ROUNDING_ERROR')
     activation=rehab.marker(c)
     if not research and activation and not rehab.matching_size({'contracts':z['contracts'],'contract_size':z['contract_size'],'risk_usd':z['risk_usd']},activation):return fail('V180_EXACT_QUANTITY_UNAVAILABLE')
-    return dict(**({'alfa_target10_policy':'PAPER_TARGET10_V1','alfa_target10_min_net_tp_usd':TARGET10_NET_TP} if target10 else {}),**({'v171_risk_target':target_risk,'v171_risk_status':'FULL' if planned>=risk_limit*0.9-1e-8 else 'MARGIN_OR_CONTRACT_CAPPED'} if c.get('v171_runner') else {}),deposit_usdt=allocation,risk_pct=100*planned/allocation,max_leverage=float(MAX_LEVERAGE),position_usdt=z['notional'],risk_usd=z['risk_usd'],effective_leverage=z['notional']/allocation,target_profit_usd=z['qty']*s*(tp-e),portfolio_reserved_risk_usd=planned,contracts=z['contracts'],contract_size=z['contract_size'],contract_step=z['contract_step'],portfolio_capped=True,risk_scale=k,sizing_policy='FIXED_100_RISK_CEILING',**({} if research else {'allocation_policy':ALLOCATION_POLICY,'reference_deposit_usdt':ref_cap}),reference_contracts=ref['contracts'],reference_planned_loss_usd=ref_planned,reference_net_tp_usd=ref_net_tp,v168_net_tp_usd=net_tp,v168_leverage=lev,v168_funding_reserve_rate=f,v168_margin_usd=z['notional']/lev,sl_pct=100*d/e,tp_pct=100*s*(tp-e)/e,side_heat_n=heat_n,side_heat_mult=heat_m)
+    return dict(**({'primary_allocation_mode':PRIMARY_ALLOCATION_MODE,'primary_margin_ceiling_usdt':margin_limit,
+                    'primary_funded_free_collateral_usdt':room,'v168_reserved_margin_usd':reserved_margin,
+                    'v168_planned_loss_cost_usd':z['qty']*loss_cost,'v168_planned_tp_cost_usd':z['qty']*gain_cost,
+                    'v168_net_rr_usd':net_tp/planned} if primary_adaptive else {}),**({'alfa_target10_policy':'PAPER_TARGET10_V1','alfa_target10_min_net_tp_usd':TARGET10_NET_TP} if target10 else {}),**({'v171_risk_target':target_risk,'v171_risk_status':'FULL' if planned>=risk_limit*0.9-1e-8 else 'MARGIN_OR_CONTRACT_CAPPED'} if c.get('v171_runner') else {}),deposit_usdt=allocation,risk_pct=100*planned/allocation,max_leverage=float(MAX_LEVERAGE),position_usdt=z['notional'],risk_usd=z['risk_usd'],effective_leverage=z['notional']/allocation,target_profit_usd=z['qty']*s*(tp-e),portfolio_reserved_risk_usd=planned,contracts=z['contracts'],contract_size=z['contract_size'],contract_step=z['contract_step'],portfolio_capped=True,risk_scale=k,sizing_policy='FIXED_100_RISK_CEILING',**({} if research else {'allocation_policy':ALLOCATION_POLICY,'reference_deposit_usdt':ref_cap}),reference_contracts=ref['contracts'],reference_planned_loss_usd=ref_planned,reference_net_tp_usd=ref_net_tp,v168_net_tp_usd=net_tp,v168_leverage=lev,v168_funding_reserve_rate=f,v168_margin_usd=z['notional']/lev,sl_pct=100*d/e,tp_pct=100*s*(tp-e)/e,side_heat_n=heat_n,side_heat_mult=heat_m)
 
 def stop_floor(c):
     # Exchange contract metadata normally does not contain strategy stop floors.
@@ -733,6 +788,22 @@ def potential_targets(c,series,now,smc_zones=()):
         key=(x['model_schema'],x['order_type'],x['tp'])
         if key in seen:continue
         seen.add(key);out.append(x)
+    # Classify one natural target for this exact entry variant before any money
+    # gate. Preserve other hypotheses for research, not primary TP expansion
+    # merely to satisfy the dollar floor.
+    if independent_shadow.current_policy() is None:
+        placeholder=c.get('target_kind')=='SMC_PLACEHOLDER'
+        native=None;kind=None
+        if not placeholder:
+            native=next((x for x in out if x['tp']==c['tp'] and x.get('target_kind')==c.get('target_kind')),None)
+            kind='NATIVE_DETECTOR'
+        else:
+            bases=[x for x in out if x.get('target_kind')=='V1684_CONFIRMED_ZONE' and x.get('v168_tp_band')=='BASE']
+            native=min(bases,key=lambda x:int(x['side'])*(float(x['tp'])-float(x['entry'])),default=None)
+            kind='NATIVE_BASE'
+        for x in out:
+            x[PRIMARY_TARGET_ORIGIN]=kind if x is native else ('ALTERNATIVE_EXT' if x.get('v168_tp_band')!='BASE' else 'ALTERNATIVE_BASE')
+            x[PRIMARY_TARGET_FROZEN]=[x.get(k) for k in PRIMARY_TARGET_ID_FIELDS]
     return out
 
 
@@ -1284,6 +1355,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
                 # Each structural variant is sized on its actual target; no stretching SL.
                 z=size(c,{'_v168_asof':now,'_v167_slots':[]},cap,research=True)
                 option=dict(route=c['v167_route'],rr=c['rr'],tp=c['tp'],entry=c['entry'],stop=c['stop'],side=c['side'],order_type=c['order_type'],band=c.get('v168_tp_band'),barriers=c.get('v168_barrier_count',0),barrier_levels=c.get('v1684_barrier_levels',[])[:20],entry_zone=c.get('v1686_zone'),target_zone=c.get('v1686_target_zone'),target_kind=c.get('target_kind'),projection=c.get('v1688_projection'),stop_pct=100*c['risk']/c['entry'],research_only=name in RESEARCH_ROUTES,eligible=False,money_ok=False)
+                if PRIMARY_TARGET_ORIGIN in c:option[PRIMARY_TARGET_ORIGIN]=c[PRIMARY_TARGET_ORIGIN]
                 d['target_options'].append(option)
                 audit.target(audit_id,c,option)
                 # Learn on economically rejected, but structurally and contract-valid, ideas.
