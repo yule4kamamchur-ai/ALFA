@@ -40,6 +40,8 @@ DETAILS=frozenset(('HOLD_PUBLIC_FETCH','HOLD_PUBLIC_REDIRECT','HOLD_PUBLIC_RESPO
  'HOLD_RECEIPT_HASH','HOLD_RUN_PROVENANCE','HOLD_RUN_CLOCK','HOLD_REPOSITORY_ID',
  'HOLD_SOURCE_SIGNER_CLOCK','HOLD_RUNTIME_COMMIT','HOLD_RUNTIME_TREE','HOLD_RUNTIME_BLOB',
  'HOLD_ATTESTATION_COUNT_OR_REPO','HOLD_BUNDLE_SCHEMA','HOLD_BUNDLE_URL',
+ 'HOLD_BUNDLE_SNAPPY_HEADER','HOLD_BUNDLE_SNAPPY_SIZE','HOLD_BUNDLE_SNAPPY_TRUNCATED',
+ 'HOLD_BUNDLE_SNAPPY_OVERRUN','HOLD_BUNDLE_SNAPPY_OFFSET','HOLD_BUNDLE_SNAPPY_TRAILING',
  'HOLD_GH_ARCHIVE_HASH','HOLD_GH_ARCHIVE_MEMBER','HOLD_GH_BINARY_SIZE',
  'HOLD_SIGNATURE_CRYPTOGRAPHY','HOLD_GH_AUTH_REQUIRED','HOLD_GH_CLI_ARGS','HOLD_GH_TRUST_ROOT',
  'HOLD_GH_BUNDLE_INPUT','HOLD_VERIFIED_COUNT','HOLD_VERIFIED_CERTIFICATE','HOLD_VERIFIED_SUBJECT',
@@ -115,6 +117,58 @@ def verify_origin(get=api):
         require(len(rows)==1 and rows[0].get('type')=='blob' and rows[0].get('sha')==h,'HOLD_RUNTIME_BLOB')
     return c,d
 
+MAX_BUNDLE_BYTES=2*1024*1024
+
+def decode_raw_snappy(raw):
+    """Decode the documented Snappy raw/block format (not framed streams).
+    GitHub REST bundle_url returns Snappy blocks, as the pinned gh v2.108.0
+    client getBundle decodes before protojson.Unmarshal. Bound both input and
+    claimed output before allocating. No external compressor/dependency.
+    Format: https://github.com/google/snappy/blob/main/format_description.txt
+    """
+    require(type(raw) is bytes and 0<len(raw)<=MAX_BUNDLE_BYTES,'HOLD_BUNDLE_SNAPPY_SIZE')
+    pos=0;expected=0
+    # Raw block starts with uint32 varint uncompressed length, max five bytes.
+    for i in range(5):
+        require(pos<len(raw),'HOLD_BUNDLE_SNAPPY_HEADER')
+        byte=raw[pos];pos+=1
+        require(i<4 or byte<=15,'HOLD_BUNDLE_SNAPPY_HEADER')
+        expected|=(byte&127)<<(7*i)
+        if byte<128:break
+    else:raise Hold('HOLD_BUNDLE_SNAPPY_HEADER')
+    require(0<expected<=MAX_BUNDLE_BYTES,'HOLD_BUNDLE_SNAPPY_SIZE')
+    out=bytearray()
+    while len(out)<expected:
+        require(pos<len(raw),'HOLD_BUNDLE_SNAPPY_TRUNCATED')
+        tag=raw[pos];pos+=1;kind=tag&3;hi=tag>>2
+        if kind==0:
+            if hi<60:length=hi+1
+            else:
+                count=hi-59
+                require(pos+count<=len(raw),'HOLD_BUNDLE_SNAPPY_TRUNCATED')
+                length=int.from_bytes(raw[pos:pos+count],'little')+1;pos+=count
+            require(length<=expected-len(out),'HOLD_BUNDLE_SNAPPY_OVERRUN')
+            require(pos+length<=len(raw),'HOLD_BUNDLE_SNAPPY_TRUNCATED')
+            out.extend(raw[pos:pos+length]);pos+=length
+        else:
+            if kind==1:
+                require(pos<len(raw),'HOLD_BUNDLE_SNAPPY_TRUNCATED')
+                length=4+((tag>>2)&7)
+                offset=((tag&0xe0)<<3)|raw[pos];pos+=1
+            else:
+                count=2 if kind==2 else 4
+                require(pos+count<=len(raw),'HOLD_BUNDLE_SNAPPY_TRUNCATED')
+                length=hi+1;offset=int.from_bytes(raw[pos:pos+count],'little');pos+=count
+            require(0<offset<=len(out),'HOLD_BUNDLE_SNAPPY_OFFSET')
+            require(length<=expected-len(out),'HOLD_BUNDLE_SNAPPY_OVERRUN')
+            # Backreferences may overlap. Copy a pattern of min(offset,len)
+            # bytes (len<=64), avoiding quadratic copies or extra allocation.
+            start=len(out)-offset
+            pattern=out[start:start+min(offset,length)]
+            out.extend((pattern*((length+len(pattern)-1)//len(pattern)))[:length])
+    require(pos==len(raw),'HOLD_BUNDLE_SNAPPY_TRAILING')
+    return bytes(out)
+
 def bundle_from_list(data,loader=read):
     rows=data.get('attestations')
     require(type(rows) is list and len(rows)==1 and rows[0].get('repository_id')==REPO_ID,'HOLD_ATTESTATION_COUNT_OR_REPO')
@@ -125,7 +179,7 @@ def bundle_from_list(data,loader=read):
     require(u.scheme=='https' and u.hostname and u.hostname.endswith('.blob.core.windows.net') and
             u.netloc==u.hostname and not u.fragment and '/attestations/'+str(REPO_ID)+'/' in u.path,'HOLD_BUNDLE_URL')
     # Signed public-storage URL is never printed or passed credentials.
-    b=json.loads(loader(url,2*1024*1024))
+    b=json.loads(decode_raw_snappy(loader(url,MAX_BUNDLE_BYTES)))
     require(type(b) is dict,'HOLD_BUNDLE_SCHEMA');return b
 
 def install_gh(work,loader=read):

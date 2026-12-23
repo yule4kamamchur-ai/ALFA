@@ -100,4 +100,39 @@ class Proof(unittest.TestCase):
             v.stage('ORIGIN',v.verify_origin,lambda suffix:(_ for _ in ()).throw(URLError('RAW_SECRET')))
         self.assertEqual(str(got.exception),'HOLD_ORIGIN_REPO_TRANSPORT')
 
+    def test_raw_snappy_reference_bundle_and_exact_url_scope(self):
+        # Immutable synthetic fixture produced by libsnappy reference encoder.
+        import json
+        compressed=bytes.fromhex('9b01f05e7b226d6564696154797065223a226170706c69636174696f6e2f766e642e6465762e73696773746f72652e62756e646c652e76302e332b6a736f6e222c22766572696669636174696f6e4d6174657269616c223a7b2278223a226161616161e2030008227d7d')
+        expected={'mediaType':'application/vnd.dev.sigstore.bundle.v0.3+json','verificationMaterial':{'x':'a'*62}}
+        self.assertEqual(json.loads(v.decode_raw_snappy(compressed)),expected)
+        url='https://test.blob.core.windows.net/attestations/1503999681/example.json.sn?sig=SYNTHETIC'
+        with patch.object(v,'read',return_value=compressed) as loader:
+            result=v.bundle_from_list({'attestations':[{'repository_id':v.REPO_ID,'bundle_url':url}]},loader)
+            self.assertEqual(result,expected)
+            loader.assert_called_once_with(url,v.MAX_BUNDLE_BYTES)
+
+    def test_raw_snappy_all_tags_and_overlap(self):
+        # Handwritten legal raw-block examples following official description.
+        fixtures=[(b'\x07\x08xab\x01\x02',b'xababab'),
+                  (b'\x07\x00x\x16\x01\x00',b'x'*7),
+                  (b'\x07\x00x\x17\x01\x00\x00\x00',b'x'*7),
+                  (bytes((61,240,60))+b'x'*61,b'x'*61)]
+        for compressed,expected in fixtures:
+            self.assertEqual(v.decode_raw_snappy(compressed),expected)
+
+    def test_raw_snappy_rejects_length_offset_truncation_and_trailing(self):
+        fixtures=[(b'\x80','HEADER'),(b'\x80'*5,'HEADER'),(b'\x81\x80\x80\x01','SIZE'),
+                  (b'\x00','SIZE'),(b'\x03\x08ab','TRUNCATED'),
+                  (b'\x01\x04xy','OVERRUN'),(b'\x05\x00x\x01\x00','OFFSET'),
+                  (b'\x05\x00x\x01\x02','OFFSET'),(b'\x01\x00x\x00','TRAILING'),
+                  (b'\x05\x00x\x05\x01','OVERRUN')]
+        for data,reason in fixtures:
+            with self.subTest(reason=reason):
+                with self.assertRaisesRegex(v.Hold,'HOLD_BUNDLE_SNAPPY_'+reason):
+                    v.decode_raw_snappy(data)
+        with self.assertRaises(v.Hold):v.decode_raw_snappy(b'\x00'*(v.MAX_BUNDLE_BYTES+1))
+        with self.assertRaisesRegex(v.DiagnosticHold,'HOLD_BUNDLE_BUNDLE_SNAPPY_TRUNCATED'):
+            v.stage('BUNDLE',v.decode_raw_snappy,b'\x03\x08ab')
+
 if __name__=='__main__':unittest.main()
