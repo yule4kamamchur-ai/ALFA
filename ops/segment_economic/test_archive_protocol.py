@@ -6,7 +6,7 @@ import hashlib,json,os
 from pathlib import Path
 import economic_archive as A,economic_source as E,entrypoint as ep,github_economic_sink as S
 from test_receiver import Host,next_step,P,testsources
-PUBLIC_HASH_RECEIPT_STEPS = "      - name: Prepare hash-only receipt for exact successful public persist\n        id: target10_persist_receipt\n        if: ${{ success() && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_PUBLISH_PERSIST_RECEIPT == 'true' && steps.paper_persist.outcome == 'success' }}\n        continue-on-error: true\n        env:\n          ACTUAL_PUBLIC_PERSIST_OUTCOME: ${{ steps.paper_persist.outcome }}\n        run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -I -B ops/alfa_persist_receipt.py\n      - name: Upload public provenance hashes only (not market or ledger data)\n        if: ${{ success() && steps.target10_persist_receipt.outcome == 'success' }}\n        continue-on-error: true\n        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\n        with:\n          name: alfa-paper-persist-receipt-v1\n          path: '${{ runner.temp }}/alfa-persist-receipt-v1/receipt.json'\n          if-no-files-found: error\n          retention-days: 3\n          overwrite: false\n          include-hidden-files: false\n"
+PUBLIC_HASH_RECEIPT_STEPS = '      - name: Prepare hash-only receipt for exact successful public persist\n        id: target10_persist_receipt\n        if: ${{ success() && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == \'286479969\' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_PUBLISH_PERSIST_RECEIPT == \'true\' && steps.paper_persist.outcome == \'success\' }}\n        continue-on-error: true\n        env:\n          ACTUAL_PUBLIC_PERSIST_OUTCOME: ${{ steps.paper_persist.outcome }}\n          ALFA_ATTEST_RECEIPT_ENABLED: ${{ vars.ALFA_ATTEST_RECEIPT_ENABLED }}\n          ALFA_APPROVED_ATTESTATION_BUILD: ${{ vars.ALFA_APPROVED_ATTESTATION_BUILD }}\n        run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -I -B ops/alfa_persist_receipt.py\n      - name: Upload public provenance hashes only (not market or ledger data)\n        if: ${{ success() && steps.target10_persist_receipt.outcome == \'success\' }}\n        continue-on-error: true\n        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\n        with:\n          name: alfa-paper-persist-receipt-v1\n          path: \'${{ runner.temp }}/alfa-persist-receipt-v1/receipt.json\'\n          if-no-files-found: error\n          retention-days: 3\n          overwrite: false\n          include-hidden-files: false\n\n  public_receipt_attestation:\n    needs: paper\n    if: >-\n      needs.paper.result == \'success\' && github.repository == \'yule4kamamchur-ai/ALFA\' &&\n      github.repository_id == \'1503999681\' && github.ref == \'refs/heads/main\' &&\n      github.event.repository.private == false && github.event_name == \'workflow_dispatch\' &&\n      inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 &&\n      github.actor_id == \'286479969\' && github.triggering_actor == github.actor &&\n      github.ref_protected && needs.paper.outputs.receipt_digest != \'\'\n    runs-on: ubuntu-24.04\n    timeout-minutes: 2\n    continue-on-error: true\n    permissions:\n      id-token: write\n      attestations: write\n    steps:\n      - name: Validate exact public SHA-only subject before signing\n        env:\n          RECEIPT_DIGEST: ${{ needs.paper.outputs.receipt_digest }}\n        shell: bash\n        run: |\n          if [[ ! "${RECEIPT_DIGEST:-}" =~ ^sha256:[a-f0-9]{64}$ ]]; then\n            echo HOLD_PUBLIC_ATTESTATION_DIGEST\n            exit 3\n          fi\n      - name: Attest the public receipt digest only\n        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2\n        with:\n          subject-name: alfa-paper-persist-receipt-v1/receipt.json\n          subject-digest: ${{ needs.paper.outputs.receipt_digest }}\n          push-to-registry: false\n          create-storage-record: false\n          show-summary: false\n'
 
 def assert_hash_only_receipt_boundary(test,wf):
     test.assertTrue(wf.endswith(PUBLIC_HASH_RECEIPT_STEPS), "missing or altered sole public receipt lane")
@@ -18,6 +18,10 @@ def assert_hash_only_receipt_boundary(test,wf):
     test.assertNotIn('gh run download',wf.lower())
     test.assertEqual(wf.count('upload-artifact@'),1)
     test.assertEqual(wf.count('id: target10_persist_receipt'),1)
+    test.assertEqual(wf.count('uses: actions/attest@'),1)
+    test.assertEqual(wf.count('receipt_digest: ${{ steps.target10_persist_receipt.outputs.receipt_digest }}'),1)
+    test.assertNotIn('attestations:',prefix)
+    test.assertNotIn('actions/attest@',prefix)
 
 class Archive(TestCase):
  def test_rotation_twenty_forty_fortyone_recovery_and_old_corruption(self):
@@ -59,7 +63,11 @@ class Archive(TestCase):
     for old,new in [('actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9','actions/upload-artifact@main'),
                     ('name: alfa-paper-persist-receipt-v1','name: other'),('alfa-persist-receipt-v1/receipt.json','alfa-private/.alfa-state'),
                     ("steps.target10_persist_receipt.outcome == 'success'","always()"),('retention-days: 3','retention-days: 90'),
-                    ('overwrite: false','overwrite: true'),('include-hidden-files: false','include-hidden-files: true')]:
+                    ('overwrite: false','overwrite: true'),('include-hidden-files: false','include-hidden-files: true'),
+                    ('actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6','actions/attest@main'),
+                    ('attestations: write','contents: write'),('subject-name: alfa-paper-persist-receipt-v1/receipt.json','subject-name: private-ledger'),
+                    ('push-to-registry: false','push-to-registry: true'),('show-summary: false','show-summary: true'),
+                    ("needs.paper.outputs.receipt_digest != ''",'always()')]:
         self.assertIn(old,wf)
         with self.subTest(old=old),self.assertRaises(AssertionError):assert_hash_only_receipt_boundary(self,wf.replace(old,new,1))
     prefix=wf[:-len(PUBLIC_HASH_RECEIPT_STEPS)]

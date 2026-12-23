@@ -25,6 +25,8 @@ jobs:
       inputs.bootstrap == false &&
       github.event_name == 'workflow_dispatch'
     environment: shadow-log-solo-delivery
+    outputs:
+      receipt_digest: ${{ steps.target10_persist_receipt.outputs.receipt_digest }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -137,6 +139,8 @@ jobs:
         continue-on-error: true
         env:
           ACTUAL_PUBLIC_PERSIST_OUTCOME: ${{ steps.paper_persist.outcome }}
+          ALFA_ATTEST_RECEIPT_ENABLED: ${{ vars.ALFA_ATTEST_RECEIPT_ENABLED }}
+          ALFA_APPROVED_ATTESTATION_BUILD: ${{ vars.ALFA_APPROVED_ATTESTATION_BUILD }}
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -I -B ops/alfa_persist_receipt.py
       - name: Upload public provenance hashes only (not market or ledger data)
         if: ${{ success() && steps.target10_persist_receipt.outcome == 'success' }}
@@ -149,3 +153,37 @@ jobs:
           retention-days: 3
           overwrite: false
           include-hidden-files: false
+
+  public_receipt_attestation:
+    needs: paper
+    if: >-
+      needs.paper.result == 'success' && github.repository == 'yule4kamamchur-ai/ALFA' &&
+      github.repository_id == '1503999681' && github.ref == 'refs/heads/main' &&
+      github.event.repository.private == false && github.event_name == 'workflow_dispatch' &&
+      inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 &&
+      github.actor_id == '286479969' && github.triggering_actor == github.actor &&
+      github.ref_protected && needs.paper.outputs.receipt_digest != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    continue-on-error: true
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - name: Validate exact public SHA-only subject before signing
+        env:
+          RECEIPT_DIGEST: ${{ needs.paper.outputs.receipt_digest }}
+        shell: bash
+        run: |
+          if [[ ! "${RECEIPT_DIGEST:-}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo HOLD_PUBLIC_ATTESTATION_DIGEST
+            exit 3
+          fi
+      - name: Attest the public receipt digest only
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: alfa-paper-persist-receipt-v1/receipt.json
+          subject-digest: ${{ needs.paper.outputs.receipt_digest }}
+          push-to-registry: false
+          create-storage-record: false
+          show-summary: false

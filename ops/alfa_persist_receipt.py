@@ -80,12 +80,33 @@ def write_receipt(temp: Path, receipt: dict):
     fd=os.open(dest/'receipt.json',os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
     with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
     require(stat.S_IMODE((dest/'receipt.json').stat().st_mode)==0o600,'HOLD_RECEIPT_MODE')
+    return hashlib.sha256(raw).hexdigest()
+
+def emit_attestation_output(env:Mapping[str,str], digest:str):
+    """Optional exact hash-only lane; never emit market bytes, never mutate receipt."""
+    if env.get('ALFA_ATTEST_RECEIPT_ENABLED')!='true':return False
+    build=env.get('GITHUB_SHA')
+    require(sha(build) and env.get('ALFA_APPROVED_ATTESTATION_BUILD')==build and env.get('GITHUB_WORKFLOW_SHA')==build,
+            'HOLD_ATTESTATION_BUILD')
+    require(type(digest) is str and bool(re.fullmatch(r'[a-f0-9]{64}',digest)),'HOLD_ATTESTATION_DIGEST')
+    temp=Path(env['RUNNER_TEMP']);output=Path(env['GITHUB_OUTPUT'])
+    require(temp.is_absolute() and temp.resolve()==temp and output.is_absolute() and output.resolve()==output
+            and output.parent==temp/'_runner_file_commands' and re.fullmatch(r'set_output_[a-f0-9-]+',output.name),'HOLD_ATTESTATION_OUTPUT')
+    fd=os.open(output,os.O_WRONLY|os.O_APPEND|os.O_NOFOLLOW|os.O_NONBLOCK)
+    try:
+        require(stat.S_ISREG(os.fstat(fd).st_mode),'HOLD_ATTESTATION_OUTPUT')
+        raw=('receipt_digest=sha256:'+digest+'\n').encode('ascii')
+        require(os.write(fd,raw)==len(raw),'HOLD_ATTESTATION_OUTPUT')
+    finally:os.close(fd)
+    return True
 
 def main():
     try:
-        receipt=build_receipt(os.environ);write_receipt(Path(os.environ['RUNNER_TEMP']),receipt)
+        receipt=build_receipt(os.environ);digest=write_receipt(Path(os.environ['RUNNER_TEMP']),receipt)
     except Exception:
         # No exception details or source bytes in public logs; caller continues PAPER.
         print('HOLD_PUBLIC_PERSIST_RECEIPT');return 2
+    try:emit_attestation_output(os.environ,digest)
+    except Exception:print('HOLD_PUBLIC_ATTESTATION_DIGEST')
     print('PUBLIC_PERSIST_RECEIPT_READY');return 0
 if __name__=='__main__':raise SystemExit(main())
