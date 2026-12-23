@@ -1,0 +1,98 @@
+name: ALFA detached public receipt attestation (manual only)
+on:
+  workflow_dispatch:
+    inputs:
+      approve_exact_proof:
+        type: boolean
+        required: true
+        default: false
+        description: Explicitly authorize one detached public hash-only proof (no scan)
+      reviewed_signer:
+        type: string
+        required: true
+        description: Exact independently reviewed protected main SHA
+      source_run:
+        type: string
+        required: true
+        description: Exact completed ordinary ALFA PAPER run ID
+      source_build:
+        type: string
+        required: true
+        description: Exact reviewed build SHA of the source run
+      receipt_sha256:
+        type: string
+        required: true
+        description: Exact canonical hash-only receipt SHA-256 (no prefix)
+permissions: {}
+concurrency:
+  group: alfa-detached-public-receipt-attestation
+  cancel-in-progress: false
+jobs:
+  reader:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'yule4kamamchur-ai/ALFA' &&
+      github.repository_id == '1503999681' && github.event.repository.private == false &&
+      github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == 1 &&
+      github.actor_id == '286479969' && github.triggering_actor == github.actor &&
+      github.sha == inputs.reviewed_signer && inputs.approve_exact_proof
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: read
+    outputs:
+      receipt_digest: ${{ steps.verify.outputs.receipt_digest }}
+    steps:
+      - name: Read exact protected public verifier code anonymously
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1
+          unset GH_TOKEN GITHUB_TOKEN
+          git init --quiet "$RUNNER_TEMP/alfa-receipt-code"
+          git -C "$RUNNER_TEMP/alfa-receipt-code" remote add origin https://github.com/yule4kamamchur-ai/ALFA.git
+          git -C "$RUNNER_TEMP/alfa-receipt-code" fetch --quiet --depth=1 --no-tags origin "$GITHUB_SHA"
+          git -C "$RUNNER_TEMP/alfa-receipt-code" checkout --quiet --detach FETCH_HEAD
+          [[ "$(git -C "$RUNNER_TEMP/alfa-receipt-code" rev-parse HEAD)" == "$GITHUB_SHA" ]]
+      - name: Verify immutable original run and public receipt only
+        id: verify
+        env:
+          APPROVE_DETACHED: ${{ inputs.approve_exact_proof }}
+          REVIEWED_SIGNER: ${{ inputs.reviewed_signer }}
+          SOURCE_RUN: ${{ inputs.source_run }}
+          SOURCE_BUILD: ${{ inputs.source_build }}
+          RECEIPT_DIGEST: ${{ inputs.receipt_sha256 }}
+          ALFA_SOURCE_READ_TOKEN: ${{ github.token }}
+        run: python3 -B "$RUNNER_TEMP/alfa-receipt-code/ops/alfa_detached_receipt.py"
+  signer:
+    needs: reader
+    if: >-
+      needs.reader.result == 'success' && github.event_name == 'workflow_dispatch' &&
+      github.repository == 'yule4kamamchur-ai/ALFA' && github.repository_id == '1503999681' &&
+      github.event.repository.private == false && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == 1 && github.actor_id == '286479969' &&
+      github.triggering_actor == github.actor && github.sha == inputs.reviewed_signer &&
+      inputs.approve_exact_proof && needs.reader.outputs.receipt_digest == format('sha256:{0}', inputs.receipt_sha256)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - name: Validate verified digest format before detached signature
+        shell: bash
+        env:
+          RECEIPT_DIGEST: ${{ needs.reader.outputs.receipt_digest }}
+        run: |
+          if [[ ! "${RECEIPT_DIGEST:-}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo HOLD_DETACHED_DIGEST
+            exit 3
+          fi
+      - name: Sign the verified receipt digest only (detached signer)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: alfa-paper-persist-receipt-v1/receipt.json
+          subject-digest: ${{ needs.reader.outputs.receipt_digest }}
+          push-to-registry: false
+          create-storage-record: false
+          show-summary: false
