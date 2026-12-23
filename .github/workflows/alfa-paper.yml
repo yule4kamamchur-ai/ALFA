@@ -10,6 +10,10 @@ on:
         type: boolean
         default: false
         description: Owner-authorized one-time flat ALFA PAPER V2 session start
+      candidate_only_v2:
+        type: boolean
+        default: false
+        description: Owner-authorized one-shot private V2 source-only receipt
       persist:
         type: boolean
         default: false
@@ -28,6 +32,7 @@ jobs:
       github.event.repository.private == false &&
       inputs.bootstrap == false &&
       github.event_name == 'workflow_dispatch' &&
+      (!inputs.candidate_only_v2 || (!inputs.reset_session_v2 && inputs.persist && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && github.run_attempt == 1)) &&
       (!inputs.reset_session_v2 || (inputs.persist && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && github.run_attempt == 1))
     environment: shadow-log-solo-delivery
     outputs:
@@ -57,7 +62,7 @@ jobs:
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash ops/alfa_private_git.sh restore
       - name: Verify private A/B/C pilot checkpoint and scoped permission
         id: shadow_prepare
-        if: ${{ success() && !inputs.reset_session_v2 && inputs.persist && !(github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS')) }}
+        if: ${{ success() && !inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && !(github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS')) }}
         continue-on-error: true
         env:
           ALFA_SHADOW_SINK_TOKEN: ${{ secrets.ALFA_SOLO_CANARY_SINK_TOKEN }}
@@ -68,9 +73,11 @@ jobs:
           ALFA_PAPER_CAT_A_GUARDS: ${{ vars.ALFA_PAPER_CAT_A_GUARDS == 'true' && 'true' || 'false' }}
           ALFA_CAT_A_RELATIVE_OPPOSED: 'false'
           ALFA_CAT_A_MIN_NET_RR: '1.93'
-          ALFA_AUDITED_NEW_SEGMENT_CAPTURE: ${{ !inputs.reset_session_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS') }}
+          ALFA_AUDITED_NEW_SEGMENT_CAPTURE: ${{ !inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS') }}
           ALFA_RESET_PRIOR_RUNTIME_SHA: ${{ steps.restore.outputs.runtime_sha }}
           ALFA_OWNER_SESSION_RESET_V2_APPROVED: ${{ inputs.reset_session_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected }}
+          ALFA_CANDIDATE_ONLY_CAPTURE: ${{ inputs.candidate_only_v2 && !inputs.reset_session_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_CANDIDATE_ONLY_APPROVED_BUILD == github.sha }}
+          ALFA_CANDIDATE_ONLY_APPROVED_BUILD: ${{ vars.ALFA_CANDIDATE_ONLY_APPROVED_BUILD }}
           ALFA_NEW_LEDGER: ${{ steps.restore.outputs.new_ledger }}
           ALFA_SHADOW_PREPARE: ${{ steps.shadow_prepare.outcome }}
         run: |
@@ -80,6 +87,8 @@ jobs:
           if [[ "$ALFA_OWNER_SESSION_RESET_V2_APPROVED" == true ]]; then
             [[ "$ALFA_NEW_LEDGER" == false ]]
             env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 alfa_runtime.py "${args[@]}"
+          elif [[ "$ALFA_CANDIDATE_ONLY_CAPTURE" == true && "$ALFA_NEW_LEDGER" == false ]]; then
+            env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -I -B ops/segment_economic/scan_once.py candidate-only-v2
           elif [[ "$ALFA_AUDITED_NEW_SEGMENT_CAPTURE" == true && "$ALFA_NEW_LEDGER" == false ]]; then
             env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -I -B ops/segment_economic/scan_once.py
           elif [[ "$ALFA_SHADOW_PREPARE" == success && "$ALFA_NEW_LEDGER" == false ]]; then
@@ -95,19 +104,19 @@ jobs:
           ALFA_PERSIST: 'true'
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash ops/alfa_private_git.sh persist
       - name: Persist private A/B/C checkpoint after public persist
-        if: ${{ success() && !inputs.reset_session_v2 && inputs.persist && !(github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS')) && steps.shadow_prepare.outcome == 'success' && steps.paper_persist.outcome == 'success' }}
+        if: ${{ success() && !inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && !(github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS')) && steps.shadow_prepare.outcome == 'success' && steps.paper_persist.outcome == 'success' }}
         continue-on-error: true
         env:
           ALFA_SHADOW_SINK_TOKEN: ${{ secrets.ALFA_SOLO_CANARY_SINK_TOKEN }}
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -m ops.alfa_shadow_transport publish
       - name: Prepare pinned source-verification library without private credentials
         id: economic_dep
-        if: ${{ success() && !inputs.reset_session_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS') && steps.paper_persist.outcome == 'success' }}
+        if: ${{ success() && ((!inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS') && steps.paper_persist.outcome == 'success') || (inputs.candidate_only_v2 && !inputs.reset_session_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_CANDIDATE_ONLY_APPROVED_BUILD == github.sha && steps.paper_persist.outcome == 'success')) }}
         continue-on-error: true
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash ops/segment_economic/prepare-pyjwt.sh
       - name: Scoped private shadow_writer
         id: shadow_writer
-        if: ${{ success() && !inputs.reset_session_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS') && steps.paper_persist.outcome == 'success' && steps.economic_dep.outcome == 'success' }}
+        if: ${{ success() && ((!inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS') && steps.paper_persist.outcome == 'success' && steps.economic_dep.outcome == 'success') || (inputs.candidate_only_v2 && !inputs.reset_session_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_CANDIDATE_ONLY_APPROVED_BUILD == github.sha && steps.paper_persist.outcome == 'success' && steps.economic_dep.outcome == 'success')) }}
         continue-on-error: true
         uses: actions/create-github-app-token@29824e69f54612133e76f7eaac726eef6c875baf
         with:
@@ -118,7 +127,7 @@ jobs:
           permission-contents: write
       - name: Scoped private shadow_witness
         id: shadow_witness
-        if: ${{ success() && !inputs.reset_session_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS') && steps.paper_persist.outcome == 'success' && steps.economic_dep.outcome == 'success' }}
+        if: ${{ success() && ((!inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS') && steps.paper_persist.outcome == 'success' && steps.economic_dep.outcome == 'success') || (inputs.candidate_only_v2 && !inputs.reset_session_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_CANDIDATE_ONLY_APPROVED_BUILD == github.sha && steps.paper_persist.outcome == 'success' && steps.economic_dep.outcome == 'success')) }}
         continue-on-error: true
         uses: actions/create-github-app-token@29824e69f54612133e76f7eaac726eef6c875baf
         with:
@@ -128,7 +137,7 @@ jobs:
           repositories: ALFA-SHADOW-LOG
           permission-contents: read
       - name: Attach private modeled receipt to exact successful ordinary persist
-        if: ${{ success() && !inputs.reset_session_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS') && steps.paper_persist.outcome == 'success' && steps.shadow_writer.outcome == 'success' && steps.shadow_witness.outcome == 'success' }}
+        if: ${{ success() && !inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS') && steps.paper_persist.outcome == 'success' && steps.shadow_writer.outcome == 'success' && steps.shadow_witness.outcome == 'success' }}
         continue-on-error: true
         env:
           ALFA_SEGMENT_EPOCH_PINS: ${{ secrets.ALFA_SEGMENT_EPOCH_PINS }}
@@ -143,9 +152,28 @@ jobs:
           WRITER_INSTALLATION_ID: ${{ steps.shadow_writer.outputs.installation-id }}
           ACTUAL_PUBLIC_PERSIST_OUTCOME: ${{ steps.paper_persist.outcome }}
         run: /usr/bin/python3 -I -B ops/segment_economic/entrypoint.py publish
+      - name: Attach one private candidate-only receipt after exact successful ordinary persist
+        if: ${{ success() && inputs.candidate_only_v2 && !inputs.reset_session_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_CANDIDATE_ONLY_APPROVED_BUILD == github.sha && steps.paper_persist.outcome == 'success' && steps.shadow_writer.outcome == 'success' && steps.shadow_witness.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          ALFA_CANDIDATE_ONLY_CAPTURE: 'true'
+          ALFA_CANDIDATE_ONLY_APPROVED_BUILD: ${{ vars.ALFA_CANDIDATE_ONLY_APPROVED_BUILD }}
+          ALFA_CANDIDATE_ONLY_PINS: ${{ secrets.ALFA_CANDIDATE_ONLY_PINS }}
+          ALFA_SEGMENT_EPOCH_PINS: ${{ secrets.ALFA_SEGMENT_EPOCH_PINS }}
+          ALFA_ECONOMIC_GENESIS: ${{ secrets.ALFA_ECONOMIC_GENESIS }}
+          ALFA_ECONOMIC_CUTOVER: ${{ secrets.ALFA_ECONOMIC_CUTOVER }}
+          # Local source-verification pin ONLY, never deployed as old writer approval.
+          ALFA_ECONOMIC_APPROVED_BUILD: ${{ vars.ALFA_CANDIDATE_ONLY_APPROVED_BUILD }}
+          PRIVATE_WITNESS_TOKEN: ${{ steps.shadow_witness.outputs.token }}
+          WITNESS_INSTALLATION_ID: ${{ steps.shadow_witness.outputs.installation-id }}
+          PUBLIC_SOURCE_READ_TOKEN: ${{ github.token }}
+          PRIVATE_REF_TOKEN: ${{ steps.shadow_writer.outputs.token }}
+          WRITER_INSTALLATION_ID: ${{ steps.shadow_writer.outputs.installation-id }}
+          ACTUAL_PUBLIC_PERSIST_OUTCOME: ${{ steps.paper_persist.outcome }}
+        run: /usr/bin/python3 -I -B ops/segment_economic/candidate_only_entrypoint.py publish
       - name: Prepare hash-only receipt for exact successful public persist
         id: target10_persist_receipt
-        if: ${{ success() && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_PUBLISH_PERSIST_RECEIPT == 'true' && steps.paper_persist.outcome == 'success' }}
+        if: ${{ success() && !inputs.candidate_only_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_PUBLISH_PERSIST_RECEIPT == 'true' && steps.paper_persist.outcome == 'success' }}
         continue-on-error: true
         env:
           ACTUAL_PUBLIC_PERSIST_OUTCOME: ${{ steps.paper_persist.outcome }}
@@ -171,7 +199,7 @@ jobs:
       needs.paper.result == 'success' && github.repository == 'yule4kamamchur-ai/ALFA' &&
       github.repository_id == '1503999681' && github.ref == 'refs/heads/main' &&
       github.event.repository.private == false && github.event_name == 'workflow_dispatch' &&
-      inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 &&
+      !inputs.candidate_only_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 &&
       github.actor_id == '286479969' && github.triggering_actor == github.actor &&
       github.ref_protected && needs.paper.outputs.receipt_digest != ''
     runs-on: ubuntu-24.04
