@@ -1,4 +1,4 @@
-import json
+import json,hashlib,os,subprocess,re
 from pathlib import Path
 import tempfile
 import unittest
@@ -45,3 +45,34 @@ class ReceiptTests(unittest.TestCase):
                 replies[key]=old
             m=json.dumps({'last_run_ts':999}).encode();key=('rev-parse',head+':'+r.MEMORY);replies[key]=r.git_blob(m).encode();replies[('cat-file','blob',r.git_blob(m))]=m
             with self.assertRaisesRegex(r.Hold,'HOLD_NATIVE_TWIN'):r.build_receipt(env,git)
+
+    def test_digest_output_off_or_exact_pin_and_safe_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            temp=Path(d);env,_,git=self.fixture(temp);receipt=r.build_receipt(env,git)
+            digest=r.write_receipt(temp,receipt);raw=(temp/r.OUTDIR/'receipt.json').read_bytes()
+            self.assertEqual(digest,hashlib.sha256(raw).hexdigest())
+            out=temp/'_runner_file_commands'/'set_output_123-abc';out.parent.mkdir();out.touch()
+            env.update(GITHUB_OUTPUT=str(out),ALFA_APPROVED_ATTESTATION_BUILD='a'*40)
+            self.assertFalse(r.emit_attestation_output(env,digest));self.assertEqual(out.read_bytes(),b'')
+            env['ALFA_ATTEST_RECEIPT_ENABLED']='true'
+            for patch in ({'ALFA_APPROVED_ATTESTATION_BUILD':'b'*40},{'GITHUB_OUTPUT':str(temp/'wrong')},{'GITHUB_WORKFLOW_SHA':'b'*40}):
+                with self.subTest(patch=patch),self.assertRaises(r.Hold):r.emit_attestation_output({**env,**patch},digest)
+            with self.assertRaises(r.Hold):r.emit_attestation_output(env,'not-a-digest\nnew=value')
+            self.assertEqual(out.read_bytes(),b'')
+            self.assertTrue(r.emit_attestation_output(env,digest))
+            self.assertEqual(out.read_text(),'receipt_digest=sha256:'+digest+'\n')
+            self.assertEqual((temp/r.OUTDIR/'receipt.json').read_bytes(),raw)
+    def test_attestation_job_scope_and_shell_guard(self):
+        wf=(Path(__file__).parent/'.github/workflows/alfa-paper.yml').read_text()
+        old,new=wf.split('  public_receipt_attestation:\n',1)
+        self.assertIn('outputs:\n      receipt_digest: ${{ steps.target10_persist_receipt.outputs.receipt_digest }}',old)
+        self.assertIn("needs.paper.outputs.receipt_digest != ''",new)
+        self.assertIn('permissions:\n      id-token: write\n      attestations: write\n    steps:',new)
+        for banned in ('secrets.','environment:','checkout','upload-artifact','cache:','contents: write','scanner','id-token: read'):
+            self.assertNotIn(banned,new)
+        self.assertEqual(new.count('uses:'),1);self.assertIn('actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6',new)
+        script=re.search(r'        run: \|\n((?:          [^\n]+\n)+)',new).group(1)
+        script='\n'.join(line[10:] for line in script.splitlines())
+        for v,rc in [('sha256:'+'a'*64,0),('',3),('sha256:'+'a'*63,3),('sha256:'+'Z'*64,3),('sha256:'+'a'*64+'\nfoo',3)]:
+            p=subprocess.run(['bash','-c',script],env={**os.environ,'RECEIPT_DIGEST':v},capture_output=True)
+            self.assertEqual(p.returncode,rc)
