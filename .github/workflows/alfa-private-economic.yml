@@ -11,6 +11,10 @@ name: ALFA private economic offline checks and read-only final confirmation
         type: string
         required: true
         description: Exact independently reviewed public main commit
+      candidate_only_verify:
+        type: boolean
+        default: false
+        description: Independently confirm one candidate source-only receipt, no writes
 permissions: {}
 jobs:
   offline:
@@ -58,6 +62,7 @@ jobs:
           repositories: ALFA-SHADOW-LOG
           permission-contents: read
       - name: Confirm existing immutable economic source and completed ordinary run, no write
+        if: ${{ !inputs.candidate_only_verify }}
         env:
           ALFA_SEGMENT_EPOCH_PINS: ${{ secrets.ALFA_SEGMENT_EPOCH_PINS }}
           ALFA_ECONOMIC_GENESIS: ${{ secrets.ALFA_ECONOMIC_GENESIS }}
@@ -69,3 +74,18 @@ jobs:
           WITNESS_INSTALLATION_ID: ${{ steps.shadow_witness.outputs.installation-id }}
           PUBLIC_SOURCE_READ_TOKEN: ${{ github.token }}
         run: /usr/bin/python3 -I -B ops/segment_economic/entrypoint.py verify
+      - name: Confirm one private candidate receipt and original completed native run, no write
+        if: ${{ inputs.candidate_only_verify }}
+        env:
+          CANDIDATE_VERIFY_ONLY: 'true'
+          CANDIDATE_VERIFY_REVIEWED_BUILD: ${{ inputs.reviewed_head }}
+          ALFA_CANDIDATE_ONLY_PINS: ${{ secrets.ALFA_CANDIDATE_ONLY_PINS }}
+          ALFA_CANDIDATE_ONLY_SOURCE_RUN_ID: ${{ secrets.ALFA_CANDIDATE_ONLY_SOURCE_RUN_ID }}
+          ALFA_CANDIDATE_ONLY_ACK: ${{ secrets.ALFA_CANDIDATE_ONLY_ACK }}
+          ALFA_SEGMENT_EPOCH_PINS: ${{ secrets.ALFA_SEGMENT_EPOCH_PINS }}
+          ALFA_ECONOMIC_GENESIS: ${{ secrets.ALFA_ECONOMIC_GENESIS }}
+          ALFA_ECONOMIC_CUTOVER: ${{ secrets.ALFA_ECONOMIC_CUTOVER }}
+          PRIVATE_WITNESS_TOKEN: ${{ steps.shadow_witness.outputs.token }}
+          WITNESS_INSTALLATION_ID: ${{ steps.shadow_witness.outputs.installation-id }}
+          PUBLIC_SOURCE_READ_TOKEN: ${{ github.token }}
+        run: /usr/bin/python3 -I -B ops/segment_economic/candidate_only_verify.py
