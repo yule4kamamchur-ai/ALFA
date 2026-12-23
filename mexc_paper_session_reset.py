@@ -5,17 +5,73 @@ presentation counters. Ordinary scans cannot initiate a reset.
 from copy import deepcopy
 import math
 import os
+import re
+import hashlib
 import mexc_universe_v1718 as universe
 import mexc_manual_v17165 as manual
 
 KEY = 'v172_financial_session'
 RESET_ID = 'ALFA_PAPER_CLEAN_START_20261220_V1'
+RESET_ID_V2 = 'ALFA_PAPER_CLEAN_START_20261223_V2'
+ARCHIVE_V1 = 'v172_financial_session_v1_archive'
 RESET_INSTANCE = '87ce9395a35a493788c238a09162ebd1'
 FIELDS = ('trades','wins','net_usd','net_r','gross_profit','gross_loss')
 
 
 def requested():
     return os.getenv('ALFA_OWNER_SESSION_RESET','false').lower() == 'true'
+
+
+def requested_v2():
+    return os.getenv('ALFA_OWNER_SESSION_RESET_V2_INTERNAL') == RESET_ID_V2
+
+
+def flat_v2(book, summary, now):
+    import mexc_profit_v168 as p
+    if not isinstance(summary,dict) or book.get(KEY,{}).get('id')!=RESET_ID or ARCHIVE_V1 in book:
+        return False
+    # No hidden or malformed exposure; visible and native exposure must both be exactly zero.
+    if any(v is not None for k,v in book.items() if k.startswith('v168_') and k.endswith('_active')):
+        return False
+    if any(type(summary.get(k)) not in (int,float) or summary[k]!=0 for k in
+           ('open_count','protected_count','unprotected_count','reserved_usdt','reserved_notional_usdt','margin_used_usdt')):
+        return False
+    if type(summary.get('free_slots')) is not int or summary['free_slots']!=2 or book.get('last_summary',{}).get('open_positions')!=[]:
+        return False
+    try:
+        return p.positions(book)==[] and p.reservations(book,now)==(0,0,0) and p.risk_slots(book,now)['free_slots']==2 and all(math.isfinite(v) for v in p.account_equity(book)) and p.account_equity(book)[0]==p.account_equity(book)[1]
+    except (ValueError,TypeError,KeyError,OverflowError):
+        return False
+
+
+def archive_v1(book, source_sha):
+    import mexc_profit_v168 as p
+    if not isinstance(source_sha,str) or not re.fullmatch('[a-f0-9]{40}',source_sha):
+        raise ValueError('Missing exact prior ALFA runtime commit')
+    summary=book['last_summary']
+    # Raw history remains in the book and immutable parent plus cold archive refs.
+    rows=session_history(book,p.rows(book,'_history'))
+    ids=[]
+    for h in rows:
+        trade_id=h.get('trade_id') or h.get('signal_event_key')
+        if not isinstance(trade_id,str) or not trade_id or type(h.get('closed_ts')) is not int:
+            raise ValueError('Missing prior closure identity')
+        ids.append(dict(symbol=h['symbol'],opened_ts=h['opened_ts'],closed_ts=h['closed_ts'],trade_id=trade_id,event_id=hashlib.sha256(f"{trade_id}:{h['closed_ts']}".encode()).hexdigest()))
+    return dict(prior_runtime_sha=source_sha,closure_registry_path='closure_events',visible_closure_ids=ids,session=deepcopy(book[KEY]),capital=deepcopy(book.get('v172_capital')),
+                summary={k:deepcopy(summary[k]) for k in ('asof_ts','started_ts','balance_usdt','equity_usdt','realised_usdt','trades','wins','wr_pct','pf','scan_mdd_usdt','cycles','admissions')})
+
+
+def attempt_v2(book, now):
+    import mexc_profit_v168 as p
+    if not flat_v2(book,book.get('last_summary'),now):
+        return {'status':'WAITING_CONFIRMED_FLAT'}
+    b=deepcopy(book);hist=p.rows(b,'_history');totals=_totals(b,hist);bal,eq=p.account_equity(b)
+    b[ARCHIVE_V1]=archive_v1(b,os.getenv('ALFA_RESET_PRIOR_RUNTIME_SHA'))
+    b[KEY]=dict(id=RESET_ID_V2,started_ts=now,baseline=totals,asset_baseline=universe.asset_stats(b,hist),origin_baseline=manual.origin_stats(b,hist,totals['trades'],totals['wins'],totals['net_usd']),prior_capital=deepcopy(b.get(p.CAPITAL_KEY)),prior_balance_usdt=bal,prior_peak_usdt=b.get('peak'),prior_mdd_usdt=b.get('mdd'),prior_cycles=b.get('cycles',0),prior_admissions=b.get('admissions',0),closed=[],cancelled=[])
+    b[p.CAPITAL_KEY]=dict(effective_ts=now,starting_balance_usdt=p.INITIAL_BALANCE,pre_upgrade_realised_usdt=totals['net_usd'],cash_adjustment_usdt=p.INITIAL_BALANCE-bal,prior_peak_usdt=b.get('peak',p.INITIAL_BALANCE),prior_mdd_usdt=b.get('mdd',0.))
+    b['peak']=p.INITIAL_BALANCE;b['mdd']=0.
+    book.clear();book.update(b)
+    return {'status':'RESET_DONE','closed':0,'cancelled':0,'prior_balance_usdt':round(bal,2),'started_ts':now}
 
 
 def session_history(book, history):

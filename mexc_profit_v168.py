@@ -1550,7 +1550,12 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
             limit_cancellations[a['symbol']]=cancel_pending(book,a,now,reason,**info)
     # One owner-authorized ALFA session cutover; never admit in the cutover cycle.
     reset_status=None
-    if private_policy is None and paper_session.requested() and book.get(paper_session.KEY,{}).get('id') != paper_session.RESET_ID:
+    if private_policy is None and paper_session.requested_v2():
+        allow_new=False
+        reset_status=paper_session.attempt_v2(book,now)
+        if reset_status['status']!='RESET_DONE':
+            raise ValueError('ALFA V2 reset requires confirmed flat')
+    elif private_policy is None and paper_session.requested() and book.get(paper_session.KEY) is None:
         allow_new=False
         reset_status=paper_session.attempt(sc,book,data,now)
         if reset_status['status']!='RESET_DONE':
