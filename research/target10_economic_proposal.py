@@ -96,7 +96,7 @@ def restore(ctx,files,cfg):
                 and all(files[BOOKS[k]]==book_bytes(state,k) for k in model.MODELS),"HOLD_PRIOR_BOOKS")
     scope_state(state,ctx);return state
 
-def source(repo,ctx,source_sha,*,receipt_lookup=None):
+def source(repo,ctx,source_sha,*,receipt_lookup=None,run_lookup=None):
     # Exact underlying source guard authenticates successful provider run and artifact
     # against raw commit/tree/blobs, not caller-supplied booleans or receipt metadata.
     require(oid(source_sha) and runner._source_build_pin()==ctx.source_build,"HOLD_SOURCE_BUILD_PIN")
@@ -104,7 +104,7 @@ def source(repo,ctx,source_sha,*,receipt_lookup=None):
         parents=runner._run_git(repo,["show","-s","--format=%P",source_sha]).split()
         require(parents==[ctx.source_sha],"HOLD_SOURCE_GAP_OR_REPLAY")
         mem=json.loads(runner._run_git(repo,["show",f"{source_sha}:{runner.DEFAULT_MEMORY_PATH}"]))
-        require(runner._verified_native_terminal(repo,runner.DEFAULT_REF,source_sha,mem,receipt_lookup=receipt_lookup),"HOLD_NATIVE_RECEIPT")
+        require(runner._verified_native_terminal(repo,runner.DEFAULT_REF,source_sha,mem,receipt_lookup=receipt_lookup,run_lookup=run_lookup),"HOLD_NATIVE_RECEIPT")
         ts=mem["last_run_ts"]
         require(pos(ts) and ts>ctx.source_ts,"HOLD_SOURCE_CLOCK")
         tree=runner._run_git(repo,["rev-parse",f"{source_sha}^{{tree}}"])
@@ -121,7 +121,7 @@ def source(repo,ctx,source_sha,*,receipt_lookup=None):
     except Hold:raise
     except Exception as exc:raise Hold("HOLD_SOURCE_READ") from exc
 
-def propose(repo,ctx:Context,prior_files:Mapping[str,bytes],source_sha:str,*,approved=False,receipt_lookup=None)->Proposal:
+def propose(repo,ctx:Context,prior_files:Mapping[str,bytes],source_sha:str,*,approved=False,receipt_lookup=None,run_lookup=None)->Proposal:
     """Pure proposal/read-only source verification. No writes or implicit activation."""
     require(approved is True,"HOLD_PROPOSAL_OFF")
     ctx.validate()
@@ -132,10 +132,10 @@ def propose(repo,ctx:Context,prior_files:Mapping[str,bytes],source_sha:str,*,app
         try:
             base=json.loads(runner._run_git(repo,["show",f"{ctx.source_sha}:{runner.DEFAULT_MEMORY_PATH}"]))
             require(base["last_run_ts"]==ctx.source_ts and runner._source_build_pin()==ctx.source_build
-                    and runner._verified_native_terminal(repo,runner.DEFAULT_REF,ctx.source_sha,base,receipt_lookup=receipt_lookup),"HOLD_GENESIS_SOURCE")
+                    and runner._verified_native_terminal(repo,runner.DEFAULT_REF,ctx.source_sha,base,receipt_lookup=receipt_lookup,run_lookup=run_lookup),"HOLD_GENESIS_SOURCE")
         except Hold:raise
         except Exception as exc:raise Hold("HOLD_GENESIS_SOURCE") from exc
-    ts,receipt_hash,pairs=source(repo,ctx,source_sha,receipt_lookup=receipt_lookup)
+    ts,receipt_hash,pairs=source(repo,ctx,source_sha,receipt_lookup=receipt_lookup,run_lookup=run_lookup)
     state=model.advance(prev,source_sha,ts,pairs,model_config=cfg,native_terminal_provenance=True,
                         ancestry_checker=lambda old,new:old==ctx.source_sha and new==source_sha)
     nxt=Context(**{**ctx.__dict__,"seq":ctx.seq+1,"source_sha":source_sha,"source_ts":ts})

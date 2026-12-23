@@ -50,3 +50,18 @@ class Economic(unittest.TestCase):
     def test_duplicate_same_source_rejected(self):
         a=self.proposal();next_ctx=replace(self.ctx,seq=1,source_sha='2'*40,source_ts=2000,prior_manifest_hash=a.manifest_sha256,expected_head='f'*40,prev_ack='a'*64)
         with self.assertRaises(e.Hold):self.proposal(a.files,next_ctx,'2'*40)
+
+    def test_pinned_provider_callbacks_forwarded_without_bypassing_native_checks(self):
+        receipt_lookup=lambda run,build:None
+        run_lookup=lambda run:None
+        original=self.proposal()
+        self.proof.reset_mock()
+        same=e.propose('mock',self.ctx,{},'2'*40,approved=True,receipt_lookup=receipt_lookup,run_lookup=run_lookup)
+        self.assertEqual(dict(original.files),dict(same.files))
+        self.assertEqual(self.proof.call_count,2)
+        for call in self.proof.call_args_list:
+            self.assertIs(call.kwargs['receipt_lookup'],receipt_lookup)
+            self.assertIs(call.kwargs['run_lookup'],run_lookup)
+        self.proof.side_effect=[True,False]
+        with self.assertRaisesRegex(e.Hold,'HOLD_NATIVE_RECEIPT'):
+            e.propose('mock',self.ctx,{},'2'*40,approved=True,receipt_lookup=receipt_lookup,run_lookup=run_lookup)
