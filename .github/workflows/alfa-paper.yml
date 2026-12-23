@@ -141,6 +141,7 @@ jobs:
           ACTUAL_PUBLIC_PERSIST_OUTCOME: ${{ steps.paper_persist.outcome }}
           ALFA_ATTEST_RECEIPT_ENABLED: ${{ vars.ALFA_ATTEST_RECEIPT_ENABLED }}
           ALFA_APPROVED_ATTESTATION_BUILD: ${{ vars.ALFA_APPROVED_ATTESTATION_BUILD }}
+          ALFA_APPROVED_ATTESTATION_RUN_ID: ${{ vars.ALFA_APPROVED_ATTESTATION_RUN_ID }}
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -I -B ops/alfa_persist_receipt.py
       - name: Upload public provenance hashes only (not market or ledger data)
         if: ${{ success() && steps.target10_persist_receipt.outcome == 'success' }}

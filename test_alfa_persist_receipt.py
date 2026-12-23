@@ -53,6 +53,7 @@ class ReceiptTests(unittest.TestCase):
             self.assertEqual(digest,hashlib.sha256(raw).hexdigest())
             out=temp/'_runner_file_commands'/'set_output_123-abc';out.parent.mkdir();out.touch()
             env.update(GITHUB_OUTPUT=str(out),ALFA_APPROVED_ATTESTATION_BUILD='a'*40)
+            env['ALFA_APPROVED_ATTESTATION_RUN_ID']='42'
             self.assertFalse(r.emit_attestation_output(env,digest));self.assertEqual(out.read_bytes(),b'')
             env['ALFA_ATTEST_RECEIPT_ENABLED']='true'
             for patch in ({'ALFA_APPROVED_ATTESTATION_BUILD':'b'*40},{'GITHUB_OUTPUT':str(temp/'wrong')},{'GITHUB_WORKFLOW_SHA':'b'*40}):
@@ -76,3 +77,24 @@ class ReceiptTests(unittest.TestCase):
         for v,rc in [('sha256:'+'a'*64,0),('',3),('sha256:'+'a'*63,3),('sha256:'+'Z'*64,3),('sha256:'+'a'*64+'\nfoo',3)]:
             p=subprocess.run(['bash','-c',script],env={**os.environ,'RECEIPT_DIGEST':v},capture_output=True)
             self.assertEqual(p.returncode,rc)
+
+    def test_attestation_exact_one_run_and_attempt_pin(self):
+        with tempfile.TemporaryDirectory() as d:
+            temp=Path(d);env,_,git=self.fixture(temp)
+            digest=r.write_receipt(temp,r.build_receipt(env,git))
+            out=temp/'_runner_file_commands'/'set_output_123-abc';out.parent.mkdir();out.touch()
+            env.update(GITHUB_OUTPUT=str(out),ALFA_ATTEST_RECEIPT_ENABLED='true',ALFA_APPROVED_ATTESTATION_BUILD='a'*40)
+            for patch in ({},{'ALFA_APPROVED_ATTESTATION_RUN_ID':'43'},
+                          {'ALFA_APPROVED_ATTESTATION_RUN_ID':'042'},
+                          {'ALFA_APPROVED_ATTESTATION_RUN_ID':'42','GITHUB_RUN_ID':'43'},
+                          {'ALFA_APPROVED_ATTESTATION_RUN_ID':'42','GITHUB_RUN_ATTEMPT':'2'},
+                          {'ALFA_APPROVED_ATTESTATION_RUN_ID':'0','GITHUB_RUN_ID':'0'},
+                          {'ALFA_APPROVED_ATTESTATION_RUN_ID':'x','GITHUB_RUN_ID':'x'}):
+                with self.subTest(patch=patch),self.assertRaisesRegex(r.Hold,'HOLD_ATTESTATION_RUN_PIN'):
+                    r.emit_attestation_output({**env,**patch},digest)
+                self.assertEqual(out.read_bytes(),b'')
+            good={**env,'ALFA_APPROVED_ATTESTATION_RUN_ID':'42'}
+            self.assertTrue(r.emit_attestation_output(good,digest))
+            self.assertEqual(out.read_text(),'receipt_digest=sha256:'+digest+'\n')
+            with self.assertRaises(r.Hold):r.emit_attestation_output({**good,'GITHUB_RUN_ID':'43'},digest)
+            self.assertEqual(out.read_text(),'receipt_digest=sha256:'+digest+'\n')
