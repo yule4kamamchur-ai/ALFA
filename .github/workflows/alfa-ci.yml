@@ -1,6 +1,16 @@
 name: ALFA offline PAPER verification
 on:
   workflow_dispatch:
+    inputs:
+      approve_attestation_verification:
+        description: Verify the existing public receipt signature only
+        type: boolean
+        required: false
+        default: false
+      reviewed_verifier_build:
+        description: Exact audited commit of isolated verifier branch
+        type: string
+        required: false
   pull_request:
   push:
     paths:
@@ -11,6 +21,7 @@ permissions:
   contents: read
 jobs:
   offline:
+    if: github.event_name != 'workflow_dispatch' || !inputs.approve_attestation_verification
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -21,4 +32,28 @@ jobs:
         with:
           python-version: '3.12'
       - name: Verify local ALFA entry point and persistence on generated fixtures
-        run: python3 -m unittest -v test_alfa_runtime test_alfa_mexc_depth_layout test_alfa_target10_adaptive test_alfa_target10_shadow test_alfa_shadow_transport test_alfa_weak_route_paper test_alfa_alt_trend_pilot test_alfa_paper_entry_guards_cat_a test_alfa_persist_receipt test_alfa_detached_receipt
+        run: python3 -m unittest -v test_alfa_runtime test_alfa_mexc_depth_layout test_alfa_target10_adaptive test_alfa_target10_shadow test_alfa_shadow_transport test_alfa_weak_route_paper test_alfa_alt_trend_pilot test_alfa_paper_entry_guards_cat_a test_alfa_persist_receipt test_alfa_detached_receipt test_verify_public_receipt
+  public_signature_verification:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.approve_attestation_verification &&
+      github.repository == 'yule4kamamchur-ai/ALFA' && github.repository_id == '1503999681' &&
+      github.ref == 'refs/heads/research/detached-signature-verifier-proof-20261223' &&
+      github.actor_id == '286479969' && github.triggering_actor == github.actor &&
+      github.run_attempt == 1 && github.sha == inputs.reviewed_verifier_build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Verify exact reviewed public proof, no secrets or writes
+        shell: bash
+        env:
+          REVIEWED_VERIFIER_BUILD: ${{ inputs.reviewed_verifier_build }}
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_VERIFIER_BUILD" =~ ^[a-f0-9]{40}$ && "$(git rev-parse HEAD)" == "$REVIEWED_VERIFIER_BUILD" ]]
+          unset GH_TOKEN GITHUB_TOKEN
+          python3 -B verify_public_receipt.py
