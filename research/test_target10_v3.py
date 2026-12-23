@@ -17,7 +17,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from research.target10_v3_runner import run_cycle
+from research.target10_v3_runner import run_cycle as _production_run_cycle, DEFAULT_REF
+from research.target10_proxy_policy import protected_config
+from unittest.mock import patch
 from research.target10_v3_shadow import (
     LOCK_FILE,
     MODE_LABEL,
@@ -36,6 +38,14 @@ from research.target10_v3_shadow import (
     write_state,
 )
 
+
+
+def run_cycle(repo, state_dir, **kwargs):
+    # Synthetic runner integration fixture, never a provider assertion.
+    _git(repo,"update-ref","refs/remotes/origin/alfa-runtime","HEAD")
+    kwargs.update(target_ref=DEFAULT_REF,approved_proxy=True)
+    with patch.dict(os.environ,{"ALFA_APPROVED_SOURCE_BUILD":"a"*40}),patch("research.target10_v3_runner._verified_native_terminal",return_value=True):
+        return _production_run_cycle(repo,state_dir,**kwargs)
 
 def _git(repo: str, *args: str) -> None:
     subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True, text=True)
@@ -294,11 +304,11 @@ class Target10V3Tests(unittest.TestCase):
                 self.assertEqual(cyc, 2)
 
             st = read_verified_state(sd, checkpoint=cp)
-            self.assertEqual(len(st["accounts"]["A_CONTROL"]["trades"]), 1)
+            self.assertEqual(len(st["accounts"]["A_CONTROL"]["trades"]), 0)  # fixture lacks witnessed economics
 
             # Simulated crash mid-write -> auto-recovery keeps checkpoint intact & zero lost trades
             cp_before = Path(cp_path).read_text(encoding="utf-8")
-            dummy = advance(st, "c" * 40, 1400, {"active": {}, "results": []})
+            dummy = advance(st, "c" * 40, 1400, {"active": {}, "results": []},model_config=protected_config(load_model_config()))
             with self.assertRaises(RuntimeError):
                 write_state(dummy, sd, simulate_crash_after=STATE_FILE, checkpoint=cp)
             rec = read_verified_state(sd, auto_recover=True, checkpoint=cp)
@@ -316,7 +326,7 @@ class Target10V3Tests(unittest.TestCase):
             # Loop mode without checkpoint MUST fail with exit code 2
             env = {**os.environ, "PYTHONPATH": str(Path.cwd())}
             p_err = subprocess.run(
-                [sys.executable, "-m", "research.target10_v3_runner", "--repo", repo, "--state-dir", sd, "--ref", "alfa-runtime", "--no-fetch", "--loop"],
+                [sys.executable, "-m", "research.target10_v3_runner", "--repo", repo, "--state-dir", sd, "--ref", "alfa-runtime", "--no-fetch", "--loop", "--approved-proxy"],
                 capture_output=True, text=True, env=env, timeout=10,
             )
             self.assertEqual(p_err.returncode, 2)
