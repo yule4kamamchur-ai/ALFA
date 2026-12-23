@@ -145,7 +145,8 @@ def export(root: Path, transport: Path) -> int:
             raise ValueError('ALFA state is not a monotonic advance of the same ledger')
         validate_transition(data(previous / NAMES[0]), data(previous / NAMES[1]),
                             data(current / NAMES[0]), data(current / NAMES[1]), consecutive=False,
-                            archive_dir=current/'research_archive')
+                            archive_dir=current/'research_archive',
+                            prior_runtime_sha=subprocess.check_output(['git','-C',str(transport),'rev-parse','HEAD'],text=True).strip() if (transport/'.git').exists() else None)
         shutil.rmtree(previous)
     else:
         shutil.copyfile(root / 'identity.json', transport / 'identity.json')

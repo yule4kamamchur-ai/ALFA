@@ -54,7 +54,7 @@ case "${1:-}" in
         python3 ops/alfa_state_branch.py verify-tree "$ALFA_TRANSPORT" FETCH_HEAD
         git -C "$ALFA_TRANSPORT" checkout --quiet --detach FETCH_HEAD
         python3 ops/alfa_state_branch.py restore "$ALFA_TRANSPORT" "$ALFA_STATE_ROOT"
-        printf '%s\n' 'new_ledger=false' >> "$GITHUB_OUTPUT"
+        printf '%s\n' 'new_ledger=false' "runtime_sha=$sha" >> "$GITHUB_OUTPUT"
         ;;
       2)
         echo 'ALFA state missing; public runtime never resets the ledger.' >&2

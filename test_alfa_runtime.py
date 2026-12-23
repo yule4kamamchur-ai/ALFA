@@ -305,6 +305,50 @@ class LedgerRecoveryRegressionTests(unittest.TestCase):
                 self.assertEqual(again['main_summary']['financial_session'],summary['financial_session'])
                 self.assertEqual(again['main_summary']['cycles'],1)
 
+    def test_owner_v2_flat_reset_preserves_archive_and_is_one_shot(self):
+        import mexc_paper_session_reset as reset
+        from copy import deepcopy
+        with TemporaryDirectory() as tmp, patch.dict(os.environ):
+            root=Path(tmp)/'.alfa-state'
+            self.seed(root)
+            owner=json.loads((root/'identity.json').read_text())['instance']
+            with patch.object(reset,'RESET_INSTANCE',owner):
+                old=a.run_one(root,fetcher=fixture)
+                oldmem=json.loads((root/'current'/a.MEMORY).read_text())
+                prior=oldmem['parallel_v164']['books'][self.PROFILE]
+                os.environ['ALFA_RESET_PRIOR_RUNTIME_SHA']='a'*40
+                expected=reset.archive_v1(prior,'a'*40)
+                for name,value in [('reserved_usdt',None),('free_slots',1),('margin_used_usdt',1)]:
+                    bad=deepcopy(prior);bad['last_summary'][name]=value;saved=deepcopy(bad)
+                    self.assertEqual(reset.attempt_v2(bad,old['updated_ts']+1)['status'],'WAITING_CONFIRMED_FLAT')
+                    self.assertEqual(bad,saved)
+                for phase in ('OPEN','PENDING_LIMIT'):
+                    bad=deepcopy(prior);bad['v168_sol_usdt_active']={'phase':phase};saved=deepcopy(bad)
+                    self.assertEqual(reset.attempt_v2(bad,old['updated_ts']+1)['status'],'WAITING_CONFIRMED_FLAT')
+                    self.assertEqual(bad,saved)
+                import fcntl
+                with (root/'.lock').open('a+') as held:
+                    fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    os.environ['ALFA_OWNER_SESSION_RESET_V2_APPROVED']='true'
+                    with self.assertRaises(BlockingIOError):a.run_one(root,fetcher=fixture)
+                    self.assertEqual(json.loads((root/'current'/a.MEMORY).read_text()),oldmem)
+                state=a.run_one(root,fetcher=fixture);summary=state['main_summary']
+                self.assertEqual(summary['financial_session']['id'],reset.RESET_ID_V2)
+                self.assertEqual((summary['balance_usdt'],summary['equity_usdt'],summary['trades'],summary['cycles'],summary['open_count']),(100,100,0,0,0))
+                self.assertEqual(state['closed_history'],[])
+                mem=json.loads((root/'current'/a.MEMORY).read_text())
+                book=mem['parallel_v164']['books'][self.PROFILE]
+                self.assertEqual(book[reset.ARCHIVE_V1],expected)
+                from ops.alfa_ledger_guard import validate_transition
+                with self.assertRaisesRegex(ValueError,'archive mismatch'):
+                    validate_transition(old,oldmem,state,mem,prior_runtime_sha='b'*40)
+                self.assertEqual(book['v168_sol_usdt_history'],prior['v168_sol_usdt_history'])
+                self.assertEqual(len(list((root/'closure_events').iterdir())),1)
+                os.environ['ALFA_OWNER_SESSION_RESET_V2_APPROVED']='true'
+                again=a.run_one(root,fetcher=fixture)
+                self.assertEqual(again['main_summary']['financial_session'],summary['financial_session'])
+                self.assertEqual(again['main_summary']['cycles'],1)
+
     def test_orphaned_outbox_blocks_bootstrap_without_ledger_or_outbox_writes(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp) / '.alfa-state'

@@ -132,17 +132,20 @@ def validate_pair(state, memory):
             'primary generation timestamp/profile')
     require(all(k in public and k in summary and public[k]==summary[k] for k in CONSERVATION),
             'state/memory summary mismatch')
-    from mexc_paper_session_reset import KEY, RESET_ID, RESET_INSTANCE
+    from mexc_paper_session_reset import KEY, RESET_ID, RESET_ID_V2, RESET_INSTANCE, ARCHIVE_V1, archive_v1, flat_v2
     sess=book.get(KEY)
     base={}
     start=book.get('started_ts'); prior_cycles=0
     if sess is not None:
         sess=mapping(sess,'financial session')
         if 'alfa_runtime' in state:require(state['alfa_runtime'].get('instance')==RESET_INSTANCE,'foreign session owner')
-        require(sess.get('id')==RESET_ID and ts(sess.get('started_ts')) and start<=sess['started_ts']<=when and count(sess.get('prior_cycles')), 'unapproved financial session reset')
+        require(sess.get('id') in (RESET_ID,RESET_ID_V2) and ts(sess.get('started_ts')) and start<=sess['started_ts']<=when and count(sess.get('prior_cycles')), 'unapproved financial session reset')
+        if sess['id']==RESET_ID_V2:
+            arc_v1=mapping(book.get(ARCHIVE_V1),'V1 session archive')
+            require(isinstance(arc_v1.get('prior_runtime_sha'),str) and re.fullmatch('[a-f0-9]{40}',arc_v1['prior_runtime_sha']) and arc_v1.get('session',{}).get('id')==RESET_ID and arc_v1.get('closure_registry_path')=='closure_events' and isinstance(arc_v1.get('visible_closure_ids'),list),'V2 session archive identity')
         start=sess['started_ts']; prior_cycles=sess['prior_cycles'];base=mapping(sess.get('baseline'),'session baseline')
         require(count(base.get('trades')) and count(base.get('wins')) and base['wins']<=base['trades'] and money(base.get('net_usd')), 'invalid session baseline')
-        require(public.get('financial_session',{}).get('id')==RESET_ID and public['financial_session'].get('started_ts')==start, 'session publication mismatch')
+        require(public.get('financial_session',{}).get('id')==sess['id'] and public['financial_session'].get('started_ts')==start, 'session publication mismatch')
     require(public['mode']=='PAPER_SEPARATE_ACCOUNT' and public['initial_deposit']==100 and
             ts(book.get('started_ts')) and start==public['started_ts']<=when and
             count(book.get('cycles')) and count(public['cycles']) and book['cycles']-prior_cycles==public['cycles'] and book['cycles']>0 and
@@ -238,15 +241,22 @@ def validate_existing_archive(memory,book,archive_dir):
             near(arc.get('net',0),sum(realised)), 'primary verified archive totals mismatch')
 
 
-def validate_transition(before_state,before_memory,state,memory,*,consecutive=True,archive_dir=None):
+def validate_transition(before_state,before_memory,state,memory,*,consecutive=True,archive_dir=None,prior_runtime_sha=None):
     before, b, before_active,old_hot = validate_pair(before_state,before_memory)
     after, a, active, hot = validate_pair(state,memory)
-    from mexc_paper_session_reset import KEY, RESET_ID, RESET_INSTANCE
+    from mexc_paper_session_reset import KEY, RESET_ID, RESET_ID_V2, RESET_INSTANCE, ARCHIVE_V1, archive_v1, flat_v2
     old_session=before.get(KEY); new_session=after.get(KEY)
-    cutover=old_session is None and new_session is not None
+    cutover_v2=(isinstance(old_session,dict) and old_session.get('id')==RESET_ID and isinstance(new_session,dict) and new_session.get('id')==RESET_ID_V2)
+    cutover=(old_session is None and new_session is not None) or cutover_v2
+    if cutover_v2:
+        require(not before_active and not active and flat_v2(before,b,b['asof_ts']) and flat_v2(before,before['last_summary'],b['asof_ts']) and after.get(ARCHIVE_V1)==archive_v1(before,prior_runtime_sha),'unconfirmed flat or V1 archive mismatch')
+        require(a.get('admissions')==0 and a.get('scan_mdd_usdt')==0 and a.get('wr_pct') is None and a.get('pf') is None,'V2 visible session counters not reset')
+        require(new_session['baseline']['trades']==old_session['baseline']['trades']+b['trades'] and new_session['baseline']['wins']==old_session['baseline']['wins']+b['wins'] and near(new_session['baseline']['net_usd'],old_session['baseline']['net_usd']+b['realised_usdt']),'V2 baseline mismatch')
+    else:
+        require(before.get(ARCHIVE_V1)==after.get(ARCHIVE_V1),'V1 archive changed')
     require(a['asof_ts']>b['asof_ts'] and after['started_ts']==before['started_ts'] and after['cycles']>before['cycles'] and (not consecutive or after['cycles']==before['cycles']+1),'generation or underlying cycle reset')
     if cutover:
-        require(before_state.get('alfa_runtime',{}).get('instance')==RESET_INSTANCE and new_session.get('id')==RESET_ID and new_session['started_ts']==a['asof_ts'] and new_session['prior_cycles']==after['cycles'] and a['cycles']==a['trades']==a['wins']==a['open_count']==0 and near(a['realised_usdt'],0) and near(a['balance_usdt'],100) and near(a['equity_usdt'],100), 'unauthorized or incomplete session cutover')
+        require(before_state.get('alfa_runtime',{}).get('instance')==RESET_INSTANCE and new_session.get('id')==(RESET_ID_V2 if cutover_v2 else RESET_ID) and new_session['started_ts']==a['asof_ts'] and new_session['prior_cycles']==after['cycles'] and a['cycles']==a['trades']==a['wins']==a['open_count']==0 and near(a['realised_usdt'],0) and near(a['balance_usdt'],100) and near(a['equity_usdt'],100), 'unauthorized or incomplete session cutover')
         prior_cap=before.get('v172_capital',{})
         prior_cash=prior_cap.get('starting_balance_usdt',100)+new_session['baseline']['net_usd']-prior_cap.get('pre_upgrade_realised_usdt',0)
         require(near(prior_cash,new_session.get('prior_balance_usdt')), 'pre-cutover cash mismatch')
@@ -265,7 +275,7 @@ def validate_transition(before_state,before_memory,state,memory,*,consecutive=Tr
         require(new[:len(old)]==old,'old primary close lost, changed or moved out of sequence')
         new_closures+=len(new)-len(old)
     require(not (prior_layout.keys()-next_layout.keys()),'previously indexed primary slot disappeared')
-    expected_closures=(new_session['baseline']['trades']-b['trades']) if cutover else a['trades']-b['trades']
+    expected_closures=0 if cutover_v2 else (new_session['baseline']['trades']-b['trades']) if cutover else a['trades']-b['trades']
     require(new_closures==expected_closures,'new primary close count mismatch')
     live_ids={item[1:4] for item in active if item[0]=='OPEN'}
     ended={ident(item) for item in hot}

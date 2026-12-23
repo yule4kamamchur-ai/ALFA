@@ -128,6 +128,7 @@ def _paper_environment() -> None:
         if key.startswith(('BZU_', 'MEXC_', 'TELEGRAM_', 'GH_')) or key in {'GITHUB_TOKEN', 'GITHUB_PAT'}:
             os.environ.pop(key, None)
     os.environ.pop('ALFA_OWNER_SESSION_RESET', None)
+    os.environ.pop('ALFA_OWNER_SESSION_RESET_V2_INTERNAL', None)
     os.environ.update(PROFILE)
 
 
@@ -257,8 +258,15 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
                 _copy_previous(previous, stage)
             if run is None:
                 _paper_environment()
-                from mexc_paper_session_reset import RESET_INSTANCE, RESET_ID, KEY
-                if previous is not None and identity.get('instance') == RESET_INSTANCE and book.get(KEY,{}).get('id') != RESET_ID:
+                from mexc_paper_session_reset import RESET_INSTANCE, RESET_ID_V2, KEY, flat_v2
+                if os.environ.pop('ALFA_OWNER_SESSION_RESET_V2_APPROVED','false')=='true':
+                    if previous is None or identity.get('instance')!=RESET_INSTANCE:
+                        raise ValueError('ALFA V2 reset wrong ledger')
+                    if book.get(KEY,{}).get('id')!=RESET_ID_V2:
+                        if not re.fullmatch('[a-f0-9]{40}',os.getenv('ALFA_RESET_PRIOR_RUNTIME_SHA','')) or not flat_v2(book,previous_state.get('main_summary'),previous_state['updated_ts']) or not flat_v2(book,book.get('last_summary'),previous_state['updated_ts']):
+                            raise ValueError('ALFA V2 reset requires confirmed flat')
+                        os.environ['ALFA_OWNER_SESSION_RESET_V2_INTERNAL']=RESET_ID_V2
+                elif previous is not None and identity.get('instance') == RESET_INSTANCE and book.get(KEY) is None:
                     os.environ['ALFA_OWNER_SESSION_RESET']='true'
                 from mexc_multi_scanner import run_cycle as run
             run(stage / STATE, stage / MEMORY, notify=False, fetcher=fetcher, manual_requests=())
@@ -281,7 +289,7 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
                 if initial['cycles'] != 1 or initial['trades'] != 0 or initial['balance_usdt'] != 100:
                     raise ValueError('Bootstrap did not create a new independent ALFA PAPER ledger')
             else:
-                validate_transition(previous_state, previous_memory, state, staged_memory, archive_dir=stage/'research_archive')
+                validate_transition(previous_state, previous_memory, state, staged_memory, archive_dir=stage/'research_archive', prior_runtime_sha=os.getenv('ALFA_RESET_PRIOR_RUNTIME_SHA'))
             state['alfa_runtime'] = identity
             _write_json(stage / STATE, state)
             _write_json(stage / EVENTS, event_index(state))
