@@ -1361,6 +1361,18 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
         except Exception:
             adaptive_report['status']='OBSERVER_ERROR'
     selected=admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable)
+    # Separate opt-in PRIVATE prospective observer; never alter native result.
+    # No public trace/schema or book mutation, no duplicate scan.
+    if private_policy is None and os.getenv('ALFA_M1_COUNTER_CONFIRM_OBSERVER','').strip().lower()=='true':
+        try:
+            from research.st_m15_confirm_observer import observe_after_native_admit,invalidate_capture
+        except Exception:
+            pass  # no hook means no publishable stage
+        else:
+            try:
+                observe_after_native_admit(state,data,[(p,book.get(slot(p['symbol'])+'_active')) for p in selected],now)
+            except Exception:
+                invalidate_capture()  # argument formation or observer failed; sticky no stage
     if adaptive_plan is not None:
         try:
             adaptive_report=adaptive.attach(adaptive_plan,selected,book)
