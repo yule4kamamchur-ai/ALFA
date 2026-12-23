@@ -40,12 +40,14 @@ def safe(fn):
     return wrapped
 @contextmanager
 def capture():
-    scope={'rows':{},'aliases':{},'refs':{},'rechecks':set(),'failed':False,'finished':False}
+    scope={'rows':{},'aliases':{},'refs':{},'rechecks':set(),'trials':{},'failed':False,'finished':False}
     token=_CTX.set(scope)
     try:yield scope
     finally:_CTX.reset(token)
 def enabled():return _CTX.get() is not None
 def _row(scope,c):
+    trial=scope['trials'].get(id(c))
+    if trial is not None:return trial['row']
     i=scope['aliases'].get(id(c),id(c))
     return scope['rows'].get(i)
 @safe
@@ -100,11 +102,57 @@ def begin(scope,c,now):
     if now!=f['asof']:raise ValueError('mixed decision clock')
     f.update(phase='ACTUAL_FINAL',scope='REPLACEMENT_TRIAL' if id(c) in scope['aliases'] else 'DIRECT')
 @safe
+def leverage_trial(scope,original,trial,leverage):
+    """Capture one existing native sizing attempt in private scratch state.
+    Does not create a candidate, mutate candidates, or call sizing again.
+    """
+    r=_row(scope,original)
+    if r is None:return
+    i=id(trial)
+    if (r['funded']['phase']!='ACTUAL_FINAL' or i in scope['trials'] or
+            i in scope['rows'] or i in scope['aliases'] or i==id(original) or
+            type(leverage) is not int or not 1<=leverage<=10):
+        raise ValueError('unbound leverage trial')
+    scope['refs'][i]=trial
+    scope['trials'][i]={'owner':id(original),'row':{'funded':{**r['funded'],'leverage':leverage},
+                                                   'liquidation':dict(r['liquidation'])}}
+@safe
+def select_leverage_trial(scope,original,trial):
+    """Commit only the exact object whose return or rejection was selected.
+    Discard all other attempts. No public trace fields or extra evaluations.
+    """
+    r=_row(scope,original)
+    if r is None:return
+    record=scope['trials'].get(id(trial))
+    if record is None or record['owner']!=id(original):raise ValueError('selected leverage trial absent')
+    r['funded']=dict(record['row']['funded'])
+    r['liquidation']=dict(record['row']['liquidation'])
+    for i in list(scope['trials']):
+        if scope['trials'][i]['owner']==id(original):
+            del scope['trials'][i]
+            scope['refs'].pop(i,None)
+@safe
 def fields(scope,c,**kw):
     r=_row(scope,c)
     if r is None or r['funded']['phase']!='ACTUAL_FINAL':return
     if not set(kw)<=set(FUNDS+COST+ROUND+MARGIN):raise ValueError('unknown funded field')
     r['funded'].update({k:numeric(v) for k,v in kw.items()})
+@safe
+def clear_unknown_quantity(scope,c):
+    """No valid size was returned by the actual later native attempt."""
+    r=_row(scope,c)
+    if r is None or r['funded']['phase']!='ACTUAL_FINAL':return
+    r['funded'].update(dict.fromkeys(ROUND+MARGIN))
+@safe
+def attempted_quantity(scope,c,z,lev,side,entry,tp,loss_cost,gain_cost,heat):
+    """Record a lower-step native attempt that actually lost venue evidence.
+    Observer arithmetic is isolated under safe(), never executed when OFF.
+    """
+    planned=z['reserve_usd'];profit=z['qty']*(side*(tp-entry)-gain_cost)
+    margin=max(z['notional']/lev+z['qty']*loss_cost,z['notional']/lev+(z['notional']/entry)*loss_cost)
+    fields(c,contracts=z['contracts'],step=z['contract_step'],contract_size=z['contract_size'],qty=z['qty'],
+           notional=z['notional'],side_heat=heat,planned_loss=planned,net_tp=profit,
+           net_rr=profit/planned if planned>0 else None,reserved_new_margin=margin)
 @safe
 def category(scope,c,result):
     r=_row(scope,c)
@@ -117,7 +165,9 @@ def category(scope,c,result):
 def liquidation(scope,c,reason,proof):
     r=_row(scope,c)
     if r is None:return
-    r['liquidation']={'status':'PASS' if reason is None and type(proof) is dict else 'FAIL' if reason else None,'reason':scalar(reason)}
+    status=('UNKNOWN' if reason=='ALFA_PRIMARY_LIQUIDATION_DATA_UNKNOWN' else
+            'PASS' if reason is None and type(proof) is dict else 'FAIL' if reason else None)
+    r['liquidation']={'status':status,'reason':scalar(reason)}
 @safe
 def placed(scope,c,a):
     r=_row(scope,c)
@@ -125,7 +175,7 @@ def placed(scope,c,a):
     r['placement']=values(a,PLACEMENT)
 @safe
 def finish(scope,targets,detail,trace,pools):
-    if scope['finished'] or len(targets)!=len(detail):raise ValueError('duplicate/mixed finish')
+    if scope['finished'] or len(targets)!=len(detail) or scope['trials']:raise ValueError('duplicate/mixed finish or incomplete leverage evaluation')
     scope['finished']=True
     receipts=[]
     for (_,c,o),d in zip(targets,detail):
@@ -195,7 +245,9 @@ def validate(rows,targets,asof):
         else:req(pf is None and pl is None)
         def liq_result(d):
             scalars(d,LIQ);status,reason=d['status'],d['reason']
-            req(status in (None,'PASS','FAIL') and (type(reason) is str and bool(reason) if status=='FAIL' else reason is None))
+            if status=='UNKNOWN':req(reason=='ALFA_PRIMARY_LIQUIDATION_DATA_UNKNOWN')
+            elif status=='FAIL':req(type(reason) is str and bool(reason) and reason!='ALFA_PRIMARY_LIQUIDATION_DATA_UNKNOWN')
+            else:req(status in (None,'PASS') and reason is None)
         liq_result(r['liquidation'])
         if pl is not None:liq_result(pl)
         cat=r['category'];req(type(cat) is dict and set(cat)==set(CAT+('triggers',)))

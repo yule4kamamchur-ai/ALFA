@@ -171,4 +171,154 @@ class Tests(unittest.TestCase):
             self.assertLess(r['funded']['net_tp'],10)
             self.assertEqual(b,before);self.assertIs(b[p.slot('LINK_USDT')+'_active'],pending)
         finally:fixture.doCleanups()
+    def high_lev_candidate(self,fixture,symbol='LINK_USDT',side=1,order='LIMIT'):
+        c=fixture.candidate(symbol,side,order=order)
+        c.update(stop=100.-side*.7,risk=.7,tp=100.+side*2.7,rr=2.7/.7,
+                 spread_cost_rate=0.,signal_event_key=symbol+':'+str(side)+':EVENT:9001',
+                 model_schema='MEXC_V171_TEST',quote_ts=fixture.NOW,signal_known_ts=fixture.NOW-1000)
+        c['contract_spec']['maxLeverage']=10
+        fixture.native_target(c)
+        c['liquidation_metadata']['fields']['riskLimitCustom'][0]['maxLeverage']=10
+        return c
+    def actual_receipt(self,fixture,c,*,cap=None,legacy=False):
+        p,b,now=fixture.p,fixture.book,fixture.NOW
+        kw={'primary_final':True}
+        if legacy:kw['target10_override']=False
+        with observer.capture_private_v2() as trace:
+            a=CycleAudit(now);a.target(0,c,{'eligible':True});pool=[c]
+            z=p.size(c,b,cap,**kw)
+            reason=c.get('alpha_execution_reason') if z is None else 'NATIVE_ADMISSION_NOT_OBSERVED'
+            a.finish({},pool,pool,pool,pool,[],final_rejections={id(c):reason})
+        self.assertEqual(trace[1]['status'],'OBSERVED')
+        self.assertEqual(len(trace[1]['rows']),1)
+        v.validate(trace[1]['rows'],trace[0]['targets'],now)
+        if trace[1]['rows'][0]['liquidation']['status']=='UNKNOWN':
+            bad=copy.deepcopy(trace[1]['rows'])
+            bad[0]['liquidation']['status']='FAIL'
+            with self.assertRaises(ValueError):v.validate(bad,trace[0]['targets'],now)
+        return z,trace[1]['rows'][0]
+    def test_adaptive_multi_attempt_selected_exact_and_default_off(self):
+        from test_alfa_runtime import TwoRiskSlotsTests
+        import mexc_multi_scanner as sc
+        fixture=TwoRiskSlotsTests();fixture.setUp()
+        try:
+            p,b,now=fixture.p,fixture.book,fixture.NOW
+            c=self.high_lev_candidate(fixture)
+            before=copy.deepcopy((c,b))
+            with patch.object(p,'_size_at_leverage',wraps=p._size_at_leverage) as sized,patch.object(v,'leverage_trial',wraps=v.leverage_trial) as hooks:
+                off=p.size(c,b,primary_final=True)
+                self.assertEqual(sized.call_count,10);self.assertEqual(hooks.call_count,0)
+                self.assertEqual((c,b),before)
+                self.assertGreater(off['v168_leverage'],5);self.assertLess(off['v168_leverage'],10)
+                with observer.capture_private_v2() as trace:
+                    a=CycleAudit(now);a.target(0,c,{'eligible':True})
+                    new=p.size(c,b,primary_final=True)
+                    self.assertEqual(new,off);self.assertEqual(sized.call_count,20)
+                    v.recheck(c);again=sc._cap_sizing(c,b,p.budget(b))
+                    self.assertEqual(again,new);self.assertEqual(sized.call_count,30)
+                    pool=[c];a.finish({},pool,pool,pool,pool,[],final_rejections={id(c):'NATIVE_ADMISSION_NOT_OBSERVED'})
+                self.assertEqual(hooks.call_count,20)
+            r=trace[1]['rows'][0];self.assertEqual(trace[1]['status'],'OBSERVED')
+            self.assertEqual(r['funded']['step_source'],'SCANNER_RECHECK')
+            for f in (r['funded'],r['prior_funded']):
+                self.assertEqual(f['leverage'],off['v168_leverage'])
+                self.assertEqual(f['contracts'],off['contracts'])
+                self.assertEqual(f['net_tp'],off['v168_net_tp_usd'])
+                self.assertEqual(f['reserved_new_margin'],off['v168_reserved_margin_usd'])
+            self.assertEqual(r['liquidation']['status'],'PASS')
+            self.assertEqual(r['prior_liquidation']['status'],'PASS')
+            self.assertEqual((c,b),before)
+        finally:fixture.doCleanups()
+    def test_all_adaptive_trials_rejected_receipt_matches_return_reason(self):
+        from test_alfa_runtime import TwoRiskSlotsTests
+        fixture=TwoRiskSlotsTests();fixture.setUp()
+        try:
+            p,b=fixture.p,fixture.book
+            c=self.high_lev_candidate(fixture)
+            c.update(stop=98.,risk=2.,tp=104.2,rr=2.1,spread_cost_rate=.001)
+            fixture.native_target(c)
+            c['liquidation_metadata']['fields']['riskLimitCustom'][0]['maxLeverage']=10
+            off=copy.deepcopy(c);before=copy.deepcopy(b)
+            self.assertIsNone(p.size(off,b,primary_final=True))
+            self.assertEqual(off['alpha_execution_reason'],'ALFA_PRIMARY_NET_RR_LT_1_93')
+            with patch.object(p,'_size_at_leverage',wraps=p._size_at_leverage) as sized:
+                z,r=self.actual_receipt(fixture,c)
+                self.assertEqual(sized.call_count,10)
+            self.assertIsNone(z);self.assertEqual(c,off);self.assertEqual(b,before)
+            self.assertEqual(r['outcome'],off['alpha_execution_reason'])
+            self.assertGreaterEqual(r['funded']['net_tp'],10)
+            self.assertLess(r['funded']['net_rr'],1.93)
+            self.assertIsNone(r['liquidation']['status'])
+            self.assertTrue(all(x is None for x in r['placement'].values()))
+        finally:fixture.doCleanups()
+    def test_adaptive_replacement_recheck_selected_exact_no_duplicate(self):
+        from test_alfa_runtime import TwoRiskSlotsTests
+        import mexc_multi_scanner as sc
+        fixture=TwoRiskSlotsTests();fixture.setUp()
+        try:
+            p,b,now=fixture.p,fixture.book,fixture.NOW
+            pending=fixture.put(fixture.candidate('LINK_USDT',order='LIMIT'),'PENDING_LIMIT')
+            c=self.high_lev_candidate(fixture,'SOL_USDT',-1,'MARKET')
+            decisions={}
+            with observer.capture_private_v2() as trace:
+                a=CycleAudit(now);a.target(0,c,{'eligible':True})
+                with patch.object(p,'market_beats_pending',return_value=True),patch.object(p,'is_quiet_hours',return_value=False),patch.object(p.cat_a,'guards_enabled',return_value=False),patch.object(p,'_size_at_leverage',wraps=p._size_at_leverage) as sized:
+                    record=p.admit_market_replacement(sc,b,pending,c,now,p.budget(b),final_rejections=decisions)
+                    self.assertIsNotNone(record);self.assertEqual(sized.call_count,20)
+                pool=[c];a.finish({},pool,pool,pool,pool,[c],final_rejections=decisions)
+            self.assertEqual(trace[1]['status'],'OBSERVED')
+            self.assertEqual(len(trace[1]['rows']),1)
+            r=trace[1]['rows'][0];new=b[p.slot('SOL_USDT')+'_active']
+            self.assertEqual(r['funded']['scope'],'REPLACEMENT_TRIAL')
+            self.assertEqual(r['prior_funded']['step_source'],'RANK_PRECHECK')
+            self.assertEqual(r['funded']['step_source'],'SCANNER_RECHECK')
+            self.assertEqual(r['funded']['leverage'],new['sizing']['v168_leverage'])
+            self.assertEqual(r['funded']['contracts'],new['sizing']['contracts'])
+            self.assertEqual(r['placement']['phase'],'OPEN')
+            self.assertEqual(r['placement']['trade_id'],c['signal_id'])
+            self.assertIsNone(b[p.slot('LINK_USDT')+'_active'])
+        finally:fixture.doCleanups()
+    def test_missing_lower_step_quantity_is_unknown_not_prior_upper_failure(self):
+        from test_alfa_runtime import TwoRiskSlotsTests
+        fixture=TwoRiskSlotsTests();fixture.setUp()
+        try:
+            p,b=fixture.p,fixture.book
+            c=self.high_lev_candidate(fixture);off=copy.deepcopy(c);before=copy.deepcopy(b)
+            native_size=p.contract_size
+            def missing_lower(*args,**kw):
+                spec=args[5]
+                if float(spec.get('maxVol',10000))<500:return None,'INVALID_INPUT_OR_BUDGET'
+                return native_size(*args,**kw)
+            with patch.object(p,'contract_size',side_effect=missing_lower),patch.object(p.liquidation,'verify',return_value=(p.liquidation.RISK,None)):
+                self.assertIsNone(p.size(off,b,primary_final=True))
+                z,r=self.actual_receipt(fixture,c)
+            self.assertIsNone(z);self.assertEqual(c,off);self.assertEqual(b,before)
+            self.assertEqual(r['outcome'],'ALFA_PRIMARY_LIQUIDATION_DATA_UNKNOWN')
+            self.assertEqual(r['liquidation'],{'status':'UNKNOWN','reason':'ALFA_PRIMARY_LIQUIDATION_DATA_UNKNOWN'})
+            self.assertTrue(all(r['funded'][k] is None for k in v.ROUND+v.MARGIN))
+            self.assertIsNotNone(r['funded']['leverage'])
+            self.assertTrue(all(x is None for x in r['placement'].values()))
+        finally:fixture.doCleanups()
+    def test_legacy_direct_and_venue_fallback_exact(self):
+        from test_alfa_runtime import TwoRiskSlotsTests
+        fixture=TwoRiskSlotsTests();fixture.setUp()
+        try:
+            p,b=fixture.p,fixture.book
+            c=fixture.floor_candidate('LINK_USDT',order='LIMIT')
+            c.update(signal_event_key='LINK_USDT:1:EVENT:9002',model_schema='MEXC_V171_TEST')
+            fixture.native_target(c)
+            z,r=self.actual_receipt(fixture,c,legacy=True)
+            self.assertIsNotNone(z);self.assertEqual(r['funded']['leverage'],5)
+            self.assertEqual(r['funded']['contracts'],z['contracts'])
+            self.assertIsNone(r['liquidation']['status'])
+            c=self.high_lev_candidate(fixture)
+            c['liquidation_metadata']['fields']['limitMaxVol']=500
+            z,r=self.actual_receipt(fixture,c)
+            self.assertIsNotNone(z);self.assertEqual(z['contracts'],500)
+            self.assertEqual(r['funded']['contracts'],500)
+            self.assertEqual(r['funded']['leverage'],z['v168_leverage'])
+            self.assertEqual(r['funded']['reserved_new_margin'],z['v168_reserved_margin_usd'])
+            self.assertEqual(r['liquidation']['status'],'PASS')
+            self.assertFalse(p.positions(b))
+        finally:fixture.doCleanups()
 if __name__=='__main__':unittest.main()

@@ -464,15 +464,55 @@ class TwoRiskSlotsTests(unittest.TestCase):
                     self.floor_candidate('LINK_USDT',score=9),
                     self.floor_candidate('SOL_USDT',-1,order='LIMIT',score=8),
                     self.floor_candidate('NEAR_USDT',score=7)]
-        for c in candidates:
-            c['sizing']=p.size(c,b)
+        from copy import deepcopy
+        # Preserve the original fixed-5 scenario, then document the changed
+        # capital consequence: equal best quantity chooses lower L=4, which
+        # uses more collateral. Never force a second reservation to exist.
+        original=deepcopy(candidates);old_book=deepcopy(b)
+        def fixed5(c,book,cap=None,**kw):
+            return p._size_at_leverage(c,book,cap,selected_leverage=5,**kw)
+        with patch.object(p,'size',side_effect=fixed5):
+            for c in original:c['sizing']=p.size(c,old_book)
+            old_diag={c['symbol']:{'entry_routes':{}} for c in original}
+            old_selected=p.admit_ranked(sc,old_book,original,self.NOW,old_diag,{},None)
+        self.assertEqual([c['symbol'] for c in old_selected],['LINK_USDT','SOL_USDT'])
+        self.assertEqual(old_book['admissions'],2)
+        for c in candidates:c['sizing']=p.size(c,b)
+        diag={c['symbol']:{'entry_routes':{}} for c in candidates}
+        rejected={}
+        selected=p.admit_ranked(sc,b,candidates,self.NOW,diag,{},None,rejected)
+        self.assertEqual([c['symbol'] for c in selected],['LINK_USDT'])
+        self.assertEqual(selected[0]['sizing']['contracts'],old_selected[0]['sizing']['contracts'])
+        self.assertEqual(selected[0]['sizing']['v168_leverage'],4)
+        self.assertGreater(selected[0]['sizing']['v168_reserved_margin_usd'],old_selected[0]['sizing']['v168_reserved_margin_usd'])
+        self.assertEqual(rejected[id(candidates[2])],'ALFA_PRIMARY_NET_TP_LT_10')
+        self.assertEqual(b['admissions'],1)
+        self.assertEqual(p.risk_slots(b,self.NOW)['free_slots'],1)
+        self.assertEqual(len(p.positions(b)),1)
+
+    def test_supported_ten_two_risk_slots_no_duplicate(self):
+        import mexc_multi_scanner as sc
+        p,b=self.p,self.book
+        candidates=[self.floor_candidate('LINK_USDT',score=10),
+                    self.floor_candidate('LINK_USDT',score=9),
+                    self.floor_candidate('SOL_USDT',-1,order='LIMIT',score=8),
+                    self.floor_candidate('NEAR_USDT',score=7)]
+        second=candidates[2]
+        second['contract_spec']['maxLeverage']=10
+        fields=second['liquidation_metadata']['fields']
+        fields['maxLeverage']=10;fields['riskLimitCustom'][0]['maxLeverage']=10
+        for c in candidates:c['sizing']=p.size(c,b)
         diag={c['symbol']:{'entry_routes':{}} for c in candidates}
         selected=p.admit_ranked(sc,b,candidates,self.NOW,diag,{},None)
         self.assertEqual([c['symbol'] for c in selected],['LINK_USDT','SOL_USDT'])
+        self.assertEqual(selected[0]['sizing']['v168_leverage'],4)
+        self.assertEqual(selected[1]['sizing']['v168_leverage'],10)
         self.assertEqual(b['admissions'],2)
         self.assertEqual(p.risk_slots(b,self.NOW)['free_slots'],0)
         self.assertEqual(b[p.slot('SOL_USDT')+'_active']['phase'],'PENDING_LIMIT')
         self.assertEqual(len(p.positions(b)),2)
+        self.assertLessEqual(p.reservations(b,self.NOW)[0],15)
+        self.assertLessEqual(p.reservations(b,self.NOW)[2],100)
 
     def test_night_guard_primary_market_and_limit(self):
         from datetime import datetime
@@ -486,7 +526,13 @@ class TwoRiskSlotsTests(unittest.TestCase):
         self.assertTrue(p.is_quiet_hours(ts(6,59)))
         self.assertFalse(p.is_quiet_hours(ts(7)))
         self.assertFalse(p.is_quiet_hours(ts(23,59)))
+        # Fresh proof and placement must use the same book clock after 07:00.
+        # A second low-collateral order is possible with a venue-supported L10.
+        self.NOW=ts(7);b['_v168_asof']=self.NOW
         candidates=[self.floor_candidate('LINK_USDT',score=10), self.floor_candidate('SOL_USDT',-1,order='LIMIT',score=8)]
+        second=candidates[1];second['contract_spec']['maxLeverage']=10
+        fields=second['liquidation_metadata']['fields']
+        fields['maxLeverage']=10;fields['riskLimitCustom'][0]['maxLeverage']=10
         diag={c['symbol']:{'entry_routes':{}} for c in candidates}
         self.assertEqual(p.admit_ranked(sc,b,candidates,ts(0),diag,{}),[])
         self.assertFalse(p.positions(b))
@@ -897,7 +943,11 @@ class TwoRiskSlotsTests(unittest.TestCase):
                 self.assertGreaterEqual(z['v168_net_tp_usd'],10.)
                 self.assertGreaterEqual(z['v168_net_rr_usd'],1.93)
                 self.assertGreater(z['primary_liquidation_proof']['cushion_usdt'],0.)
-                self.assertEqual(z['v168_leverage'],5.)
+                # This venue still caps at L5; adaptive selection keeps the
+                # native fixed-L5 quantity while using the lowest tied leverage.
+                fixed=p._size_at_leverage(deepcopy(c),b,primary_final=True,selected_leverage=5)
+                self.assertEqual(z['contracts'],fixed['contracts'])
+                self.assertEqual(z['v168_leverage'],4.)
                 self.assertEqual(z,sc._cap_sizing(c,b,p.budget(b)))
                 self.assertEqual(c,native)
                 with patch.object(p.independent_shadow,'current_policy',return_value='A'):
@@ -1000,8 +1050,17 @@ class TwoRiskSlotsTests(unittest.TestCase):
                 x['liquidation_metadata']['fields']['riskLimitCustom']=[
                     dict(level=1,maxVol=100,mmr=.02,imr=.10,maxLeverage=5),
                     dict(level=2,maxVol=10000,mmr=.12,imr=.25,maxLeverage=4)]
-            self.assertIsNone(sc._cap_sizing(x,b,p.budget(b)))
-            self.assertEqual(x['alpha_execution_reason'],liq.RISK if change=='tier' else liq.UNKNOWN)
+            result=sc._cap_sizing(x,b,p.budget(b))
+            if change=='tier':
+                # The old fixed L5 rejected this tier. The owner now permits
+                # selecting the supported L4 with the same native quantity.
+                self.assertIsNotNone(result,x.get('alpha_execution_reason'))
+                self.assertEqual(result['v168_leverage'],4)
+                self.assertEqual(result['primary_liquidation_proof']['tier'],2)
+                self.assertGreater(result['primary_liquidation_proof']['cushion_usdt'],0)
+            else:
+                self.assertIsNone(result)
+                self.assertEqual(x['alpha_execution_reason'],liq.UNKNOWN)
             self.assertEqual(b,before)
             with patch.object(p.independent_shadow,'current_policy',return_value='A'):
                 self.assertIsNotNone(p.size(x,b,primary_final=True))

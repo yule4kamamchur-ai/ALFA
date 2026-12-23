@@ -3,7 +3,8 @@ Two unprotected OPEN or PENDING_LIMIT risks at a time; protected OPENs retain ma
 Historical transfer is weak evidence; exact-policy shadow probes remain distinct.
 """
 from __future__ import annotations
-import math, os, json
+import math, os, json, hashlib
+from decimal import Decimal
 import alfa_primary_liquidation as liquidation
 import mexc_universe_v1718 as universe
 import mexc_manual_v17165 as manual
@@ -327,11 +328,18 @@ def account_equity(book):
     offset=float(book.get(CAPITAL_KEY,{}).get('pre_upgrade_realised_usdt',0.))
     return equity(book,initial=starting_balance(book)-offset)
 
-def budget(book):
+PRIMARY_MAX_LEVERAGE=10
+PRIMARY_LEVERAGE_POLICY='ALFA_PRIMARY_ADAPTIVE_LEVERAGE_1_10_V2'
+
+def _primary_budget_enabled():
+    return independent_shadow.current_policy() is None and not target10_enabled()
+
+def budget(book,*,primary=None):
     # Portfolio collateral uses funded cash, capped by marked equity. Do not
     # spend unrealised gains; protected OPENs continue to reserve collateral.
     bal,mark=account_equity(book);capital=max(0.,min(bal,mark)) if math.isfinite(bal) and math.isfinite(mark) else 0.
-    return dict(deposit_usdt=capital,equity_usdt=mark if math.isfinite(mark) else None,balance_usdt=bal if math.isfinite(bal) else None,risk_pct=100*PORTFOLIO_RISK/TRADE_ALLOCATION,risk_usd=min(MAX_RISK,capital),notional_usd=MAX_LEVERAGE*capital,max_leverage=float(MAX_LEVERAGE),min_leverage=MIN_LEVERAGE,max_positions=MAX_POSITIONS,position_margin_usdt=position_margin_limit(),max_trade_risk_usdt=TRADE_RISK,portfolio_risk_usdt=PORTFOLIO_RISK,collateral_slots=COLLATERAL_SLOTS,risk_scale=RISK_SCALE,initial_balance_usdt=starting_balance(book))
+    max_lev=PRIMARY_MAX_LEVERAGE if (primary if primary is not None else _primary_budget_enabled()) else MAX_LEVERAGE
+    return dict(deposit_usdt=capital,equity_usdt=mark if math.isfinite(mark) else None,balance_usdt=bal if math.isfinite(bal) else None,risk_pct=100*PORTFOLIO_RISK/TRADE_ALLOCATION,risk_usd=min(MAX_RISK,capital),notional_usd=max_lev*capital,max_leverage=float(max_lev),min_leverage=MIN_LEVERAGE,max_positions=MAX_POSITIONS,position_margin_usdt=position_margin_limit(),max_trade_risk_usdt=TRADE_RISK,portfolio_risk_usdt=PORTFOLIO_RISK,collateral_slots=COLLATERAL_SLOTS,risk_scale=RISK_SCALE,initial_balance_usdt=starting_balance(book))
 
 def funding_rate_reserve(c):
     f=float(c.get('funding_rate') or 0.)
@@ -355,6 +363,7 @@ def locked_profit(a,now):
         opened=a['opened_ts'];effective=a['stop_effective_ts'];cursor=a['processed_until_ts'];qt=a['v168_checked_quote_ts']
         if not all(type(v) is int for v in (opened,effective,cursor,qt,now)) or not opened<effective<=cursor<=qt<=now or now-qt>60000 or now-cursor>120000:return None
         z=a['sizing'];e=float(a['entry']);stop=float(a['stop']);n=float(z['position_usdt']);quote=float(a['v168_checked_quote']);side=int(a['side']);fund=float(z['v168_funding_reserve_rate']);risk=float(a['risk']);accrued=float(a['funding_r'])
+        if _primary_leverage_record_required(z) and not _valid_primary_leverage_record(a,z):return None
         if side not in (-1,1) or not all(math.isfinite(x) and x>0 for x in (e,stop,n,quote,risk)) or not all(math.isfinite(x) for x in (fund,accrued)) or fund<0 or side*(quote-stop)<=0:return None
         # Same stressed cost convention as admission, including accrued funding debits.
         # Funding credits do not count toward the proof of profit protection.
@@ -363,10 +372,149 @@ def locked_profit(a,now):
     except (KeyError,TypeError,ValueError,OverflowError,ZeroDivisionError):return None
 
 
+def _primary_leverage_record_required(z):
+    try:
+        proof=z.get('primary_liquidation_proof')
+        return (float(z.get('v168_leverage',0.))>MAX_LEVERAGE or
+            any(k in z for k in ('primary_leverage_policy','primary_leverage_witness','primary_leverage_witness_sha256')) or
+            isinstance(proof,dict) and 'leverage_policy' in proof)
+    except (TypeError,ValueError,OverflowError):return True
+
+
+def _leverage_witness_digest(witness):
+    return hashlib.sha256(json.dumps(witness,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+
+
+def _leverage_witness(c,z,lev,now,f,admission):
+    # Public contemporaneous venue/quote and original economic inputs only.
+    # Preserve all data needed to replay the actual admitted tier, not just a
+    # mutable "passed" assertion. Deep-copy to isolate the stored decision.
+    keys=('symbol','side','entry','stop','tp','risk','order_type','bid','ask',
+          'signal_id','signal_event_key','funding_rate','fee_rate','slippage_rate',
+          'entry_fee_rate','exit_fee_rate','entry_slip_rate','exit_slip_rate',
+          'spread_cost_rate',PRIMARY_TARGET_ORIGIN,PRIMARY_TARGET_FROZEN,
+          'liquidation_metadata','liquidation_mark','contract_spec')
+    candidate={k:deepcopy(c[k]) for k in keys if k in c}
+    candidate.setdefault('funding_rate',0.)
+    quantity={k:z[k] for k in ('contracts','qty','contract_size','contract_step',
+                              'notional','risk_usd','reserve_usd')}
+    return dict(policy=PRIMARY_LEVERAGE_POLICY,selected_leverage=lev,verified_ts=now,
+                candidate=candidate,quantity=quantity,funding_reserve_rate=f,admission=deepcopy(admission))
+
+
+def _bind_leverage_proof(proof,c,z,lev,now):
+    return {**proof,'leverage_policy':PRIMARY_LEVERAGE_POLICY,
+        'selected_leverage':lev,'symbol':c['symbol'],'side':int(c['side']),
+        'entry':float(c['entry']),'initial_stop':float(c['stop']),'original_tp':float(c['tp']),
+        'contracts':z['contracts'],'contract_size':z['contract_size'],
+        'contract_step':z['contract_step'],'verified_ts':now}
+
+
+def _valid_primary_leverage_record(a,z):
+    """Replay the source-bound historical planning receipt at its original
+    decision time. No fresh market lookup or revaluation of an existing order.
+    This checks persisted data consistency; it is not an adversarial signature
+    against replacement of the entire mutable ledger and all its hashes.
+    """
+    try:
+        if z.get('primary_leverage_policy')!=PRIMARY_LEVERAGE_POLICY or z.get('primary_allocation_mode')!=PRIMARY_ALLOCATION_MODE or z.get('allocation_policy')!=ALLOCATION_POLICY:return False
+        proof=z['primary_liquidation_proof'];w=z['primary_leverage_witness'];lev=z['v168_leverage']
+        if type(lev) is not int or not 1<=lev<=PRIMARY_MAX_LEVERAGE or type(w) is not dict or type(proof) is not dict:return False
+        if set(w)!= {'policy','selected_leverage','verified_ts','candidate','quantity','funding_reserve_rate','admission'} or w['policy']!=PRIMARY_LEVERAGE_POLICY or type(w['selected_leverage']) is not int or w['selected_leverage']!=lev:return False
+        if z['primary_leverage_witness_sha256']!=_leverage_witness_digest(w):return False
+        now=w['verified_ts'];c=w['candidate'];qz=w['quantity'];f=w['funding_reserve_rate'];ad=w['admission']
+        if type(now) is not int or now!=a['placed_ts'] or type(c) is not dict or type(qz) is not dict:return False
+        if set(qz)!= {'contracts','qty','contract_size','contract_step','notional','risk_usd','reserve_usd'}:return False
+        # Preserve the original native geometry even after a valid trailing stop
+        # or runner target move. Never substitute current mutable stop/TP.
+        for k in ('symbol','side','order_type','signal_id','signal_event_key'):
+            if c.get(k)!=a.get(k):return False
+        if c['entry']!=a['entry'] or c['stop']!=a['initial_stop']:return False
+        if c[PRIMARY_TARGET_ORIGIN]!=a.get(PRIMARY_TARGET_ORIGIN) or c[PRIMARY_TARGET_ORIGIN] not in ('NATIVE_DETECTOR','NATIVE_BASE'):return False
+        frozen=[c.get(k) for k in PRIMARY_TARGET_ID_FIELDS]
+        if c[PRIMARY_TARGET_FROZEN]!=frozen or a.get(PRIMARY_TARGET_FROZEN)!=frozen:return False
+        def equal(x,y):
+            return (not isinstance(x,bool) and not isinstance(y,bool) and isinstance(x,(int,float)) and isinstance(y,(int,float)) and
+                math.isfinite(x) and math.isfinite(y) and math.isclose(float(x),float(y),rel_tol=1e-9,abs_tol=1e-8))
+        q,cs,step,e,sl,tp=(float(qz['contracts']),float(qz['contract_size']),float(qz['contract_step']),
+                           float(c['entry']),float(c['stop']),float(c['tp']))
+        side=c['side'];qty=float(Decimal(str(q))*Decimal(str(cs)))
+        if type(side) is not int or side not in (-1,1) or not all(math.isfinite(v) and v>0 for v in (q,cs,step,e,sl,tp,qty)):return False
+        risk=side*(e-sl)
+        if risk<=0 or side*(tp-e)<=0 or not equal(c['risk'],risk) or not equal(a['risk'],risk):return False
+        if not math.isclose(q/step,round(q/step),rel_tol=0.,abs_tol=1e-7):return False
+        if not equal(qz['qty'],qty) or not equal(f,funding_rate_reserve(c)) or not equal(z['v168_funding_reserve_rate'],f):return False
+        if not _primary_native_cost_known(c) or not _primary_native_cost_known(a):return False
+        # Current retained order cost configuration must still match the
+        # original admitted cost model; realised funding accrual is separate.
+        loss_unit=price_cost(c,sl,f);gain_unit=price_cost(c,tp,f)
+        loss_cost=qty*loss_unit;tp_cost=qty*gain_unit
+        if not equal(loss_cost,qty*price_cost(a,sl,f)) or not equal(tp_cost,qty*price_cost(a,tp,f)):return False
+        de,ds,dq=map(lambda x:Decimal(str(x)),(e,sl,qty))
+        notional=float(dq*de);raw_risk=float(dq*abs(de-ds));raw_tp=qty*side*(tp-e)
+        # Match contract_size's exact decimal rounding, and its input cost ratio.
+        planned=float(dq*(abs(de-ds)+Decimal(str(loss_unit/(e+sl)))*(de+ds)))
+        net_tp=qty*(side*(tp-e)-gain_unit)
+        margin=notional/lev;reserved_margin=max(margin+loss_cost,margin+(notional/e)*loss_unit)
+        if not (0<planned<=TRADE_RISK+1e-8 and net_tp>=PRIMARY_MIN_NET_TP and net_tp/planned>=cat_a.APPROVED_MIN_NET_RR and 0<reserved_margin<=PRIMARY_ADAPTIVE_MARGIN+1e-8):return False
+        ledger_checks=(('contracts',q),('contract_size',cs),('contract_step',step),('position_usdt',notional),
+            ('risk_usd',raw_risk),('target_profit_usd',raw_tp),('portfolio_reserved_risk_usd',planned),
+            ('v168_margin_usd',margin),('v168_reserved_margin_usd',reserved_margin),
+            ('v168_planned_loss_cost_usd',loss_cost),('v168_planned_tp_cost_usd',tp_cost),
+            ('v168_net_tp_usd',net_tp),('v168_net_rr_usd',net_tp/planned))
+        if any(not equal(z[k],v) for k,v in ledger_checks):return False
+        if any(not equal(qz[k],v) for k,v in (('notional',notional),('risk_usd',raw_risk),('reserve_usd',planned))):return False
+        if not all(math.isfinite(float(z[k])) for k in ('reference_contracts','risk_scale','primary_funded_free_collateral_usdt')):return False
+        if not (0<z['reference_contracts'] and equal(z['risk_scale'],q/z['reference_contracts']) and 0<z['risk_scale']<=3.+1e-8 and reserved_margin<=z['primary_funded_free_collateral_usdt']+1e-8):return False
+        if type(ad) is not dict or set(ad)!= {'funded','risk_cap','notional_cap','used_risk','used_notional','used_margin','available','risk_limit','allocation','reference_contracts','reference_leverage','scale_target','side_heat_mult'}:return False
+        if any(isinstance(v,bool) or not isinstance(v,(int,float)) or not math.isfinite(v) or v<0 for v in ad.values()):return False
+        if not (equal(ad['available'],max(0.,ad['funded']-ad['used_margin'])) and
+            equal(ad['allocation'],min(PRIMARY_ADAPTIVE_MARGIN,ad['available'])) and
+            equal(ad['risk_limit'],min(TRADE_RISK,max(0.,ad['risk_cap']-ad['used_risk']))) and
+            ad['risk_cap']<=PORTFOLIO_RISK+1e-8 and ad['notional_cap']<=PRIMARY_MAX_LEVERAGE*ad['funded']+1e-8 and
+            planned<=ad['risk_limit']+1e-8 and planned+ad['used_risk']<=ad['risk_cap']+1e-8 and
+            reserved_margin<=ad['allocation']+1e-8 and reserved_margin+ad['used_margin']<=ad['funded']+1e-8 and
+            notional+ad['used_notional']<=ad['notional_cap']+1e-8 and
+            q<=ad['reference_contracts']*ad['scale_target']+1e-8 and 1<=ad['scale_target']<=3 and 0<ad['side_heat_mult']<=1 and
+            equal(z['primary_funded_free_collateral_usdt'],ad['available']) and equal(z['deposit_usdt'],ad['allocation']) and
+            equal(z['reference_contracts'],ad['reference_contracts']) and equal(z['reference_leverage'],ad['reference_leverage']) and
+            equal(ad['reference_leverage'],min(MAX_LEVERAGE,float(c['contract_spec']['maxLeverage']))) and
+            equal(z['side_heat_mult'],ad['side_heat_mult'])):return False
+        # Independently reproduce the frozen reference and the original native
+        # pre-venue quantity ceiling, including the retained side-heat multiplier.
+        spec=c['contract_spec'];ref_cap=min(REFERENCE_BALANCE,ad['funded'])
+        rlev=ad['reference_leverage']
+        ref_nb=min(MAX_LEVERAGE*ref_cap,ref_cap/(1/rlev+loss_unit/e))
+        ref,why=contract_size(e,sl,min(REFERENCE_MAX_RISK,ad['risk_cap'],ref_cap),ref_nb,
+            loss_unit/(e+sl),spec,require_contract=True,min_risk_budget=0.)
+        if ref is None or not (equal(ref['contracts'],ad['reference_contracts']) and
+            equal(z['reference_deposit_usdt'],ref_cap) and equal(z['reference_planned_loss_usd'],ref['reserve_usd']) and
+            equal(z['reference_net_tp_usd'],ref['qty']*(side*(tp-e)-gain_unit))):return False
+        nb=min(max(0.,ad['notional_cap']-ad['used_notional']),ad['allocation']/(1/lev+loss_unit/e))
+        ceiling,why=contract_size(e,sl,ad['risk_limit'],nb,loss_unit/(e+sl),
+            {**spec,'maxVol':min(float(spec.get('maxVol') or math.inf),ref['contracts']*ad['scale_target'])},
+            require_contract=True,min_risk_budget=0.)
+        if ceiling is None:return False
+        qcap=ceiling['contracts']
+        if ad['side_heat_mult']<1.-1e-12:qcap=math.floor(qcap*ad['side_heat_mult']/step+1e-9)*step
+        if q>qcap+1e-8 or not equal(z['max_leverage'],PRIMARY_MAX_LEVERAGE) or not equal(z['primary_margin_ceiling_usdt'],PRIMARY_ADAPTIVE_MARGIN):return False
+        # Re-run the real public-venue verifier from immutable historical
+        # source data at the same placement timestamp. This checks tier caps,
+        # country limit, quantity, IMR/MMR/fee, opening bid/ask, mark freshness,
+        # stressed equity, maintenance and cushion, with no current mark.
+        reason,recomputed=liquidation.verify(c,qz,lev,now,price_cost,f,primary_leverage_cap=PRIMARY_MAX_LEVERAGE)
+        if reason or recomputed is None:return False
+        return _leverage_witness_digest(proof)==_leverage_witness_digest(_bind_leverage_proof(recomputed,c,qz,lev,now))
+    except (KeyError,TypeError,ValueError,OverflowError,ZeroDivisionError,ArithmeticError):return False
+
+
 def exposure(a,now):
     """Protected stop releases loss budget only; collateral and notional remain reserved."""
-    z=a.get('sizing') or {}; e=float(a['entry']); n=float(z['position_usdt']); lev=float(z['v168_leverage']); qty=n/e
-    if not all(math.isfinite(x) and x>0 for x in (e,n,lev,qty)) or lev>5:return math.inf,math.inf,math.inf
+    try:
+        z=a.get('sizing') or {}; e=float(a['entry']); n=float(z['position_usdt']); lev=float(z['v168_leverage']); qty=n/e
+        if not all(math.isfinite(x) and x>0 for x in (e,n,lev,qty)):return math.inf,math.inf,math.inf
+        if _primary_leverage_record_required(z) and not _valid_primary_leverage_record(a,z):return math.inf,math.inf,math.inf
+    except (KeyError,TypeError,ValueError,OverflowError,ZeroDivisionError):return math.inf,math.inf,math.inf
     base=float(z['portfolio_reserved_risk_usd']); margin=n/lev+qty*price_cost(a,float(a.get('initial_stop',a['stop'])),float(z['v168_funding_reserve_rate']))
     if a.get('phase')=='PENDING_LIMIT':return base,n,margin
     s=int(a['side']); stop=float(a['stop']); fund=float(z['v168_funding_reserve_rate']); accrued=max(0.,float(a.get('funding_r',0.)))*float(a['risk'])
@@ -425,6 +573,16 @@ def reference_sizing(z):
         out['risk_pct']=100*out['portfolio_reserved_risk_usd']/out['deposit_usdt']
     for key,ref in (('contracts','reference_contracts'),('portfolio_reserved_risk_usd','reference_planned_loss_usd'),('v168_net_tp_usd','reference_net_tp_usd')):
         if ref in z:out[key]=z[ref]
+    if z.get('primary_leverage_policy')==PRIMARY_LEVERAGE_POLICY:
+        out['v168_leverage']=z['reference_leverage']
+        out['max_leverage']=float(MAX_LEVERAGE)
+        out['v168_margin_usd']=out['position_usdt']/out['v168_leverage']
+        out['v168_planned_loss_cost_usd']=z['v168_planned_loss_cost_usd']/k
+        out['v168_planned_tp_cost_usd']=z['v168_planned_tp_cost_usd']/k
+        out['v168_reserved_margin_usd']=out['v168_margin_usd']+out['v168_planned_loss_cost_usd']
+        # Reference is economics, not the actual selected leverage proof.
+        for field in ('primary_liquidation_proof','primary_leverage_policy','primary_leverage_witness','primary_leverage_witness_sha256'):
+            out.pop(field,None)
     if 'v171_risk_status' in out:out['v171_risk_status']='FULL' if out['portfolio_reserved_risk_usd']>=dna.RISK_TARGET-1e-8 else 'MARGIN_OR_CONTRACT_CAPPED'
     return out
 
@@ -504,6 +662,60 @@ def _primary_native_cost_known(c):
 
 
 def size(c,book,cap=None,*,research=False,target10_override=None,target10_contract_cap=None,primary_final=False):
+    # Legacy, explicit TARGET10 and isolated Shadow retain their old leverage.
+    is_primary=not research and target10_override is None and _primary_budget_enabled()
+    observe_final=primary_final and not research and independent_shadow.current_policy() is None and candidate_v2.enabled()
+    if observe_final:candidate_v2.begin(c,book.get('_v168_asof',0))
+    if not is_primary or (not primary_final and c.get(PRIMARY_TARGET_ORIGIN) is None):
+        return _size_at_leverage(c,book,cap,research=research,target10_override=target10_override,
+            target10_contract_cap=target10_contract_cap,primary_final=primary_final)
+    # Evaluate the *same* geometry and protected risk-sizing at each supported
+    # leverage. Prefer the largest valid native quantity; lower leverage breaks
+    # ties. Do not shrink quantity just to advertise a lower leverage.
+    spec=c.get('contract_spec') or {}
+    try:
+        maximum=spec['maxLeverage']
+        if isinstance(maximum,bool) or not isinstance(maximum,(int,float)) or not math.isfinite(maximum) or maximum<1:
+            raise ValueError('invalid leverage')
+        maximum=min(PRIMARY_MAX_LEVERAGE,math.floor(maximum))
+    except (KeyError,TypeError,ValueError,OverflowError):
+        c['alpha_execution_reason']=liquidation.UNKNOWN
+        return None
+    best=None; failures={};attempts={};best_trial=None
+    for leverage in range(1,maximum+1):
+        trial=dict(c)
+        if observe_final:
+            candidate_v2.leverage_trial(c,trial,leverage)
+            attempts[leverage]=trial
+        z=_size_at_leverage(trial,book,cap,research=research,target10_override=target10_override,
+            target10_contract_cap=target10_contract_cap,primary_final=primary_final,selected_leverage=leverage)
+        if z is None:
+            failures[leverage]=trial.get('alpha_execution_reason')
+            continue
+        if best is None or z['contracts']>best['contracts']:
+            best=z;best_trial=trial
+    if best is not None:
+        if observe_final:candidate_v2.select_leverage_trial(c,best_trial)
+        return best
+    reasons=list(failures.values())
+    # A real cost/geometry pass with unknown liquidation inputs is never
+    # described as a quantity/floor failure. Preserve the precise reason.
+    for reason in (liquidation.UNKNOWN,liquidation.RISK,'ALFA_PRIMARY_NET_RR_LT_1_93'):
+        if reason in reasons:
+            c['alpha_execution_reason']=reason
+            if observe_final:
+                origin=next((L for L,r in failures.items() if r==reason),None)
+                candidate_v2.select_leverage_trial(c,attempts.get(origin))
+            return None
+    fallback=min(MAX_LEVERAGE,maximum)
+    c['alpha_execution_reason']=failures.get(fallback) or next((r for r in reasons if r),'ALFA_PRIMARY_NET_TP_UNKNOWN')
+    if observe_final:
+        origin=fallback if failures.get(fallback)==c['alpha_execution_reason'] else next((L for L,r in failures.items() if r==c['alpha_execution_reason']),None)
+        candidate_v2.select_leverage_trial(c,attempts.get(origin))
+    return None
+
+
+def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,target10_contract_cap=None,primary_final=False,selected_leverage=None):
     """Evaluate the unchanged 100/5 reference economics, THEN size the same levels.
     New primary uses actual free funded collateral, capped at 100 USDT including
     stressed costs. Isolated Shadow and explicit TARGET10 override retain prior
@@ -511,17 +723,20 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
     A binding cap reduces quantity, never extends SL/TP.
     """
     def fail(reason):c['alpha_execution_reason']=reason;return None
-    if primary_final and not research and independent_shadow.current_policy() is None:
-        candidate_v2.begin(c,book.get('_v168_asof',0))
     if c.get('target_kind')=='SMC_PLACEHOLDER':return fail('SMC_NO_STRUCTURAL_TARGET')
     if not research and c.get('retired_symbol'):return fail('V172_SYMBOL_RETIRED')
     if not research and c.get('v167_route') in RESEARCH_ROUTES:return fail('V1684_RECONSTRUCTED_RESEARCH')
-    cap=cap or budget(book); now=int(book.get('_v168_asof',0))
+    now=int(book.get('_v168_asof',0))
     target10=not research and (target10_enabled() if target10_override is None else target10_override is True)
     primary_adaptive=not research and independent_shadow.current_policy() is None and target10_override is None and not target10
+    cap=cap or budget(book,primary=primary_adaptive)
+    if not primary_adaptive:
+        # A primary caller may supply its wider cap to passive research.
+        # Keep the historical reference/isolated/legacy notional limit.
+        cap={**cap,'notional_usd':min(cap['notional_usd'],MAX_LEVERAGE*cap['deposit_usdt']),'max_leverage':float(MAX_LEVERAGE)}
     if primary_adaptive:
         # A stale caller budget cannot create collateral or increase risk.
-        funded=budget(book)
+        funded=budget(book,primary=True)
         keys=('deposit_usdt','risk_usd','notional_usd')
         if not all(isinstance(x,(int,float)) and not isinstance(x,bool) and math.isfinite(x) and x>=0
                    for m in (cap,funded) for x in (m.get(k) for k in keys)):
@@ -557,8 +772,12 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
     except (TypeError,ValueError,OverflowError,KeyError):
         return fail('ALFA_PRIMARY_NET_TP_UNKNOWN' if primary_final and not research and independent_shadow.current_policy() is None else 'V168_INVALID_COST')
     if not all(math.isfinite(x) and x>=0 for x in (f,loss_cost,gain_cost)):return fail('V168_INVALID_COST')
-    spec=c.get('contract_spec') or {}; lev=min(5.,float(spec.get('maxLeverage',5.)))
-    if not math.isfinite(lev) or lev<=0:return fail('V168_CONTRACT_LEVERAGE')
+    spec=c.get('contract_spec') or {}
+    try:ref_lev=min(float(MAX_LEVERAGE),float(spec.get('maxLeverage',MAX_LEVERAGE)))
+    except (TypeError,ValueError,OverflowError):return fail('V168_CONTRACT_LEVERAGE')
+    lev=ref_lev if selected_leverage is None else selected_leverage
+    if not math.isfinite(lev) or lev<=0 or not math.isfinite(ref_lev) or ref_lev<=0:return fail('V168_CONTRACT_LEVERAGE')
+    if selected_leverage is not None and (not primary_adaptive or type(selected_leverage) is not int or not 1<=selected_leverage<=PRIMARY_MAX_LEVERAGE or selected_leverage>float(spec.get('maxLeverage',0.))):return fail('V168_CONTRACT_LEVERAGE')
     if primary_final and not research:
         candidate_v2.fields(c,entry_fee=c.get('entry_fee_rate',c.get('fee_rate')),exit_fee=c.get('exit_fee_rate',c.get('fee_rate')),entry_slip=c.get('entry_slip_rate',c.get('slippage_rate')),exit_slip=c.get('exit_slip_rate',c.get('slippage_rate')),spread=c.get('spread_cost_rate'),funding_rate=c.get('funding_rate'),funding_reserve=f,loss_cost_per_unit=loss_cost,gain_cost_per_unit=gain_cost,contract_min=spec.get('minVol'),contract_max=spec.get('maxVol'),contract_leverage_max=spec.get('maxLeverage'),tick=c.get('tick'),leverage=lev)
     # Separate portfolio collateral from the standalone 100-USDT allocation.
@@ -589,7 +808,7 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
     # Keep exactly the original dollar gates and quantity rounding on the old
     # 100 USDT / 5 USDT reference. Do not divide available margin by 3.
     ref_cap=min(REFERENCE_BALANCE,allocation if research else cap['deposit_usdt'])
-    ref_nb=min(nb if research else MAX_LEVERAGE*ref_cap,MAX_LEVERAGE*ref_cap,ref_cap/(1/lev+loss_cost/e))
+    ref_nb=min(nb if research else MAX_LEVERAGE*ref_cap,MAX_LEVERAGE*ref_cap,ref_cap/(1/ref_lev+loss_cost/e))
     ref,reason=contract_size(e,stop,min(REFERENCE_MAX_RISK,cap['risk_usd'],ref_cap),ref_nb,loss_cost/(e+stop),spec,require_contract=True,min_risk_budget=0.)
     if ref is None:return fail(reason)
     ref_planned=ref['reserve_usd'];ref_net_tp=ref['qty']*(s*(tp-e)-gain_cost)
@@ -633,17 +852,78 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
     if not research and reserved_margin>margin_limit:return fail('V168_MARGIN')
     if (reserved_margin if primary_adaptive else trade_margin)>allocation+1e-8 or z['notional']+nom>cap['notional_usd']+1e-8 or (reserved_margin if primary_adaptive else trade_margin)+margin>cap['deposit_usdt']+1e-8:return fail('V168_MARGIN')
     if spec.get('maxVol') is not None and z['contracts']>float(spec['maxVol'])+1e-8:return fail('BUDGET_ROUNDING_ERROR')
-    liq_proof=None
+    liq_proof=None;witness=None;witness_hash=None
     if primary_adaptive and (primary_final or c.get(PRIMARY_TARGET_ORIGIN) is not None):
-        liq_reason,liq_proof=liquidation.verify(c,z,lev,now,price_cost,f)
+        liq_reason,liq_proof=liquidation.verify(c,z,lev,now,price_cost,f,
+            primary_leverage_cap=PRIMARY_MAX_LEVERAGE if selected_leverage is not None else MAX_LEVERAGE)
+        # Only when the maximum native quantity fails a known venue constraint,
+        # find the largest smaller step that passes the same contemporaneous
+        # tier/cushion proof. UNKNOWN is never searched through. The bound is
+        # the already risk/margin/SideHeat-capped quantity, never a larger one.
+        if liq_reason==liquidation.RISK and selected_leverage is not None:
+            step=z['contract_step'];lo=math.ceil(z['min_contracts']/step-1e-9)
+            hi=math.floor(z['contracts']/step+1e-9)-1;safe=None
+            while lo<=hi:
+                mid=(lo+hi)//2
+                trial_z,trial_reason=contract_size(e,stop,risk_limit,nb,loss_cost/(e+stop),
+                    {**spec,'maxVol':min(float(spec.get('maxVol') or math.inf),mid*step)},
+                    require_contract=True,min_risk_budget=0.)
+                if trial_z is None:
+                    if trial_reason in ('BELOW_MIN_NOTIONAL','BELOW_MIN_CONTRACTS','BELOW_MIN_ALLOCATED_RISK'):
+                        lo=mid+1;continue
+                    if primary_final and not research:
+                        candidate_v2.clear_unknown_quantity(c)
+                        candidate_v2.liquidation(c,liquidation.UNKNOWN,None)
+                    return fail(liquidation.UNKNOWN)
+                trial_error,trial_proof=liquidation.verify(c,trial_z,lev,now,price_cost,f,
+                    primary_leverage_cap=PRIMARY_MAX_LEVERAGE)
+                if trial_error==liquidation.UNKNOWN:
+                    if primary_final and not research:
+                        # This is the actual lower-step attempt that lost venue
+                        # evidence, not the earlier known-risk upper quantity.
+                        candidate_v2.attempted_quantity(c,trial_z,lev,s,e,tp,loss_cost,gain_cost,heat_m)
+                        candidate_v2.liquidation(c,trial_error,None)
+                    return fail(trial_error)
+                if trial_error:
+                    hi=mid-1
+                    continue
+                safe=(trial_z,trial_proof);lo=mid+1
+            if safe:
+                z,liq_proof=safe;liq_reason=None
+                k=z['contracts']/ref['contracts'];planned=z['reserve_usd'];net_tp=z['qty']*(s*(tp-e)-gain_cost)
+                trade_margin=z['notional']/lev+z['qty']*loss_cost
+                reserved_margin=max(trade_margin,z['notional']/lev+(z['notional']/e)*loss_cost)
+                target_risk=dna.RISK_TARGET*k
+                if primary_final and not research:
+                    candidate_v2.fields(c,contracts=z['contracts'],step=z['contract_step'],contract_size=z['contract_size'],qty=z['qty'],notional=z['notional'],side_heat=heat_m,planned_loss=planned,net_tp=net_tp,net_rr=net_tp/planned if planned>0 else None,reserved_new_margin=reserved_margin)
+                    candidate_v2.liquidation(c,liq_reason,liq_proof)
+                if primary_final:
+                    final_reason=_primary_final_floor_reason(c,net_tp)
+                    if final_reason:return fail(final_reason)
+                    if not math.isfinite(planned) or planned<=0 or net_tp/planned<cat_a.APPROVED_MIN_NET_RR:
+                        return fail('ALFA_PRIMARY_NET_RR_LT_1_93')
+                if planned>risk_limit+1e-8 or planned+used>cap['risk_usd']+1e-8:return fail('V172_RISK_OVER_15')
+                if reserved_margin>allocation+1e-8 or reserved_margin+margin>cap['deposit_usdt']+1e-8 or z['notional']+nom>cap['notional_usd']+1e-8:return fail('V168_MARGIN')
         if primary_final and not research:candidate_v2.liquidation(c,liq_reason,liq_proof)
         if liq_reason:return fail(liq_reason)
+        if selected_leverage is not None:
+            try:
+                witness=_leverage_witness(c,z,lev,now,f,dict(funded=cap['deposit_usdt'],risk_cap=cap['risk_usd'],notional_cap=cap['notional_usd'],
+                    used_risk=used,used_notional=nom,used_margin=margin,available=room,risk_limit=risk_limit,allocation=allocation,
+                    reference_contracts=ref['contracts'],reference_leverage=ref_lev,scale_target=scale_target,side_heat_mult=heat_m))
+                witness_hash=_leverage_witness_digest(witness)
+                liq_proof=_bind_leverage_proof(liq_proof,c,z,lev,now)
+            except (KeyError,TypeError,ValueError,OverflowError):
+                if primary_final and not research:candidate_v2.liquidation(c,liquidation.UNKNOWN,None)
+                return fail(liquidation.UNKNOWN)
     activation=rehab.marker(c)
     if not research and activation and not rehab.matching_size({'contracts':z['contracts'],'contract_size':z['contract_size'],'risk_usd':z['risk_usd']},activation):return fail('V180_EXACT_QUANTITY_UNAVAILABLE')
-    return dict(**({'primary_liquidation_proof':liq_proof} if liq_proof is not None else {}),**({'primary_allocation_mode':PRIMARY_ALLOCATION_MODE,'primary_margin_ceiling_usdt':margin_limit,
+    return dict(**({'primary_leverage_policy':PRIMARY_LEVERAGE_POLICY,'reference_leverage':ref_lev,'primary_leverage_witness':witness,'primary_leverage_witness_sha256':witness_hash} if selected_leverage is not None and liq_proof is not None else {}),
+                    **({'primary_leverage_preview_only':True} if primary_adaptive and liq_proof is None else {}),
+                    **({'primary_liquidation_proof':liq_proof} if liq_proof is not None else {}),**({'primary_allocation_mode':PRIMARY_ALLOCATION_MODE,'primary_margin_ceiling_usdt':margin_limit,
                     'primary_funded_free_collateral_usdt':room,'v168_reserved_margin_usd':reserved_margin,
                     'v168_planned_loss_cost_usd':z['qty']*loss_cost,'v168_planned_tp_cost_usd':z['qty']*gain_cost,
-                    'v168_net_rr_usd':net_tp/planned} if primary_adaptive else {}),**({'alfa_target10_policy':'PAPER_TARGET10_V1','alfa_target10_min_net_tp_usd':TARGET10_NET_TP} if target10 else {}),**({'v171_risk_target':target_risk,'v171_risk_status':'FULL' if planned>=risk_limit*0.9-1e-8 else 'MARGIN_OR_CONTRACT_CAPPED'} if c.get('v171_runner') else {}),deposit_usdt=allocation,risk_pct=100*planned/allocation,max_leverage=float(MAX_LEVERAGE),position_usdt=z['notional'],risk_usd=z['risk_usd'],effective_leverage=z['notional']/allocation,target_profit_usd=z['qty']*s*(tp-e),portfolio_reserved_risk_usd=planned,contracts=z['contracts'],contract_size=z['contract_size'],contract_step=z['contract_step'],portfolio_capped=True,risk_scale=k,sizing_policy='FIXED_100_RISK_CEILING',**({} if research else {'allocation_policy':ALLOCATION_POLICY,'reference_deposit_usdt':ref_cap}),reference_contracts=ref['contracts'],reference_planned_loss_usd=ref_planned,reference_net_tp_usd=ref_net_tp,v168_net_tp_usd=net_tp,v168_leverage=lev,v168_funding_reserve_rate=f,v168_margin_usd=z['notional']/lev,sl_pct=100*d/e,tp_pct=100*s*(tp-e)/e,side_heat_n=heat_n,side_heat_mult=heat_m)
+                    'v168_net_rr_usd':net_tp/planned} if primary_adaptive else {}),**({'alfa_target10_policy':'PAPER_TARGET10_V1','alfa_target10_min_net_tp_usd':TARGET10_NET_TP} if target10 else {}),**({'v171_risk_target':target_risk,'v171_risk_status':'FULL' if planned>=risk_limit*0.9-1e-8 else 'MARGIN_OR_CONTRACT_CAPPED'} if c.get('v171_runner') else {}),deposit_usdt=allocation,risk_pct=100*planned/allocation,max_leverage=float(PRIMARY_MAX_LEVERAGE if primary_adaptive else MAX_LEVERAGE),position_usdt=z['notional'],risk_usd=z['risk_usd'],effective_leverage=z['notional']/allocation,target_profit_usd=z['qty']*s*(tp-e),portfolio_reserved_risk_usd=planned,contracts=z['contracts'],contract_size=z['contract_size'],contract_step=z['contract_step'],portfolio_capped=True,risk_scale=k,sizing_policy='FIXED_100_RISK_CEILING',**({} if research else {'allocation_policy':ALLOCATION_POLICY,'reference_deposit_usdt':ref_cap}),reference_contracts=ref['contracts'],reference_planned_loss_usd=ref_planned,reference_net_tp_usd=ref_net_tp,v168_net_tp_usd=net_tp,v168_leverage=lev,v168_funding_reserve_rate=f,v168_margin_usd=z['notional']/lev,sl_pct=100*d/e,tp_pct=100*s*(tp-e)/e,side_heat_n=heat_n,side_heat_mult=heat_m)
 
 def stop_floor(c):
     # Exchange contract metadata normally does not contain strategy stop floors.
@@ -1597,6 +1877,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
         if a.get('phase')!='PENDING_LIMIT':update_reversal_risk(a,state.get('btc_macro'),now,inst=next((x for x in (state.get('instruments') or []) if x.get('symbol')==a.get('symbol')),None))
         diag.setdefault(a['symbol'],{}).update(disposition='PENDING_LIMIT' if a['phase']=='PENDING_LIMIT' else 'IN_TRADE',route=a.get('v167_route'),expected=a.get('v167_expected'))
     summary=dict(mode='PAPER_SEPARATE_ACCOUNT',started_ts=book['started_ts'],asof_ts=now,cycles=book['cycles'],initial_deposit=starting_balance(book),balance_usdt=bal,equity_usdt=eq,realised_usdt=net,policy_realised_usdt=net-float(book.get(CAPITAL_KEY,{}).get('pre_upgrade_realised_usdt',0.)),capital_migration=dict(book.get(CAPITAL_KEY,{})),trades=n,wins=wins,wr_pct=100*wins/n if n else None,pf=gp/gl if gl else None,scan_mdd_usdt=book['mdd'],reserved_usdt=used,risk_budget_usdt=cap['risk_usd'],risk_policy='V168_TWO_RISK_SLOTS',max_positions=MAX_POSITIONS,max_unprotected=MAX_UNPROTECTED,position_margin_usdt=position_margin_limit(),max_trade_risk_usdt=TRADE_RISK,portfolio_risk_usdt=PORTFOLIO_RISK,**slots,free_margin_usdt=max(0.,cap['deposit_usdt']-margin),reserved_notional_usdt=nom,margin_used_usdt=margin,notional_cap_usdt=cap['notional_usd'],over_cap=slots['unprotected_count']>MAX_UNPROTECTED or len(active)>MAX_POSITIONS or used>cap['risk_usd']+1e-6 or nom>cap['notional_usd']+1e-6 or margin>cap['deposit_usdt']+1e-6,open_count=len(active),open_positions=[{**{k:a.get(k) for k in ('symbol','side','entry','stop','tp','phase','pnl_usd','v167_route','v167_expected','v168_tp_band','v168_barrier_count','v171_runner','v171_asset_class','v171_entry','v171_locked','v177_two_step_limit','v177_limit_stage','v177_distal_entry','v177_prox_entry','v177_prox_risk','v177_repriced_ts','v177_reversal_risk','v177_reversal_risk_ts')},'planned_loss_usd':exposure(a,now)[0],'locked_profit_usd':locked_profit(a,now),'net_tp_usd':a['sizing']['v168_net_tp_usd']} for a in active],recent_closed=sorted(hist,key=lambda h:h['closed_ts'],reverse=True)[:3],weekly_closed_usdt=sum(h['net_usd'] for h in hist if h['closed_ts']>=cut) if covered else None,weekly_full=covered and book['started_ts']<=cut,v168=diag,shadow_open=len(book.get('v168_probes',{})),shadow_closed=len(book.get('v168_probe_history',[])),allow_new=allow_new and not quiet_hours,quiet_hours_active=quiet_hours,quiet_hours_window=f'{_q_start:02d}:00-{_q_end:02d}:00 Europe/Kyiv',admissions=book.get('admissions',0),extra_spread_bps=4)
+    if _primary_budget_enabled():summary.update(max_leverage=PRIMARY_MAX_LEVERAGE,primary_leverage_policy=PRIMARY_LEVERAGE_POLICY)
     pilot_report['admitted']=len(selected) if pilot_active else 0
     try:
         pilot_report['actual_paper']=alt_trend_pilot.paper_results(paper_session.session_history(book,hist),active)
