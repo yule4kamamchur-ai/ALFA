@@ -44,7 +44,9 @@ class Tests(unittest.TestCase):
     def test_workflow_default_off_scanner_and_legacy_exclusions(self):
         w=(Path(__file__).resolve().parents[2]/'.github/workflows/alfa-paper.yml').read_text()
         self.assertIn('candidate_only_v2:\n        type: boolean\n        default: false',w)
-        self.assertEqual(w.count('scan_once.py candidate-only-v2'),1)
+        self.assertEqual(w.count('ops/segment_economic/scan_once.py'),1)
+        self.assertIn('source_args+=(candidate-only-v2)',w)
+        self.assertIn('scan_once.py "${source_args[@]}"',w)
         self.assertIn('!inputs.candidate_only_v2 && inputs.persist',w)
         self.assertEqual(w.count('uses: actions/create-github-app-token@29824'),2)
         self.assertEqual(w.count('ALFA_CANDIDATE_ONLY_PINS:'),1)

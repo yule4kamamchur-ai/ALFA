@@ -87,10 +87,10 @@ jobs:
           if [[ "$ALFA_OWNER_SESSION_RESET_V2_APPROVED" == true ]]; then
             [[ "$ALFA_NEW_LEDGER" == false ]]
             env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 alfa_runtime.py "${args[@]}"
-          elif [[ "$ALFA_CANDIDATE_ONLY_CAPTURE" == true && "$ALFA_NEW_LEDGER" == false ]]; then
-            env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -I -B ops/segment_economic/scan_once.py candidate-only-v2
-          elif [[ "$ALFA_AUDITED_NEW_SEGMENT_CAPTURE" == true && "$ALFA_NEW_LEDGER" == false ]]; then
-            env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -I -B ops/segment_economic/scan_once.py
+          elif [[ ( "$ALFA_CANDIDATE_ONLY_CAPTURE" == true || "$ALFA_AUDITED_NEW_SEGMENT_CAPTURE" == true ) && "$ALFA_NEW_LEDGER" == false ]]; then
+            source_args=()
+            if [[ "$ALFA_CANDIDATE_ONLY_CAPTURE" == true ]]; then source_args+=(candidate-only-v2); fi
+            env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -I -B ops/segment_economic/scan_once.py "${source_args[@]}"
           elif [[ "$ALFA_SHADOW_PREPARE" == success && "$ALFA_NEW_LEDGER" == false ]]; then
             env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -m ops.alfa_shadow_transport scan
           else
