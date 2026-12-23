@@ -1,6 +1,16 @@
 name: ALFA offline PAPER verification
 on:
   workflow_dispatch:
+    inputs:
+      prove_liquidation_schema:
+        description: One public MEXC schema proof, no trading scanner
+        type: boolean
+        required: false
+        default: false
+      reviewed_probe_build:
+        description: Exact audited commit of isolated proof branch
+        type: string
+        required: false
   pull_request:
   push:
     paths:
@@ -11,6 +21,7 @@ permissions:
   contents: read
 jobs:
   offline:
+    if: github.event_name != 'workflow_dispatch' || !inputs.prove_liquidation_schema
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -22,3 +33,27 @@ jobs:
           python-version: '3.12'
       - name: Verify local ALFA entry point and persistence on generated fixtures
         run: python3 -m unittest -v test_alfa_runtime test_alfa_mexc_depth_layout test_alfa_target10_adaptive test_alfa_target10_shadow test_alfa_shadow_transport test_alfa_weak_route_paper test_alfa_alt_trend_pilot test_alfa_paper_entry_guards_cat_a test_alfa_persist_receipt test_alfa_detached_receipt
+  public_metadata_proof:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.prove_liquidation_schema &&
+      github.repository == 'yule4kamamchur-ai/ALFA' && github.repository_id == '1503999681' &&
+      github.ref == 'refs/heads/research/liquidation-public-schema-proof-20261223' &&
+      github.actor_id == '286479969' && github.triggering_actor == github.actor &&
+      github.run_attempt == 1 && github.sha == inputs.reviewed_probe_build
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Verify exact probe checkout and read public metadata only
+        shell: bash
+        env:
+          REVIEWED_PROBE_BUILD: ${{ inputs.reviewed_probe_build }}
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_PROBE_BUILD" =~ ^[a-f0-9]{40}$ && "$(git rev-parse HEAD)" == "$REVIEWED_PROBE_BUILD" ]]
+          unset GH_TOKEN GITHUB_TOKEN
+          python3 -B ops/alfa_liquidation_metadata_probe.py
