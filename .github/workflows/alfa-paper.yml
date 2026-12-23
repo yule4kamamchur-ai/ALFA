@@ -131,3 +131,21 @@ jobs:
           WRITER_INSTALLATION_ID: ${{ steps.shadow_writer.outputs.installation-id }}
           ACTUAL_PUBLIC_PERSIST_OUTCOME: ${{ steps.paper_persist.outcome }}
         run: /usr/bin/python3 -I -B ops/segment_economic/entrypoint.py publish
+      - name: Prepare hash-only receipt for exact successful public persist
+        id: target10_persist_receipt
+        if: ${{ success() && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_PUBLISH_PERSIST_RECEIPT == 'true' && steps.paper_persist.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          ACTUAL_PUBLIC_PERSIST_OUTCOME: ${{ steps.paper_persist.outcome }}
+        run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -I -B ops/alfa_persist_receipt.py
+      - name: Upload public provenance hashes only (not market or ledger data)
+        if: ${{ success() && steps.target10_persist_receipt.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: alfa-paper-persist-receipt-v1
+          path: '${{ runner.temp }}/alfa-persist-receipt-v1/receipt.json'
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: false
+          include-hidden-files: false

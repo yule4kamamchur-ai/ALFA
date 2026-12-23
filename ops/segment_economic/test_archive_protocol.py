@@ -6,6 +6,19 @@ import hashlib,json,os
 from pathlib import Path
 import economic_archive as A,economic_source as E,entrypoint as ep,github_economic_sink as S
 from test_receiver import Host,next_step,P,testsources
+PUBLIC_HASH_RECEIPT_STEPS = "      - name: Prepare hash-only receipt for exact successful public persist\n        id: target10_persist_receipt\n        if: ${{ success() && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_PUBLISH_PERSIST_RECEIPT == 'true' && steps.paper_persist.outcome == 'success' }}\n        continue-on-error: true\n        env:\n          ACTUAL_PUBLIC_PERSIST_OUTCOME: ${{ steps.paper_persist.outcome }}\n        run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -I -B ops/alfa_persist_receipt.py\n      - name: Upload public provenance hashes only (not market or ledger data)\n        if: ${{ success() && steps.target10_persist_receipt.outcome == 'success' }}\n        continue-on-error: true\n        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\n        with:\n          name: alfa-paper-persist-receipt-v1\n          path: '${{ runner.temp }}/alfa-persist-receipt-v1/receipt.json'\n          if-no-files-found: error\n          retention-days: 3\n          overwrite: false\n          include-hidden-files: false\n"
+
+def assert_hash_only_receipt_boundary(test,wf):
+    test.assertTrue(wf.endswith(PUBLIC_HASH_RECEIPT_STEPS), "missing or altered sole public receipt lane")
+    prefix=wf[:-len(PUBLIC_HASH_RECEIPT_STEPS)]
+    test.assertNotIn('artifact',prefix.lower())
+    test.assertNotIn('actions/cache',wf.lower())
+    test.assertNotIn('cache:',wf.lower())
+    test.assertNotIn('gh run upload',wf.lower())
+    test.assertNotIn('gh run download',wf.lower())
+    test.assertEqual(wf.count('upload-artifact@'),1)
+    test.assertEqual(wf.count('id: target10_persist_receipt'),1)
+
 class Archive(TestCase):
  def test_rotation_twenty_forty_fortyone_recovery_and_old_corruption(self):
     from alfa_target10_shadow import new_ledger
@@ -37,9 +50,23 @@ class Archive(TestCase):
     self.assertGreater(wf.index('ops/segment_economic/entrypoint.py publish'),wf.index('id: paper_persist'))
     self.assertEqual(wf.count('ALFA_ECONOMIC_GENESIS:'),1)
     self.assertIn('env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -I -B ops/segment_economic/scan_once.py',wf)
-    self.assertNotIn('upload-artifact',wf)
+    assert_hash_only_receipt_boundary(self,wf)
     self.assertIn("inputs.persist && !(github.run_attempt == 1",wf.split('id: shadow_prepare')[1].split('continue-on-error')[0])
     self.assertIn("inputs.persist && !(github.run_attempt == 1",wf.split('name: Persist private A/B/C checkpoint after public persist')[1].split('continue-on-error')[0])
+ def test_public_hash_receipt_allowlist_rejects_alternatives(self):
+    wf=(Path(__file__).resolve().parents[2]/'.github/workflows/alfa-paper.yml').read_text()
+    assert_hash_only_receipt_boundary(self,wf)
+    for old,new in [('actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9','actions/upload-artifact@main'),
+                    ('name: alfa-paper-persist-receipt-v1','name: other'),('alfa-persist-receipt-v1/receipt.json','alfa-private/.alfa-state'),
+                    ("steps.target10_persist_receipt.outcome == 'success'","always()"),('retention-days: 3','retention-days: 90'),
+                    ('overwrite: false','overwrite: true'),('include-hidden-files: false','include-hidden-files: true')]:
+        self.assertIn(old,wf)
+        with self.subTest(old=old),self.assertRaises(AssertionError):assert_hash_only_receipt_boundary(self,wf.replace(old,new,1))
+    prefix=wf[:-len(PUBLIC_HASH_RECEIPT_STEPS)]
+    for extra in ['      - uses: actions/upload-artifact@main\n','      - uses: actions/cache@main\n','      - run: gh run download 1\n',PUBLIC_HASH_RECEIPT_STEPS]:
+        with self.subTest(extra=extra),self.assertRaises(AssertionError):assert_hash_only_receipt_boundary(self,prefix+extra+PUBLIC_HASH_RECEIPT_STEPS)
+        with self.subTest(extra=extra),self.assertRaises(AssertionError):assert_hash_only_receipt_boundary(self,wf+extra)
+    with self.assertRaises(AssertionError):assert_hash_only_receipt_boundary(self,prefix)
  def test_expired_first_authorization_never_dispatches_or_blocks_readonly_archive_identity(self):
     from test_alfa_private_segment_first import Wire
     import time
