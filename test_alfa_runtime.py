@@ -1091,6 +1091,74 @@ class LiquidationTierTests(unittest.TestCase):
         self.assertIsNone(l.capture_mark(row,self.NOW))
         row['timestamp']=self.NOW
         self.assertEqual(l.capture_mark(row,self.NOW)['exchange_ts'],self.NOW)
+    def test_independent_market_and_limit_quantity_caps(self):
+        import alfa_primary_liquidation as l
+        # Native LTC shape b10dd376: limitMaxVol exceeds regular maxVol.
+        # The focused fixture uses observed cap ordering and synthetic tier/price.
+        c=self.evidence();f=c['liquidation_metadata']['fields']
+        f.update(maxVol=3200000,limitMaxVol=3700000)
+        self.assertIsNone(self.check(c,99)[0])
+        # Test reverse order separately with unchanged native tier/stress.
+        f.update(maxVol=80,limitMaxVol=60)
+        self.assertEqual(self.check(c,70)[0],l.RISK)
+        c['order_type']='MARKET';self.assertIsNone(self.check(c,70)[0])
+        self.assertEqual(self.check(c,81)[0],l.RISK)
+        f.update(maxVol=60,limitMaxVol=80)
+        c['order_type']='LIMIT'
+        self.assertIsNone(self.check(c,60)[0])
+        self.assertEqual(self.check(c,61)[0],l.RISK)
+        f.update(minVol=2,limitMaxVol=1)
+        self.assertEqual(self.check(c,2)[0],l.UNKNOWN)
+
+    def test_one_tier_zero_increment_and_above_base(self):
+        import alfa_primary_liquidation as l
+        # Actual native b10dd376 sole volume tiers for APT/ORDI/NEAR.
+        # Preserve observed base/caps/MMR/IMR/increment; quote fixture synthetic.
+        for symbol,bound in [('APT_USDT',14684200),('ORDI_USDT',242000),('NEAR_USDT',520000)]:
+            with self.subTest(symbol=symbol):
+                c=self.evidence(mode='INCREASE');f=c['liquidation_metadata']['fields']
+                c['symbol']=symbol;c['liquidation_mark']['symbol']=symbol;f['symbol']=symbol
+                f.update(maxVol=bound,limitMaxVol=bound,riskBaseVol=bound,riskIncrVol=0,riskLevelLimit=1,
+                         maintenanceMarginRate=.004,initialMarginRate=.005,riskLongShortSwitch=0)
+                self.assertIsNone(self.check(c,bound)[0])
+                self.assertEqual(self.check(c,bound+1)[0],l.RISK)
+                # Also test beyond declared sole base below general order caps.
+                f.update(maxVol=bound+100,limitMaxVol=bound+100)
+                self.assertEqual(self.check(c,bound+1)[0],l.RISK)
+                # Multi-tier zero cannot be interpreted as an unlimited tier.
+                f['riskLevelLimit']=2
+                self.assertEqual(self.check(c,1)[0],l.UNKNOWN)
+
+    def test_pinned_b10dd376_native_metadata_synthetic_quantity_not_trade(self):
+        import alfa_primary_liquidation as l
+        # All public venue metadata/fair quote values below are immutable
+        # b10dd376 observations. Quantity, entry/SL and stress cost are explicit
+        # synthetic fixtures, NOT actual ALFA orders or profitability evidence.
+        now=1798018903887;detail_ts=1798018894112;mark_recv=1798018901988
+        common=dict(countryConfigContractMaxLeverage=0,minLeverage=1,maxLeverage=200,volUnit=1,minVol=1,
+                    riskLimitType='BY_VOLUME',maintenanceMarginRate=.004,initialMarginRate=.005,
+                    riskIncrVol=0,riskLevelLimit=1,riskLongShortSwitch=0)
+        native=[
+            ('LTC_USDT',.01,3200000,3700000,4500000,'CUSTOM',0.,0.,.0002,42.09,42.08,42.09,1798018900518),
+            ('APT_USDT',.1,14684200,14684200,14684200,'INCREASE',.056,.095,.0002,.343,.3429,.343,1798018900579),
+            ('ORDI_USDT',.1,242000,242000,242000,'INCREASE',.056,.095,0.,2.229,2.23,2.231,1798018900689),
+            ('NEAR_USDT',1.,520000,520000,520000,'INCREASE',.004,.004,.0002,2.167,2.167,2.168,1798018900489),
+        ]
+        for sym,cs,maxq,limitq,base,mode,mm,im,fee,fair,bid,ask,mark_ts in native:
+            with self.subTest(symbol=sym):
+                f={**common,'symbol':sym,'contractSize':cs,'maxVol':maxq,'limitMaxVol':limitq,'riskBaseVol':base,
+                   'riskLimitMode':mode,'riskIncrMmr':mm,'riskIncrImr':im,'liquidationFeeRate':fee}
+                if mode=='CUSTOM':
+                    f['riskLimitCustom']=[dict(level=1,maxVol=3200000,mmr=.004,imr=.005,maxLeverage=200),
+                                          dict(level=2,maxVol=4500000,mmr=.01,imr=.02,maxLeverage=50)]
+                c=dict(symbol=sym,side=1,entry=ask,stop=ask*.97,order_type='LIMIT',bid=bid,ask=ask,
+                       liquidation_metadata=l.capture_detail(f,detail_ts,l.DETAIL_SOURCE),
+                       liquidation_mark=l.capture_mark(dict(symbol=sym,timestamp=mark_ts,bid1=bid,ask1=ask,fairPrice=fair),mark_recv))
+                z=dict(contracts=10,qty=10*cs,contract_size=cs,contract_step=1)
+                reason,proof=l.verify(c,z,5,now,lambda *x:ask*.002,0.)
+                self.assertIsNone(reason,(sym,reason))
+                self.assertEqual(proof['tier'],1);self.assertGreater(proof['cushion_usdt'],0)
+
     def test_public_country_endpoint_allowed_not_account(self):
         self.assertEqual(a._market_url(a.PUBLIC_ORIGIN+'/api/v1/contract/detail/country'),
                          a.PUBLIC_ORIGIN+'/api/v1/contract/detail/country')
