@@ -12,7 +12,7 @@ class Proof(unittest.TestCase):
            'sourceRepositoryRef':'refs/heads/main','sourceRepositoryIdentifier':str(v.REPO_ID),
            'sourceRepositoryOwnerURI':'https://github.com/yule4kamamchur-ai','sourceRepositoryOwnerIdentifier':str(v.OWNER_ID),
            'buildConfigURI':v.SIGNER_URI,'buildConfigDigest':v.SIGNER_BUILD,'buildTrigger':'workflow_dispatch',
-           'runInvocationURI':v.RUN_URI,'subjectAlternativeName':{'type':'URI','value':v.SIGNER_URI}}
+           'runInvocationURI':v.RUN_URI,'subjectAlternativeName':v.SIGNER_URI}
         self.result=[{'verificationResult':{'signature':{'certificate':c},'statement':
             {'_type':'https://in-toto.io/Statement/v1','predicateType':'https://slsa.dev/provenance/v1',
              'subject':[{'name':v.SUBJECT,'digest':{'sha256':v.RECEIPT_DIGEST}}]},
@@ -23,6 +23,26 @@ class Proof(unittest.TestCase):
         for key,value in [('sourceRepositoryDigest',v.SOURCE_BUILD),('runInvocationURI',v.SOURCE_URI+f'/actions/runs/{v.SOURCE_RUN}/attempts/1'),('sourceRepositoryRef','refs/heads/Main'),('sourceRepositoryIdentifier','1'),('sourceRepositoryOwnerIdentifier','1'),('runnerEnvironment','self-hosted'),('buildTrigger','push')]:
             x=deepcopy(self.result);x[0]['verificationResult']['signature']['certificate'][key]=value
             with self.assertRaises(v.Hold):v.check_verified(x,self.begin,self.end)
+    def test_pinned_sigstore_certificate_summary_schema_and_exact_fields(self):
+        # sigstore-go v1.4.2 Summary.SubjectAlternativeName is a URI string.
+        self.assertTrue(v.check_verified(self.result,self.begin,self.end))
+        cert=self.result[0]['verificationResult']['signature']['certificate']
+        for key in cert:
+            with self.subTest(key=key):
+                x=deepcopy(self.result);c=x[0]['verificationResult']['signature']['certificate']
+                c.pop(key)
+                with self.assertRaisesRegex(v.DiagnosticHold,'^HOLD_RESULT_VERIFIED_CERTIFICATE_'+key.upper()+'_MISSING$'):
+                    v.stage('RESULT',v.check_verified,x,self.begin,self.end)
+                c[key]={'untrusted-secret-value':'never emit'}
+                with self.assertRaisesRegex(v.DiagnosticHold,'^HOLD_RESULT_VERIFIED_CERTIFICATE_'+key.upper()+'_MISMATCH$'):
+                    v.stage('RESULT',v.check_verified,x,self.begin,self.end)
+        for bad in ({'type':'URI','value':v.SIGNER_URI},v.SIGNER_URI+'/',v.SIGNER_URI.replace('main','Main'),None):
+            x=deepcopy(self.result);x[0]['verificationResult']['signature']['certificate']['subjectAlternativeName']=bad
+            with self.assertRaisesRegex(v.DiagnosticHold,'^HOLD_RESULT_VERIFIED_CERTIFICATE_SUBJECTALTERNATIVENAME_MISMATCH$'):
+                v.stage('RESULT',v.check_verified,x,self.begin,self.end)
+        x=deepcopy(self.result);x[0]['verificationResult']['signature']['certificate']=[]
+        with self.assertRaisesRegex(v.DiagnosticHold,'^HOLD_RESULT_VERIFIED_CERTIFICATE_SCHEMA$'):
+            v.stage('RESULT',v.check_verified,x,self.begin,self.end)
     def test_subject_and_tlog_mismatch(self):
         for change in ('digest','name','time','type','multiple'):
             x=deepcopy(self.result);w=x[0]['verificationResult']

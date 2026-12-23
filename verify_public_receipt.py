@@ -232,9 +232,14 @@ def check_verified(result,begin,end):
               'sourceRepositoryRef':'refs/heads/main','sourceRepositoryIdentifier':str(REPO_ID),
               'sourceRepositoryOwnerURI':'https://github.com/yule4kamamchur-ai','sourceRepositoryOwnerIdentifier':str(OWNER_ID),
               'buildConfigURI':SIGNER_URI,'buildConfigDigest':SIGNER_BUILD,'buildTrigger':'workflow_dispatch',
-              'runInvocationURI':RUN_URI}
-    require(all(cert.get(k)==want for k,want in expected.items()) and
-            cert.get('subjectAlternativeName')=={'type':'URI','value':SIGNER_URI},'HOLD_VERIFIED_CERTIFICATE')
+              'runInvocationURI':RUN_URI,'subjectAlternativeName':SIGNER_URI}
+    # Official pinned sigstore-go v1.4.2 certificate Summary uses a string SAN.
+    # Only hardcoded field names and fixed failure categories may leave this check.
+    if type(cert) is not dict:raise DiagnosticHold('HOLD_RESULT_VERIFIED_CERTIFICATE_SCHEMA')
+    for key,want in expected.items():
+        category='HOLD_RESULT_VERIFIED_CERTIFICATE_'+key.upper()
+        if key not in cert:raise DiagnosticHold(category+'_MISSING')
+        if type(cert[key]) is not str or cert[key]!=want:raise DiagnosticHold(category+'_MISMATCH')
     require(st.get('_type')=='https://in-toto.io/Statement/v1' and st.get('predicateType')=='https://slsa.dev/provenance/v1'
             and st.get('subject')==[{'name':SUBJECT,'digest':{'sha256':RECEIPT_DIGEST}}],'HOLD_VERIFIED_SUBJECT')
     times=v.get('verifiedTimestamps')
