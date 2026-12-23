@@ -1,6 +1,16 @@
 name: ALFA offline PAPER verification
 on:
   workflow_dispatch:
+    inputs:
+      approve_exact_pair_dryrun:
+        type: boolean
+        required: false
+        default: false
+        description: Verify exact public signed pair and compute isolated in-memory model proposal
+      reviewed_pair_build:
+        type: string
+        required: false
+        description: Exact independently reviewed pair proof branch commit
   pull_request:
   push:
     paths:
@@ -11,6 +21,7 @@ permissions:
   contents: read
 jobs:
   offline:
+    if: github.event_name != 'workflow_dispatch' || !inputs.approve_exact_pair_dryrun
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -21,4 +32,34 @@ jobs:
         with:
           python-version: '3.12'
       - name: Verify local ALFA entry point and persistence on generated fixtures
-        run: python3 -m unittest -v test_alfa_runtime test_alfa_mexc_depth_layout test_alfa_target10_adaptive test_alfa_target10_shadow test_alfa_shadow_transport test_alfa_weak_route_paper test_alfa_alt_trend_pilot test_alfa_paper_entry_guards_cat_a
+        run: python3 -m unittest -v test_alfa_runtime test_alfa_mexc_depth_layout test_alfa_target10_adaptive test_alfa_target10_shadow test_alfa_shadow_transport test_alfa_weak_route_paper test_alfa_alt_trend_pilot test_alfa_paper_entry_guards_cat_a test_target10_pair_dryrun
+
+  signed_pair_dryrun:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.approve_exact_pair_dryrun &&
+      github.repository == 'yule4kamamchur-ai/ALFA' && github.repository_id == '1503999681' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/research/target10-signed-pair-dryrun-20261223' &&
+      github.actor_id == '286479969' && github.triggering_actor == github.actor &&
+      github.run_attempt == 1 && github.sha == inputs.reviewed_pair_build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Verify signed public pair and dry-run in memory only
+        shell: bash
+        env:
+          APPROVE_PAIR_DRYRUN: ${{ inputs.approve_exact_pair_dryrun }}
+          REVIEWED_PAIR_BUILD: ${{ inputs.reviewed_pair_build }}
+          ALFA_APPROVED_SOURCE_BUILD: '142d4b137c0a9dc8e9b486f9f6be730ee88f5ef9'
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_PAIR_BUILD" =~ ^[a-f0-9]{40}$ && "$(git rev-parse HEAD)" == "$REVIEWED_PAIR_BUILD" ]]
+          unset GH_TOKEN GITHUB_TOKEN ALFA_SOURCE_READ_TOKEN
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1 GIT_ASKPASS=/bin/false
+          timeout 120s git clone --quiet --filter=blob:none --no-checkout --depth=64 --single-branch --branch alfa-runtime https://github.com/yule4kamamchur-ai/ALFA.git "$RUNNER_TEMP/alfa-source-proof" >/dev/null 2>&1 || { echo HOLD_PUBLIC_SOURCE_FETCH; exit 3; }
+          python3 -B target10_pair_dryrun.py
