@@ -88,6 +88,10 @@ def emit_attestation_output(env:Mapping[str,str], digest:str):
     build=env.get('GITHUB_SHA')
     require(sha(build) and env.get('ALFA_APPROVED_ATTESTATION_BUILD')==build and env.get('GITHUB_WORKFLOW_SHA')==build,
             'HOLD_ATTESTATION_BUILD')
+    run=env.get('GITHUB_RUN_ID','')
+    require(type(run) is str and bool(re.fullmatch(r'[1-9][0-9]{0,15}',run))
+            and env.get('ALFA_APPROVED_ATTESTATION_RUN_ID')==run and env.get('GITHUB_RUN_ATTEMPT')=='1',
+            'HOLD_ATTESTATION_RUN_PIN')
     require(type(digest) is str and bool(re.fullmatch(r'[a-f0-9]{64}',digest)),'HOLD_ATTESTATION_DIGEST')
     temp=Path(env['RUNNER_TEMP']);output=Path(env['GITHUB_OUTPUT'])
     require(temp.is_absolute() and temp.resolve()==temp and output.is_absolute() and output.resolve()==output
