@@ -3,7 +3,7 @@ from unittest.mock import patch,MagicMock
 from urllib.error import HTTPError
 from pathlib import Path
 import export_public_pair_evidence as e
-import verify_public_receipt as v
+import verify_next_public_receipts as v
 class Evidence(unittest.TestCase):
     def test_fixed_get_paths_read_token_no_redirect(self):
         opener=MagicMock();resp=opener.open.return_value.__enter__.return_value

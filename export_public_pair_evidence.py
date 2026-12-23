@@ -7,9 +7,9 @@ import base64,hashlib,json,os,re,tempfile
 from pathlib import Path
 from urllib.error import HTTPError,URLError
 from urllib.request import Request,build_opener
-import verify_public_receipt as v
+import verify_next_public_receipts as v
 
-BRANCH='refs/heads/research/target10-signed-pair-dryrun-20261223'
+BRANCH='refs/heads/research/target10-next-pair-evidence-20261223'
 VERSION='ALFA_SIGNED_PUBLIC_PAIR_EVIDENCE_V1'
 MAX_EVIDENCE=8*1024*1024
 class EvidenceHold(v.DiagnosticHold):pass

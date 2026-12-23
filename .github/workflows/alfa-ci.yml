@@ -78,7 +78,7 @@ jobs:
       github.event_name == 'workflow_dispatch' && inputs.approve_public_evidence_export && !inputs.approve_exact_pair_dryrun &&
       github.repository == 'yule4kamamchur-ai/ALFA' && github.repository_id == '1503999681' &&
       github.event.repository.private == false &&
-      github.ref == 'refs/heads/research/target10-signed-pair-dryrun-20261223' &&
+      github.ref == 'refs/heads/research/target10-next-pair-evidence-20261223' &&
       github.actor_id == '286479969' && github.triggering_actor == github.actor &&
       github.run_attempt == 1 && github.sha == inputs.reviewed_evidence_build
     runs-on: ubuntu-24.04
