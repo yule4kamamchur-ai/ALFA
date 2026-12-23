@@ -347,7 +347,19 @@ class TwoRiskSlotsTests(unittest.TestCase):
                     setup_ua='TEST', price=100., score=score, alpha_profile=self.p.PROFILE,
                     signal_id='sig:'+symbol, v167_route='TEST', v167_expected={'expected_usd': score})
 
+    def liquidation_fixture(self,c):
+        import alfa_primary_liquidation as liq
+        spec=c['contract_spec']
+        raw={**spec,'symbol':c['symbol'],'minLeverage':1,'countryConfigContractMaxLeverage':0,
+             'limitMaxVol':spec['maxVol'],'riskLimitType':'BY_VOLUME','riskLimitMode':'CUSTOM',
+             'riskLongShortSwitch':0,'liquidationFeeRate':.0004,
+             'riskLimitCustom':[dict(level=1,maxVol=spec['maxVol'],mmr=.01,imr=.10,maxLeverage=5)]}
+        c.update(bid=c['entry'],ask=c['entry'],liquidation_metadata=liq.capture_detail(raw,self.NOW,liq.DETAIL_SOURCE),
+                 liquidation_mark=liq.capture_mark(dict(symbol=c['symbol'],timestamp=self.NOW,bid1=c['entry'],ask1=c['entry'],fairPrice=c['entry']),self.NOW))
+        return c
+
     def native_target(self,c):
+        self.liquidation_fixture(c)
         c[self.p.PRIMARY_TARGET_ORIGIN]='NATIVE_DETECTOR'
         c[self.p.PRIMARY_TARGET_FROZEN]=[c.get(k) for k in self.p.PRIMARY_TARGET_ID_FIELDS]
         return c
@@ -884,6 +896,7 @@ class TwoRiskSlotsTests(unittest.TestCase):
                 self.assertLessEqual(z['portfolio_reserved_risk_usd'],7.5)
                 self.assertGreaterEqual(z['v168_net_tp_usd'],10.)
                 self.assertGreaterEqual(z['v168_net_rr_usd'],1.93)
+                self.assertGreater(z['primary_liquidation_proof']['cushion_usdt'],0.)
                 self.assertEqual(z['v168_leverage'],5.)
                 self.assertEqual(z,sc._cap_sizing(c,b,p.budget(b)))
                 self.assertEqual(c,native)
@@ -933,7 +946,7 @@ class TwoRiskSlotsTests(unittest.TestCase):
     def test_native_target_provenance_no_money_driven_extension(self):
         from copy import deepcopy
         p,b=self.p,self.book
-        base=self.candidate('LINK_USDT');base.update(tp=105.,rr=2.5,spread_cost_rate=0.,target_kind='DETECTOR')
+        base=self.candidate('LINK_USDT');base.update(tp=105.,rr=2.5,spread_cost_rate=0.,target_kind='DETECTOR');self.liquidation_fixture(base)
         ext={**base,'tp':112.,'target_kind':'V1684_CONFIRMED_ZONE'}
         with patch.object(p.potential,'levels',return_value=[base,ext]):
             native,alternative=p.potential_targets(base,(),self.NOW)
@@ -958,7 +971,7 @@ class TwoRiskSlotsTests(unittest.TestCase):
 
     def test_placeholder_chooses_nearest_native_base_before_sizing(self):
         p,b=self.p,self.book
-        raw=self.candidate('LINK_USDT',order='LIMIT');raw.update(tp=102.,target_kind='SMC_PLACEHOLDER',spread_cost_rate=0.)
+        raw=self.candidate('LINK_USDT',order='LIMIT');raw.update(tp=102.,target_kind='SMC_PLACEHOLDER',spread_cost_rate=0.);self.liquidation_fixture(raw)
         near={**raw,'tp':104.8,'target_kind':'V1684_CONFIRMED_ZONE'}
         far={**raw,'tp':105.,'target_kind':'V1684_CONFIRMED_ZONE'}
         ext={**raw,'tp':112.,'target_kind':'V1684_CONFIRMED_ZONE'}
@@ -969,6 +982,30 @@ class TwoRiskSlotsTests(unittest.TestCase):
             targets=p.potential_targets(raw,(),self.NOW)
         self.assertEqual(targets[0][p.PRIMARY_TARGET_ORIGIN],'ALTERNATIVE_EXT')
         self.assertIsNone(p.size(targets[0],b,primary_final=True))
+
+    def test_liquidation_unknown_and_tier_crossing_blocks_before_reservation(self):
+        from copy import deepcopy
+        import mexc_multi_scanner as sc
+        import alfa_primary_liquidation as liq
+        p,b=self.p,self.book;c=self.floor_candidate('LINK_USDT',order='LIMIT')
+        before=deepcopy(b)
+        q=p.size(c,b,primary_final=True)
+        self.assertIsNotNone(q,c.get('alpha_execution_reason'))
+        self.assertGreater(q['contracts'],100)
+        for change in ('missing','stale','tier'):
+            x=deepcopy(c)
+            if change=='missing':x['liquidation_metadata']['fields'].pop('liquidationFeeRate')
+            elif change=='stale':x['liquidation_mark']['exchange_ts']=self.NOW-liq.MARK_MAX_AGE-1
+            else:
+                x['liquidation_metadata']['fields']['riskLimitCustom']=[
+                    dict(level=1,maxVol=100,mmr=.02,imr=.10,maxLeverage=5),
+                    dict(level=2,maxVol=10000,mmr=.12,imr=.25,maxLeverage=4)]
+            self.assertIsNone(sc._cap_sizing(x,b,p.budget(b)))
+            self.assertEqual(x['alpha_execution_reason'],liq.RISK if change=='tier' else liq.UNKNOWN)
+            self.assertEqual(b,before)
+            with patch.object(p.independent_shadow,'current_policy',return_value='A'):
+                self.assertIsNotNone(p.size(x,b,primary_final=True))
+        self.assertEqual(b,before)
 
     def test_owner_sui_exact_pending_only_after_native_safe_point(self):
         from copy import deepcopy
@@ -996,6 +1033,68 @@ class TwoRiskSlotsTests(unittest.TestCase):
         self.assertEqual(len(b[p.slot('SUI_USDT')+'_unfilled']),1)
         self.assertFalse(b.get(p.slot('SUI_USDT')+'_history'))
 
+
+class LiquidationTierTests(unittest.TestCase):
+    NOW=1800000000000
+    def evidence(self,side=1,mode='CUSTOM'):
+        import alfa_primary_liquidation as l
+        f=dict(symbol='LINK_USDT',countryConfigContractMaxLeverage=0,minLeverage=1,maxLeverage=10,
+               contractSize=1,volUnit=1,minVol=1,maxVol=200,limitMaxVol=200,
+               riskLimitType='BY_VOLUME',riskLimitMode=mode,riskLongShortSwitch=0,liquidationFeeRate=.0004,
+               riskLimitCustom=[dict(level=1,maxVol=100,mmr=.02,imr=.10,maxLeverage=10),
+                                dict(level=2,maxVol=200,mmr=.12,imr=.25,maxLeverage=4)],
+               maintenanceMarginRate=.02,initialMarginRate=.10,
+               riskBaseVol=100,riskIncrVol=100,riskIncrMmr=.10,riskIncrImr=.15,riskLevelLimit=2)
+        c=dict(symbol='LINK_USDT',entry=100.,stop=97. if side==1 else 103.,side=side,order_type='LIMIT',
+               bid=100.,ask=100.,liquidation_metadata=l.capture_detail(f,self.NOW,l.COUNTRY_SOURCE),
+               liquidation_mark=l.capture_mark(dict(symbol='LINK_USDT',timestamp=self.NOW,bid1=100,ask1=100,fairPrice=100),self.NOW))
+        return c
+    def check(self,c,q=1,lev=5):
+        import alfa_primary_liquidation as l
+        return l.verify(c,dict(contracts=q,qty=q,contract_size=1,contract_step=1),lev,self.NOW,lambda *a:.3,0.)
+    def test_custom_boundary_exact_and_adverse_mark(self):
+        import alfa_primary_liquidation as l
+        self.assertIsNone(self.check(self.evidence(),100)[0])
+        self.assertEqual(self.check(self.evidence(),101)[0],l.RISK)
+        self.assertEqual(self.check(self.evidence(),201)[0],l.RISK)
+        for side,mark in ((1,84.),(-1,116.)):
+            c=self.evidence(side);c['liquidation_mark']['fair_price']=mark
+            self.assertEqual(self.check(c)[0],l.RISK)
+        reason,proof=self.check(self.evidence())
+        self.assertIsNone(reason);self.assertEqual(proof['tier'],1)
+        self.assertEqual(proof['mmr'],.02);self.assertGreater(proof['cushion_usdt'],0)
+    def test_unknown_metadata_fail_closed(self):
+        import alfa_primary_liquidation as l
+        for field,value in [('riskLimitType','BY_VALUE'),('liquidationFeeRate',None),('riskLongShortSwitch',1),
+                            ('riskLimitCustom',[dict(level=2,maxVol=100,mmr=.02,imr=.10,maxLeverage=10)])]:
+            c=self.evidence();c['liquidation_metadata']['fields'][field]=value
+            self.assertEqual(self.check(c)[0],l.UNKNOWN)
+        c=self.evidence();c['liquidation_mark']['exchange_ts']=self.NOW-60001
+        self.assertEqual(self.check(c)[0],l.UNKNOWN)
+        c=self.evidence();c['liquidation_mark']['symbol']='SOL_USDT'
+        self.assertEqual(self.check(c)[0],l.UNKNOWN)
+    def test_increment_boundary_country_cap(self):
+        import alfa_primary_liquidation as l
+        self.assertIsNone(self.check(self.evidence(mode='INCREASE'),100)[0])
+        self.assertEqual(self.check(self.evidence(mode='INCREASE'),101)[0],l.RISK)
+        c=self.evidence(mode='INCREASE');c['liquidation_metadata']['fields']['countryConfigContractMaxLeverage']=4
+        self.assertEqual(self.check(c)[0],l.RISK)
+        c=self.evidence(mode='INCREASE');c['liquidation_metadata']['fields']['riskLongShortSwitch']=1
+        self.assertEqual(self.check(c)[0],l.UNKNOWN)
+    def test_capture_mark_requires_real_provider_timestamp(self):
+        import alfa_primary_liquidation as l
+        row=dict(symbol='LINK_USDT',bid1=100,ask1=101,fairPrice=100)
+        self.assertIsNone(l.capture_mark(row,self.NOW))
+        row['timestamp']=self.NOW-60001
+        self.assertIsNone(l.capture_mark(row,self.NOW))
+        row['timestamp']=self.NOW+1
+        self.assertIsNone(l.capture_mark(row,self.NOW))
+        row['timestamp']=self.NOW
+        self.assertEqual(l.capture_mark(row,self.NOW)['exchange_ts'],self.NOW)
+    def test_public_country_endpoint_allowed_not_account(self):
+        self.assertEqual(a._market_url(a.PUBLIC_ORIGIN+'/api/v1/contract/detail/country'),
+                         a.PUBLIC_ORIGIN+'/api/v1/contract/detail/country')
+        with self.assertRaises(ValueError):a._market_url(a.PUBLIC_ORIGIN+'/api/v1/private/account/risk_limit')
 
 class DecisionCoverageTests(unittest.TestCase):
     def test_stage_counts_and_private_trace_no_mutations(self):

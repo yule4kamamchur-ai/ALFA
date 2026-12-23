@@ -4,6 +4,7 @@ Historical transfer is weak evidence; exact-policy shadow probes remain distinct
 """
 from __future__ import annotations
 import math, os, json
+import alfa_primary_liquidation as liquidation
 import mexc_universe_v1718 as universe
 import mexc_manual_v17165 as manual
 import mexc_paper_session_reset as paper_session
@@ -619,9 +620,13 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
     if not research and reserved_margin>margin_limit:return fail('V168_MARGIN')
     if (reserved_margin if primary_adaptive else trade_margin)>allocation+1e-8 or z['notional']+nom>cap['notional_usd']+1e-8 or (reserved_margin if primary_adaptive else trade_margin)+margin>cap['deposit_usdt']+1e-8:return fail('V168_MARGIN')
     if spec.get('maxVol') is not None and z['contracts']>float(spec['maxVol'])+1e-8:return fail('BUDGET_ROUNDING_ERROR')
+    liq_proof=None
+    if primary_adaptive and (primary_final or c.get(PRIMARY_TARGET_ORIGIN) is not None):
+        liq_reason,liq_proof=liquidation.verify(c,z,lev,now,price_cost,f)
+        if liq_reason:return fail(liq_reason)
     activation=rehab.marker(c)
     if not research and activation and not rehab.matching_size({'contracts':z['contracts'],'contract_size':z['contract_size'],'risk_usd':z['risk_usd']},activation):return fail('V180_EXACT_QUANTITY_UNAVAILABLE')
-    return dict(**({'primary_allocation_mode':PRIMARY_ALLOCATION_MODE,'primary_margin_ceiling_usdt':margin_limit,
+    return dict(**({'primary_liquidation_proof':liq_proof} if liq_proof is not None else {}),**({'primary_allocation_mode':PRIMARY_ALLOCATION_MODE,'primary_margin_ceiling_usdt':margin_limit,
                     'primary_funded_free_collateral_usdt':room,'v168_reserved_margin_usd':reserved_margin,
                     'v168_planned_loss_cost_usd':z['qty']*loss_cost,'v168_planned_tp_cost_usd':z['qty']*gain_cost,
                     'v168_net_rr_usd':net_tp/planned} if primary_adaptive else {}),**({'alfa_target10_policy':'PAPER_TARGET10_V1','alfa_target10_min_net_tp_usd':TARGET10_NET_TP} if target10 else {}),**({'v171_risk_target':target_risk,'v171_risk_status':'FULL' if planned>=risk_limit*0.9-1e-8 else 'MARGIN_OR_CONTRACT_CAPPED'} if c.get('v171_runner') else {}),deposit_usdt=allocation,risk_pct=100*planned/allocation,max_leverage=float(MAX_LEVERAGE),position_usdt=z['notional'],risk_usd=z['risk_usd'],effective_leverage=z['notional']/allocation,target_profit_usd=z['qty']*s*(tp-e),portfolio_reserved_risk_usd=planned,contracts=z['contracts'],contract_size=z['contract_size'],contract_step=z['contract_step'],portfolio_capped=True,risk_scale=k,sizing_policy='FIXED_100_RISK_CEILING',**({} if research else {'allocation_policy':ALLOCATION_POLICY,'reference_deposit_usdt':ref_cap}),reference_contracts=ref['contracts'],reference_planned_loss_usd=ref_planned,reference_net_tp_usd=ref_net_tp,v168_net_tp_usd=net_tp,v168_leverage=lev,v168_funding_reserve_rate=f,v168_margin_usd=z['notional']/lev,sl_pct=100*d/e,tp_pct=100*s*(tp-e)/e,side_heat_n=heat_n,side_heat_mult=heat_m)
@@ -1158,7 +1163,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
     data={};diag={}
     for row in state['instruments']:
         sym=row['symbol'];raw=deepcopy(inputs.get(sym) or {});base={**deepcopy(row),**{k:v for k,v in raw.items() if k!='_alpha_candidates' and not k.startswith('_v164_')}}
-        for k in ('candles_1m','candles_5m','candles_15m','_trend_h1','_trend_h4','contract_spec','quote_valid','analysis_fresh','trend_tick_valid','quote_ts','bid','ask','price','relative_alpha','v178_relative'):
+        for k in ('candles_1m','candles_5m','candles_15m','_trend_h1','_trend_h4','contract_spec','liquidation_metadata','liquidation_mark','quote_valid','analysis_fresh','trend_tick_valid','quote_ts','bid','ask','price','relative_alpha','v178_relative'):
             if k in row:base[k]=deepcopy(row[k])
         fund=raw.get('_v164_funding_fields')
         if fund is not None:
@@ -1371,7 +1376,9 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
                     option['money_ok']=reference_sizing(z)['v168_net_tp_usd']>=dna.minimum_tp(c)-1e-8 and (reference_sizing(z)['portfolio_reserved_risk_usd']>=dna.RISK_TARGET-1e-8 or not dna.full_risk_required(c))
                     if option['money_ok']:c['_v178_pair_sizing']=z
                     option.update(v1711_regime=meta['v1711_regime'],v1711_local_expansion=meta['v1711_local_expansion'])
-                    if actual is not None:option.update(net_tp_usd=actual['v168_net_tp_usd'],planned_loss_usd=actual['portfolio_reserved_risk_usd'],risk_status=actual.get('v171_risk_status'))
+                    if actual is not None:
+                        option.update(net_tp_usd=actual['v168_net_tp_usd'],planned_loss_usd=actual['portfolio_reserved_risk_usd'],risk_status=actual.get('v171_risk_status'))
+                        if actual.get('primary_liquidation_proof') is not None:option['primary_liquidation_proof']=actual['primary_liquidation_proof']
                     # V180 B/C may continue in Shadow, but there is no independent
                     # release receipt for a fresh primary nomination. Fail closed here,
                     # not in rehab.enabled(): existing reservations still need servicing.

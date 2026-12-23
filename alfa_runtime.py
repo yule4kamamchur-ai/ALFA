@@ -88,7 +88,7 @@ def _market_url(url: str) -> str:
         allowed = {'interval', 'start', 'end'} if match[1] == 'kline' else {'limit'}
     elif q.path == '/api/v1/contract/funding_rate/history':
         allowed = {'symbol', 'page_num', 'page_size'}
-    elif q.path not in {'/api/v1/contract/ticker', '/api/v1/contract/detail'}:
+    elif q.path not in {'/api/v1/contract/ticker', '/api/v1/contract/detail', '/api/v1/contract/detail/country'}:
         raise ValueError('ALFA refused a non-market endpoint')
     if len(params) != len(allowed) or {k for k, _ in params} != allowed:
         raise ValueError('ALFA refused non-market request arguments')
