@@ -347,6 +347,11 @@ class TwoRiskSlotsTests(unittest.TestCase):
                     setup_ua='TEST', price=100., score=score, alpha_profile=self.p.PROFILE,
                     signal_id='sig:'+symbol, v167_route='TEST', v167_expected={'expected_usd': score})
 
+    def floor_candidate(self,*args,**kw):
+        c=self.candidate(*args,**kw)
+        c.update(tp=c['entry']+c['side']*c['risk']*3.99,rr=3.99,spread_cost_rate=0.)
+        return c
+
     def put(self, c, phase='OPEN', sizing=None):
         z = sizing if sizing is not None else self.p.size(c, self.book)
         self.assertIsNotNone(z, c.get('alpha_execution_reason'))
@@ -438,10 +443,10 @@ class TwoRiskSlotsTests(unittest.TestCase):
     def test_actual_same_cycle_admission_and_no_duplicate(self):
         import mexc_multi_scanner as sc
         p,b=self.p,self.book
-        candidates=[self.candidate('LINK_USDT',score=10),
-                    self.candidate('LINK_USDT',score=9),
-                    self.candidate('SOL_USDT',-1,order='LIMIT',score=8),
-                    self.candidate('NEAR_USDT',score=7)]
+        candidates=[self.floor_candidate('LINK_USDT',score=10),
+                    self.floor_candidate('LINK_USDT',score=9),
+                    self.floor_candidate('SOL_USDT',-1,order='LIMIT',score=8),
+                    self.floor_candidate('NEAR_USDT',score=7)]
         for c in candidates:
             c['sizing']=p.size(c,b)
         diag={c['symbol']:{'entry_routes':{}} for c in candidates}
@@ -464,7 +469,7 @@ class TwoRiskSlotsTests(unittest.TestCase):
         self.assertTrue(p.is_quiet_hours(ts(6,59)))
         self.assertFalse(p.is_quiet_hours(ts(7)))
         self.assertFalse(p.is_quiet_hours(ts(23,59)))
-        candidates=[self.candidate('LINK_USDT',score=10), self.candidate('SOL_USDT',-1,order='LIMIT',score=8)]
+        candidates=[self.floor_candidate('LINK_USDT',score=10), self.floor_candidate('SOL_USDT',-1,order='LIMIT',score=8)]
         diag={c['symbol']:{'entry_routes':{}} for c in candidates}
         self.assertEqual(p.admit_ranked(sc,b,candidates,ts(0),diag,{}),[])
         self.assertFalse(p.positions(b))
@@ -482,7 +487,7 @@ class TwoRiskSlotsTests(unittest.TestCase):
                 midnight=int(datetime(2027,month,2,tzinfo=ZoneInfo('Europe/Kyiv')).timestamp()*1000)
                 self.NOW=midnight-180000
                 self.book['_v168_asof']=self.NOW
-                c=self.candidate('LINK_USDT',order='LIMIT')
+                c=self.floor_candidate('LINK_USDT',order='LIMIT')
                 diag={c['symbol']:{'entry_routes':{}}}
                 selected=p.admit_ranked(sc,self.book,[c],self.NOW,diag,{})
                 self.assertEqual(len(selected),1)
@@ -768,6 +773,8 @@ class TwoRiskSlotsTests(unittest.TestCase):
         import alfa_target10_adaptive as ad
         import alfa_target10 as t
         p=self.p;c=self.target10_apt();c['order_type']='MARKET'
+        # This observer-isolation fixture requires an admissible funded primary plan.
+        c.update(tp=c['entry']-3.99*c['risk'],rr=3.99)
         c['sizing']=p.size(c,self.book);self.assertIsNotNone(c['sizing'])
         results=[]
         for mode in ('false','true'):
@@ -808,6 +815,76 @@ class TwoRiskSlotsTests(unittest.TestCase):
         report=t.summary([record],[])
         self.assertEqual(report['comparable_closed'],1)
         self.assertGreater(report['hypothetical_same_path_net_usdt'],2.)
+
+    def test_primary_final_floor_uses_actual_not_reference_and_keeps_shadow(self):
+        p,b=self.p,self.book
+        for order in ('MARKET','LIMIT'):
+            c=self.candidate('LINK_USDT',order=order);c['spread_cost_rate']=0.
+            baseline=p.size(c,b)
+            self.assertIsNotNone(baseline)
+            self.assertGreaterEqual(baseline['reference_net_tp_usd'],10.)
+            self.assertLess(baseline['v168_net_tp_usd'],10.)
+            self.assertIsNone(p.size(c,b,primary_final=True))
+            self.assertEqual(c['alpha_execution_reason'],'ALFA_PRIMARY_NET_TP_LT_10')
+            with patch.object(p.independent_shadow,'current_policy',return_value='A'):
+                self.assertIsNotNone(p.size(c,b,primary_final=True))
+        good=self.floor_candidate('LINK_USDT',order='LIMIT')
+        self.assertGreaterEqual(p.size(good,b,primary_final=True)['v168_net_tp_usd'],10.)
+        missing=dict(good);missing.pop('spread_cost_rate')
+        self.assertIsNone(p.size(missing,b,primary_final=True));self.assertEqual(missing['alpha_execution_reason'],'ALFA_PRIMARY_NET_TP_UNKNOWN')
+        dynamic=dict(good,v177_two_step_limit=True)
+        self.assertIsNone(p.size(dynamic,b,primary_final=True));self.assertEqual(dynamic['alpha_execution_reason'],'ALFA_PRIMARY_DYNAMIC_LIMIT_NET_TP_UNVERIFIED')
+        with patch.dict(os.environ,{'ALFA_PAPER_TARGET10':'true'}):
+            self.assertIsNone(p.size(good,b,primary_final=True))
+            self.assertEqual(good['alpha_execution_reason'],'ALFA_PRIMARY_EXPERIMENTAL_MARGIN_CONFLICT')
+
+    def test_primary_floor_exact_bound_and_native_scanner_cap(self):
+        import mexc_multi_scanner as sc
+        p,b=self.p,self.book
+        c=self.floor_candidate('LINK_USDT')
+        for val,reason in [(9.99999,'ALFA_PRIMARY_NET_TP_LT_10'),(10.,None),(None,'ALFA_PRIMARY_NET_TP_UNKNOWN'),(float('nan'),'ALFA_PRIMARY_NET_TP_UNKNOWN'),(True,'ALFA_PRIMARY_NET_TP_UNKNOWN')]:
+            self.assertEqual(p._primary_final_floor_reason(c,val),reason)
+        bad=self.candidate('LINK_USDT');bad['spread_cost_rate']=0.
+        self.assertIsNone(sc._cap_sizing(bad,b,p.budget(b)))
+        self.assertEqual(bad['alpha_execution_reason'],'ALFA_PRIMARY_NET_TP_LT_10')
+
+    def test_primary_final_floor_blocks_replacement_before_cancellation(self):
+        from copy import deepcopy
+        import mexc_multi_scanner as sc
+        p,b=self.p,self.book
+        pending=self.put(self.candidate('LINK_USDT',order='LIMIT'),'PENDING_LIMIT')
+        c=self.candidate('SOL_USDT',-1,order='MARKET',score=99);c['spread_cost_rate']=0.
+        before=deepcopy(b)
+        with patch.object(p,'market_beats_pending',return_value=True),patch.object(p,'is_quiet_hours',return_value=False),patch.object(sc,'_advance_single_slot') as advance:
+            self.assertIsNone(p.admit_market_replacement(sc,b,pending,c,self.NOW,p.budget(b)))
+            advance.assert_not_called()
+        self.assertEqual(b,before);self.assertIs(b[p.slot('LINK_USDT')+'_active'],pending)
+
+    def test_owner_sui_exact_pending_only_after_native_safe_point(self):
+        from copy import deepcopy
+        p,b=self.p,self.book
+        now=p.OWNER_CANCEL_SUI_REQUESTED+1000
+        c=self.floor_candidate('SUI_USDT',order='LIMIT')
+        a=self.put(c,'PENDING_LIMIT');a.update(trade_id=p.OWNER_CANCEL_SUI_ID,signal_id=p.OWNER_CANCEL_SUI_ID,placed_ts=p.OWNER_CANCEL_SUI_PLACED)
+        b['consumed_signals']={p.OWNER_CANCEL_SUI_ID:a['placed_ts']}
+        data={'SUI_USDT':({},None,None)}
+        for changes,safe in [({'phase':'OPEN','opened_ts':now},True),({'signal_id':'other'},True),({'placed_ts':p.OWNER_CANCEL_SUI_PLACED+1},True),({},False)]:
+            alt=deepcopy(a);alt.update(changes);b[p.slot('SUI_USDT')+'_active']=alt
+            with patch.object(p.pending_priority,'safe_pending',return_value=safe):
+                self.assertIsNone(p.owner_cancel_exact_sui(b,data,now))
+            self.assertIs(b[p.slot('SUI_USDT')+'_active'],alt)
+        b[p.slot('SUI_USDT')+'_active']=a
+        with patch.object(p.pending_priority,'safe_pending',return_value=True):
+            self.assertIsNone(p.owner_cancel_exact_sui(b,data,p.OWNER_CANCEL_SUI_REQUESTED-1))
+            got=p.owner_cancel_exact_sui(b,data,now)
+            self.assertIsNotNone(got)
+            self.assertEqual(got['reason'],'LIMIT_OWNER_CANCEL_NET_TP_LT_10')
+            self.assertEqual(got['quality'],'ADMIN_CANCEL')
+            self.assertIsNone(p.owner_cancel_exact_sui(b,data,now+1000))
+        self.assertIsNone(b[p.slot('SUI_USDT')+'_active'])
+        self.assertIn(p.OWNER_CANCEL_SUI_ID,b['consumed_signals'])
+        self.assertEqual(len(b[p.slot('SUI_USDT')+'_unfilled']),1)
+        self.assertFalse(b.get(p.slot('SUI_USDT')+'_history'))
 
 
 class DecisionCoverageTests(unittest.TestCase):

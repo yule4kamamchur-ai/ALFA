@@ -943,7 +943,7 @@ def _reserved(memory):
 def _cap_sizing(pick,memory,budget):
     if pick.get("v168"):
         from mexc_profit_v168 import size
-        return size(pick,memory,budget)
+        return size(pick,memory,budget,primary_final=True)
     if pick.get("v167"):
         from mexc_profit_v167 import size
         return size(pick,memory,budget,_reserved)
