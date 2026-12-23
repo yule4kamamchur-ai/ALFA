@@ -8,7 +8,7 @@ from datetime import datetime,timezone
 from pathlib import Path
 from urllib.request import Request,build_opener,HTTPRedirectHandler
 from urllib.parse import urlsplit
-from urllib.error import HTTPError
+from urllib.error import HTTPError,URLError
 REPO='yule4kamamchur-ai/ALFA'
 REPO_ID=1503999681
 OWNER_ID=286479969
@@ -29,6 +29,39 @@ GH_ARCHIVE='09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e'
 GH_URL='https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_amd64.tar.gz'
 RECEIPT={"build_sha":"1de5e5469adbf8f4d529f069328f48f1d28db016","memory_blob":"3c1ef3971f9a5ce7ed88c613b86d784400416bfe","repository_id":1503999681,"run_attempt":1,"run_id":51293218049,"runtime_parent":"d630aeb93031d420beb1e2f86c09ef218d83be65","runtime_sha":"c173a1c9e2e3df9d269049668f589ced6ae046b9","runtime_tree":"2cb9fa4753651a9b068836da70e769cc8c518bfb","state_blob":"fa1264ed1c9b435dc6c9821c7cc940ce3a97852f","updated_ts":1798016622916,"version":"ALFA_PERSIST_RECEIPT_V1","workflow":SOURCE_WORKFLOW}
 class Hold(RuntimeError):pass
+class DiagnosticHold(Hold):pass
+# Only bounded stage/category enums leave the process. Never print a provider
+# exception, response body, signed URL, CLI stdout/stderr, or environment.
+STAGES=frozenset(('RECEIPT','ORIGIN','ORIGIN_REPO','ORIGIN_SOURCE_RUN','ORIGIN_SIGNER_RUN',
+                  'ORIGIN_COMMIT','ORIGIN_TREE','ATTESTATION_API','BUNDLE',
+                  'GH_ARCHIVE_FETCH','GH_ARCHIVE_EXTRACT','GH_VERIFY','RESULT'))
+DETAILS=frozenset(('HOLD_PUBLIC_FETCH','HOLD_PUBLIC_REDIRECT','HOLD_PUBLIC_RESPONSE',
+ 'HOLD_HTTP_401','HOLD_HTTP_403','HOLD_HTTP_404','HOLD_HTTP_429','HOLD_HTTP_OTHER',
+ 'HOLD_RECEIPT_HASH','HOLD_RUN_PROVENANCE','HOLD_RUN_CLOCK','HOLD_REPOSITORY_ID',
+ 'HOLD_SOURCE_SIGNER_CLOCK','HOLD_RUNTIME_COMMIT','HOLD_RUNTIME_TREE','HOLD_RUNTIME_BLOB',
+ 'HOLD_ATTESTATION_COUNT_OR_REPO','HOLD_BUNDLE_SCHEMA','HOLD_BUNDLE_URL',
+ 'HOLD_GH_ARCHIVE_HASH','HOLD_GH_ARCHIVE_MEMBER','HOLD_GH_BINARY_SIZE',
+ 'HOLD_SIGNATURE_CRYPTOGRAPHY','HOLD_GH_AUTH_REQUIRED','HOLD_GH_CLI_ARGS','HOLD_GH_TRUST_ROOT',
+ 'HOLD_GH_BUNDLE_INPUT','HOLD_VERIFIED_COUNT','HOLD_VERIFIED_CERTIFICATE','HOLD_VERIFIED_SUBJECT',
+ 'HOLD_VERIFIED_TRANSPARENCY_TIME'))
+
+def http_category(code):
+    return 'HOLD_HTTP_'+(str(code) if code in (401,403,404,429) else 'OTHER')
+
+def stage(name,fn,*args,**kwargs):
+    if name not in STAGES:raise DiagnosticHold('HOLD_PUBLIC_UNKNOWN_STAGE')
+    try:return fn(*args,**kwargs)
+    except DiagnosticHold:raise
+    except Hold as ex:
+        reason=str(ex);category=reason[5:] if reason in DETAILS else 'CHECK_HOLD'
+    except HTTPError as ex:category=http_category(ex.code)[5:]
+    except URLError:category='TRANSPORT'
+    except (subprocess.TimeoutExpired,TimeoutError):category='TIMEOUT'
+    except (KeyError,TypeError,ValueError,AttributeError,IndexError,UnicodeError):category='SCHEMA'
+    except OSError:category='IO'
+    except Exception:category='UNAVAILABLE'
+    raise DiagnosticHold('HOLD_'+name+'_'+category) from None
+
 def require(ok,why):
     if not ok:raise Hold(why)
 def sha(b):return hashlib.sha256(b).hexdigest()
@@ -42,7 +75,7 @@ def read(url,limit,*,redirect_host=None,opener=None):
     req=Request(url,headers={'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2026-03-10','User-Agent':'ALFA-public-receipt-verification'})
     try:r=op.open(req,timeout=18)
     except HTTPError as ex:
-        if ex.code not in (301,302,307,308) or redirect_host is None:raise Hold('HOLD_PUBLIC_FETCH') from None
+        if ex.code not in (301,302,307,308) or redirect_host is None:raise Hold(http_category(ex.code)) from None
         dest=ex.headers.get('Location','');u=urlsplit(dest);ex.close()
         require(u.scheme=='https' and u.hostname==redirect_host and u.netloc==u.hostname and not u.fragment,'HOLD_PUBLIC_REDIRECT')
         # The first GET carries no Authorization; never transmit credentials.
@@ -65,16 +98,16 @@ def verify_run(row,run,build,workflow):
     require(created<=updated,'HOLD_RUN_CLOCK');return created,updated
 
 def verify_origin(get=api):
-    repo=get('');require(repo.get('id')==REPO_ID and repo.get('private') is False and
+    repo=stage('ORIGIN_REPO',get,'');require(repo.get('id')==REPO_ID and repo.get('private') is False and
                           repo.get('full_name')==REPO and repo.get('owner',{}).get('id')==OWNER_ID,'HOLD_REPOSITORY_ID')
-    a,b=verify_run(get(f'/actions/runs/{SOURCE_RUN}'),SOURCE_RUN,SOURCE_BUILD,SOURCE_WORKFLOW)
-    c,d=verify_run(get(f'/actions/runs/{SIGNER_RUN}'),SIGNER_RUN,SIGNER_BUILD,SIGNER_WORKFLOW)
+    a,b=verify_run(stage('ORIGIN_SOURCE_RUN',get,f'/actions/runs/{SOURCE_RUN}'),SOURCE_RUN,SOURCE_BUILD,SOURCE_WORKFLOW)
+    c,d=verify_run(stage('ORIGIN_SIGNER_RUN',get,f'/actions/runs/{SIGNER_RUN}'),SIGNER_RUN,SIGNER_BUILD,SIGNER_WORKFLOW)
     t=datetime.fromtimestamp(RECEIPT['updated_ts']/1000,timezone.utc)
     require(a<=t<=b<=c<=d,'HOLD_SOURCE_SIGNER_CLOCK')
-    commit=get('/git/commits/'+RECEIPT['runtime_sha'])
+    commit=stage('ORIGIN_COMMIT',get,'/git/commits/'+RECEIPT['runtime_sha'])
     require(commit.get('sha')==RECEIPT['runtime_sha'] and commit.get('tree',{}).get('sha')==RECEIPT['runtime_tree']
             and [x.get('sha') for x in commit.get('parents',[])]==[RECEIPT['runtime_parent']],'HOLD_RUNTIME_COMMIT')
-    tree=get('/git/trees/'+RECEIPT['runtime_tree']+'?recursive=1')
+    tree=stage('ORIGIN_TREE',get,'/git/trees/'+RECEIPT['runtime_tree']+'?recursive=1')
     require(tree.get('sha')==RECEIPT['runtime_tree'] and tree.get('truncated') is False,'HOLD_RUNTIME_TREE')
     paths={'state/multi_scanner_state.json':RECEIPT['state_blob'],'state/multi_scanner_memory.json':RECEIPT['memory_blob']}
     for path,h in paths.items():
@@ -96,7 +129,7 @@ def bundle_from_list(data,loader=read):
     require(type(b) is dict,'HOLD_BUNDLE_SCHEMA');return b
 
 def install_gh(work,loader=read):
-    raw=loader(GH_URL,40*1024*1024,redirect_host='release-assets.githubusercontent.com')
+    raw=stage('GH_ARCHIVE_FETCH',loader,GH_URL,40*1024*1024,redirect_host='release-assets.githubusercontent.com')
     require(sha(raw)==GH_ARCHIVE,'HOLD_GH_ARCHIVE_HASH')
     name=f'gh_{GH_VERSION}_linux_amd64/bin/gh'
     with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as f:
@@ -121,8 +154,21 @@ def run_gh(work,binary,receipt,bundle):
          '--deny-self-hosted-runners','--predicate-type','https://slsa.dev/provenance/v1','--format','json']
     # Signer digest refers to the detached job, not original source run.
     result=subprocess.run(cmd,capture_output=True,timeout=60,env=safe_env(work),cwd=work)
-    require(result.returncode==0 and 0<len(result.stdout)<=8*1024*1024,'HOLD_SIGNATURE_CRYPTOGRAPHY')
-    return json.loads(result.stdout)
+    if result.returncode!=0:
+        # Classify only a few fixed diagnostic categories. Do not emit stderr
+        # or claim a cryptographically bad signature from an invocation error.
+        err=result.stderr[:65536].decode('utf-8',errors='ignore').lower()
+        if 'gh auth login' in err or 'gh_token' in err or 'authentication required' in err:
+            raise Hold('HOLD_GH_AUTH_REQUIRED')
+        if 'unknown flag' in err or 'mutually exclusive' in err:
+            raise Hold('HOLD_GH_CLI_ARGS')
+        if ('trusted root' in err or 'tuf' in err or 'trust root' in err) and ('fail' in err or 'error' in err):
+            raise Hold('HOLD_GH_TRUST_ROOT')
+        if 'bundle' in err and ('parse' in err or 'load' in err or 'invalid' in err):
+            raise Hold('HOLD_GH_BUNDLE_INPUT')
+        raise Hold('HOLD_SIGNATURE_CRYPTOGRAPHY')
+    require(0<len(result.stdout)<=8*1024*1024,'HOLD_SIGNATURE_CRYPTOGRAPHY')
+    return stage('RESULT',json.loads,result.stdout)
 
 def check_verified(result,begin,end):
     require(type(result) is list and len(result)==1,'HOLD_VERIFIED_COUNT')
@@ -144,17 +190,17 @@ def check_verified(result,begin,end):
 
 def main():
     try:
-        receipt=canon(RECEIPT);require(sha(receipt)==RECEIPT_DIGEST,'HOLD_RECEIPT_HASH')
-        begin,end=verify_origin()
-        data=api('/attestations/sha256:'+RECEIPT_DIGEST+'?per_page=2')
-        bundle=bundle_from_list(data)
+        receipt=stage('RECEIPT',canon,RECEIPT);stage('RECEIPT',require,sha(receipt)==RECEIPT_DIGEST,'HOLD_RECEIPT_HASH')
+        begin,end=stage('ORIGIN',verify_origin)
+        data=stage('ATTESTATION_API',api,'/attestations/sha256:'+RECEIPT_DIGEST+'?per_page=2')
+        bundle=stage('BUNDLE',bundle_from_list,data)
         with tempfile.TemporaryDirectory(prefix='alfa-public-attest-') as tmp:
-            work=Path(tmp);binary=install_gh(work)
-            verified=run_gh(work,binary,receipt,bundle)
-            check_verified(verified,begin,end)
+            work=Path(tmp);binary=stage('GH_ARCHIVE_EXTRACT',install_gh,work)
+            verified=stage('GH_VERIFY',run_gh,work,binary,receipt,bundle)
+            stage('RESULT',check_verified,verified,begin,end)
         print('PUBLIC_DETACHED_SIGNATURE_VERIFIED');return 0
-    except Hold as exc:
+    except DiagnosticHold as exc:
         print(str(exc));return 3
     except Exception:
-        print('HOLD_PUBLIC_VERIFIER_UNAVAILABLE');return 3
+        print('HOLD_PUBLIC_UNKNOWN_STAGE');return 3
 if __name__=='__main__':raise SystemExit(main())

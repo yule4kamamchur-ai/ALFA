@@ -51,4 +51,53 @@ class Proof(unittest.TestCase):
         for k,val in [('id',v.SOURCE_RUN),('head_sha',v.SOURCE_BUILD),('path',v.SOURCE_WORKFLOW),('run_attempt',2)]:
             a=deepcopy(x);a[k]=val
             with self.assertRaises(v.Hold):v.verify_run(a,v.SIGNER_RUN,v.SIGNER_BUILD,v.SIGNER_WORKFLOW)
+    def test_bounded_failure_stage_exact_outputs_no_raw(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from urllib.error import URLError,HTTPError
+        from subprocess import TimeoutExpired
+        for stage,err,expected in (
+            ('ORIGIN_REPO',URLError('https://secret.invalid/private?token=RAW_SECRET'),'HOLD_ORIGIN_REPO_TRANSPORT'),
+            ('ORIGIN_SOURCE_RUN',HTTPError('https://secret.invalid',403,'RAW_SECRET',None,None),'HOLD_ORIGIN_SOURCE_RUN_HTTP_403'),
+            ('ORIGIN_SIGNER_RUN',KeyError('RAW_SECRET'),'HOLD_ORIGIN_SIGNER_RUN_SCHEMA'),
+            ('ORIGIN_COMMIT',v.Hold('HOLD_RUNTIME_COMMIT'),'HOLD_ORIGIN_COMMIT_RUNTIME_COMMIT'),
+            ('ORIGIN_TREE',ValueError('RAW_SECRET'),'HOLD_ORIGIN_TREE_SCHEMA'),
+            ('ATTESTATION_API',v.Hold('HOLD_HTTP_404'),'HOLD_ATTESTATION_API_HTTP_404'),
+            ('BUNDLE',v.Hold('HOLD_BUNDLE_URL'),'HOLD_BUNDLE_BUNDLE_URL'),
+            ('GH_ARCHIVE_FETCH',URLError('RAW_SECRET'),'HOLD_GH_ARCHIVE_FETCH_TRANSPORT'),
+            ('GH_ARCHIVE_EXTRACT',v.Hold('HOLD_GH_ARCHIVE_HASH'),'HOLD_GH_ARCHIVE_EXTRACT_GH_ARCHIVE_HASH'),
+            ('GH_VERIFY',TimeoutExpired(['RAW_SECRET'],1),'HOLD_GH_VERIFY_TIMEOUT'),
+            ('GH_VERIFY',v.Hold('HOLD_GH_TRUST_ROOT'),'HOLD_GH_VERIFY_GH_TRUST_ROOT'),
+            ('RESULT',KeyError('RAW_SECRET'),'HOLD_RESULT_SCHEMA'),
+            ('RESULT',v.Hold('RAW_SECRET'),'HOLD_RESULT_CHECK_HOLD')):
+            with self.subTest(stage=stage,expected=expected):
+                with self.assertRaises(v.DiagnosticHold) as got:
+                    v.stage(stage,lambda:(_ for _ in ()).throw(err))
+                self.assertEqual(str(got.exception),expected)
+                self.assertNotIn('RAW_SECRET',str(got.exception))
+        # Entire entrypoint emits only one enum and returns failure.
+        with patch.object(v,'verify_origin',side_effect=URLError('RAW_SECRET')),redirect_stdout(StringIO()) as out:
+            self.assertEqual(v.main(),3)
+        self.assertEqual(out.getvalue().strip(),'HOLD_ORIGIN_TRANSPORT')
+    def test_cli_nonzero_classification_no_raw_and_no_auth(self):
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        for raw,want in ((b'ERROR: unable to fetch TUF trusted root RAW_SECRET','HOLD_GH_TRUST_ROOT'),
+                         (b'please run gh auth login RAW_SECRET','HOLD_GH_AUTH_REQUIRED'),
+                         (b'unknown flag RAW_SECRET','HOLD_GH_CLI_ARGS'),
+                         (b'invalid bundle RAW_SECRET','HOLD_GH_BUNDLE_INPUT'),
+                         (b'failure RAW_SECRET','HOLD_SIGNATURE_CRYPTOGRAPHY')):
+            with TemporaryDirectory() as tmp, patch.object(v.subprocess,'run',return_value=SimpleNamespace(returncode=1,stdout=b'',stderr=raw)) as mocked:
+                w=v.Path(tmp)
+                with self.assertRaises(v.Hold) as got:v.run_gh(w,w/'gh',v.canon(v.RECEIPT),{'x':1})
+                self.assertEqual(str(got.exception),want)
+                self.assertNotIn('GH_TOKEN',mocked.call_args.kwargs['env'])
+                self.assertNotIn('GITHUB_TOKEN',mocked.call_args.kwargs['env'])
+                self.assertNotIn('RAW_SECRET',str(got.exception))
+    def test_nested_stage_not_overwritten(self):
+        from urllib.error import URLError
+        with self.assertRaises(v.DiagnosticHold) as got:
+            v.stage('ORIGIN',v.verify_origin,lambda suffix:(_ for _ in ()).throw(URLError('RAW_SECRET')))
+        self.assertEqual(str(got.exception),'HOLD_ORIGIN_REPO_TRANSPORT')
+
 if __name__=='__main__':unittest.main()
