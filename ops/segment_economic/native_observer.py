@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import dataclass
 from contextlib import contextmanager
 from alfa_decision_audit import capture_private,VERSION
+import alfa_candidate_receipts_v2 as candidate_v2
 
 class Hold(ValueError):pass
 def req(x):
@@ -77,7 +78,7 @@ def encode_stage(trace,state,run_id):
         coverage='IMPLEMENTED_NATIVE_HOOKS_ONLY',financial_results=None,model_executions=None,
         raw_candidates=r,targets=t,route_results=rr,market=stamps))
     req(len(out)<=3*1024*1024);return out
-def observe_one(runner,args,kw,run_id,*,capture=capture_private):
+def observe_one(runner,args,kw,run_id,*,capture=capture_private,encoder=encode_stage):
     # No scanner retry, even if a secondary context enters/exits incorrectly. Exceptions from
     # the primary runner propagate unmasked; observer failure only suppresses the private stage.
     try:ctx=capture();trace=ctx.__enter__()
@@ -89,7 +90,7 @@ def observe_one(runner,args,kw,run_id,*,capture=capture_private):
         raise
     try:
         ctx.__exit__(None,None,None)
-        return Observed(state,encode_stage(trace,state,run_id),'NATIVE_OBSERVATION_STAGED')
+        return Observed(state,encoder(trace,state,run_id),'NATIVE_OBSERVATION_STAGED')
     except Exception:return Observed(state,None,'PRIMARY_COMMITTED_PRIVATE_UNKNOWN')
 def verify_committed(observed,public_blob_bytes,run_id):
     req(type(observed) is Observed and observed.status=='NATIVE_OBSERVATION_STAGED' and type(observed.stage) is bytes)
@@ -98,3 +99,29 @@ def verify_committed(observed,public_blob_bytes,run_id):
         digest(raw(state))==s['primary_state_semantic_sha256'] and s['main_observer_sha256']==digest(raw(state['main_summary']['decision_audit']))
         and s['ordinary_run']==int(run_id) and state['health']['run_id']==run_id and s['asof_ts']==state['updated_ts'])
     return digest(observed.stage)
+
+
+@contextmanager
+def capture_private_v2():
+    with candidate_v2.capture(),capture_private() as trace:
+        yield trace
+
+def encode_stage_v2(trace,state,run_id):
+    req(type(trace) is list and len(trace)==2)
+    out=json.loads(encode_stage(trace[:1],state,run_id))
+    extra=trace[1]
+    req(type(extra) is dict and set(extra)=={'version','status','rows'} and extra['version']==candidate_v2.VERSION and extra['status']=='OBSERVED')
+    candidate_v2.validate(extra['rows'],out['targets'],out['asof_ts'])
+    out.update(version='ALFA_SEGMENT_NATIVE_SOURCE_OBSERVATION_V2',candidate_receipts=extra)
+    result=raw(out);req(len(result)<=3*1024*1024);return result
+
+def observe_one_v2(runner,args,kw,run_id):
+    """Explicit OFF-by-default adapter; caller needs separately authenticated custody."""
+    return observe_one(runner,args,kw,run_id,capture=capture_private_v2,encoder=encode_stage_v2)
+
+def validate_stage_v2(decisions):
+    req(decisions.get('version')=='ALFA_SEGMENT_NATIVE_SOURCE_OBSERVATION_V2'
+        and type(decisions.get('candidate_receipts')) is dict)
+    extra=decisions['candidate_receipts']
+    req(set(extra)=={'version','status','rows'} and extra['version']==candidate_v2.VERSION and extra['status']=='OBSERVED')
+    candidate_v2.validate(extra['rows'],decisions['targets'],decisions['asof_ts'])
