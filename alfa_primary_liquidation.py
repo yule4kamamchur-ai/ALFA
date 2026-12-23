@@ -84,10 +84,18 @@ def tier(f,q,side):
     base_key='riskBaseVol';inc_key='riskIncrVol'
     if switch:
         suffix='Long' if side==1 else 'Short';base_key+=suffix;inc_key+=suffix
-    base=dec(f[base_key]);inc=dec(f[inc_key]);limit=count(f['riskLevelLimit'])
+    base=dec(f[base_key]);inc=dec(f[inc_key],zero=True);limit=count(f['riskLevelLimit'])
     mm0=dec(f['maintenanceMarginRate'],zero=True);im0=dec(f['initialMarginRate'])
     mm_inc=dec(f['riskIncrMmr'],zero=True);im_inc=dec(f['riskIncrImr'],zero=True)
-    level=1+int((max(Decimal(0),q-base)/inc).to_integral_value(rounding=ROUND_CEILING))
+    # MEXC's native one-tier schedules can have zero increments. There is no
+    # second tier, so only the published base volume is admissible. Zero
+    # increment with multiple declared tiers is inconsistent/UNKNOWN.
+    if inc==0:
+        require(limit==1)
+        if q>base:return None
+        level=1
+    else:
+        level=1+int((max(Decimal(0),q-base)/inc).to_integral_value(rounding=ROUND_CEILING))
     if level>limit:return None
     mmr=mm0+(level-1)*mm_inc;imr=im0+(level-1)*im_inc
     require(0<=mmr<imr<=1)
@@ -108,7 +116,7 @@ def verify(candidate,z,lev,now,price_cost,funding):
         stamp(mark['exchange_ts'],now,MARK_MAX_AGE);require(mark['exchange_ts']<=mark['received_ts'])
         cs,step,minq,maxq,limitq=(dec(f[k]) for k in ('contractSize','volUnit','minVol','maxVol','limitMaxVol'))
         q=dec(z['contracts']);qty=dec(z['qty']);e=dec(candidate['entry']);sl=dec(candidate['stop']);L=dec(lev)
-        require(qty==q*cs and dec(z['contract_size'])==cs and dec(z['contract_step'])==step and q%step==0 and minq<=maxq and minq<=limitq<=maxq)
+        require(qty==q*cs and dec(z['contract_size'])==cs and dec(z['contract_step'])==step and q%step==0 and minq<=maxq and minq<=limitq)
         if q<minq or q>maxq or candidate['order_type']=='LIMIT' and q>limitq:return RISK,None
         lo=dec(f['minLeverage']);hi=dec(f['maxLeverage']);country=dec(f['countryConfigContractMaxLeverage'],zero=True)
         require(lo<=hi and (country==0 or country>=lo) and L<=5)
