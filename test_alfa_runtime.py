@@ -1007,6 +1007,64 @@ class TwoRiskSlotsTests(unittest.TestCase):
                 self.assertIsNotNone(p.size(x,b,primary_final=True))
         self.assertEqual(b,before)
 
+    def test_final_admission_rejection_exact_candidate_identity(self):
+        from alfa_decision_audit import CycleAudit, capture_private
+        from mexc_profit_main_v1682 import _displayed_option_reason
+        from copy import deepcopy
+        import mexc_multi_scanner as sc
+        p,b=self.p,self.book
+        # Actual two variants sharing symbol/route. Only the first was passed
+        # into final admission; second remains a preview (unattempted).
+        c=self.floor_candidate('LINK_USDT');c['contract_spec']['maxVol']=110
+        self.native_target(c)
+        sibling=self.floor_candidate('LINK_USDT');sibling['signal_id']='other';sibling['tp']+=.01
+        self.native_target(sibling)
+        diag={'LINK_USDT':{'entry_routes':{}}};decisions={};before=deepcopy(b)
+        with patch.object(p,'is_quiet_hours',return_value=False):
+            picked=p.admit_ranked(sc,b,[c],self.NOW,diag,{},None,decisions)
+        self.assertEqual(picked,[]);self.assertEqual(b,before)
+        self.assertEqual(decisions,{id(c):'ALFA_PRIMARY_NET_TP_LT_10'})
+        o1={'eligible':True,'money_ok':True};o2={'eligible':True,'money_ok':True}
+        with capture_private() as trace:
+            audit=CycleAudit(self.NOW);audit.target(0,c,o1);audit.target(0,sibling,o2)
+            pool=[c,sibling]
+            res=audit.finish(diag,pool,pool,pool,pool,[],after_pilot=pool,final_rejections=decisions)
+        self.assertEqual(res['target_outcomes'],{'ALFA_PRIMARY_NET_TP_LT_10':1,'NOT_SELECTED':1})
+        self.assertEqual(trace[0]['targets'][0]['outcome'],'ALFA_PRIMARY_NET_TP_LT_10')
+        self.assertEqual(trace[0]['targets'][1]['outcome'],'NOT_SELECTED')
+        self.assertTrue(o1['preview_eligible']);self.assertFalse(o1['final_eligible'])
+        self.assertEqual(o1['final_admission_status'],'REJECTED')
+        self.assertEqual(_displayed_option_reason(o1),'ALFA_PRIMARY_NET_TP_LT_10')
+        self.assertIsNone(o2['final_eligible']);self.assertEqual(o2['final_admission_status'],'NOT_SELECTED')
+        self.assertEqual(_displayed_option_reason(o2),'V168_NOT_SELECTED')
+        self.assertEqual(diag['LINK_USDT']['entry_routes']['TEST'],'ALFA_PRIMARY_NET_TP_LT_10')
+
+    def test_final_replacement_rejection_exact_original_not_staged(self):
+        from copy import deepcopy
+        import mexc_multi_scanner as sc
+        p,b=self.p,self.book
+        pending=self.put(self.candidate('LINK_USDT',order='LIMIT'),'PENDING_LIMIT')
+        c=self.candidate('SOL_USDT',-1,order='MARKET',score=99);c['spread_cost_rate']=0.
+        c['contract_spec']['maxVol']=160;self.native_target(c)
+        before=deepcopy(b);decisions={}
+        with patch.object(p,'market_beats_pending',return_value=True),patch.object(p,'is_quiet_hours',return_value=False),patch.object(sc,'_advance_single_slot') as advance:
+            self.assertIsNone(p.admit_market_replacement(sc,b,pending,c,self.NOW,p.budget(b),final_rejections=decisions))
+            advance.assert_not_called()
+        self.assertEqual(decisions,{id(c):'ALFA_PRIMARY_NET_TP_LT_10'})
+        self.assertEqual(b,before);self.assertIs(b[p.slot('LINK_USDT')+'_active'],pending)
+
+    def test_explicit_floor_rejection_recorded_not_preview(self):
+        import mexc_multi_scanner as sc
+        p,b=self.p,self.book;c=self.floor_candidate('LINK_USDT');decisions={}
+        diag={'LINK_USDT':{'entry_routes':{}}}
+        # Force explicit final-floor check after an independently admitted
+        # sizing preview, verifying that exact branch's observability.
+        with patch.object(p,'is_quiet_hours',return_value=False),patch.object(p,'size',return_value={'v168_net_tp_usd':9.99}),patch.object(p,'_cat_a_admit_check',return_value=(True,None)),patch.object(sc,'_advance_single_slot') as advance:
+            selected=p.admit_ranked(sc,b,[c],self.NOW,diag,{},None,decisions)
+            self.assertEqual(selected,[]);advance.assert_not_called()
+        self.assertEqual(decisions,{id(c):'ALFA_PRIMARY_NET_TP_LT_10'})
+        self.assertNotIn('admissions',b)
+
     def test_owner_sui_exact_pending_only_after_native_safe_point(self):
         from copy import deepcopy
         p,b=self.p,self.book

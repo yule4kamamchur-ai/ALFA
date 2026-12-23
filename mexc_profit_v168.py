@@ -1070,7 +1070,19 @@ def _cat_a_admit_check(book,pick,now,diag=None):
     return True,res
 
 
-def admit_market_replacement(sc,book,a,pick,now,cap,diag=None):
+def _record_final_rejection(final_rejections,pick,reason):
+    # Local per-cycle Python object identity; never attribute a route-level
+    # reason to its sibling target variant. Observability never gates trading.
+    if final_rejections is not None:
+        final_rejections[id(pick)]=reason if isinstance(reason,str) and reason else 'NATIVE_ADMISSION_NOT_OBSERVED'
+
+
+def _observed_rejection_codes(candidate):
+    codes=candidate.get('rejection_codes')
+    return codes if isinstance(codes,(tuple,list)) else ()
+
+
+def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=None):
     """PAPER transaction: stage real scanner admission; commit cancellation
     only if an independently eligible MARKET actually opens. No global risk bypass.
     """
@@ -1084,21 +1096,30 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None):
     final_reason=(staged.get('alpha_execution_reason') or 'ALFA_PRIMARY_NET_TP_UNKNOWN') if actual is None else _primary_final_floor_reason(staged,actual.get('v168_net_tp_usd'))
     if final_reason:
         if diag is not None and pick['symbol'] in diag:diag[pick['symbol']].setdefault('entry_routes',{})[pick['v167_route']]=final_reason
+        _record_final_rejection(final_rejections,pick,final_reason)
         return None
     staged['sizing']=actual
-    cat_ok,_=_cat_a_admit_check(book,staged,now,diag)
-    if not cat_ok:return None
+    cat_ok,cat_result=_cat_a_admit_check(book,staged,now,diag)
+    if not cat_ok:
+        _record_final_rejection(final_rejections,pick,(cat_result or {}).get('primary_reason') or 'CAT_A_BLOCKED')
+        return None
     # Re-copy bookkeeping after the gate: do not restore an older cycle on commit.
     if 'cat_a_cycle' in book:trial['cat_a_cycle']=book['cat_a_cycle']
     trial['consumed_signals']=dict(book.get('consumed_signals',{}))
     # _advance_single_slot may roll the daily record; isolate those writes.
     for suf in ('_daily','_prior_daily'):
         if k+suf in trial:trial[k+suf]=deepcopy(trial[k+suf])
+    old_reasons=len(_observed_rejection_codes(staged))
     sc._advance_single_slot(k,sc._slot_group(staged['cluster']),{'instruments':[staged]},trial,now_ms=now,budget=cap)
     opened=trial.get(k+'_active')
-    if not opened or opened.get('phase')!='OPEN' or opened.get('opened_ts')!=now:return None
+    if not opened or opened.get('phase')!='OPEN' or opened.get('opened_ts')!=now:
+        new=_observed_rejection_codes(staged)[old_reasons:]
+        _record_final_rejection(final_rejections,pick,new[-1] if new else 'NATIVE_ADMISSION_NOT_OBSERVED')
+        return None
     used,nom,margin=reservations(trial,now)
-    if risk_slots(trial,now,cap)['unprotected_count']>MAX_UNPROTECTED or used>cap['risk_usd']+1e-6 or nom>cap['notional_usd']+1e-6 or margin>cap['deposit_usdt']+1e-6:return None
+    if risk_slots(trial,now,cap)['unprotected_count']>MAX_UNPROTECTED or used>cap['risk_usd']+1e-6 or nom>cap['notional_usd']+1e-6 or margin>cap['deposit_usdt']+1e-6:
+        _record_final_rejection(final_rejections,pick,'NATIVE_REPLACEMENT_PORTFOLIO_CAP')
+        return None
     record=pending_priority.cancel_record(a,now,pending_priority.MARKET,replacement_symbol=opened['symbol'],replacement_signal_id=opened.get('signal_id'))
     oldkey=slot(a['symbol'])+'_unfilled'
     trial[oldkey]=list(book.get(oldkey,[]))+[record]
@@ -1107,7 +1128,7 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None):
     return record
 
 
-def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None):
+def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,final_rejections=None):
     if is_quiet_hours(now):return []
     selected=[]
     for pick in ranked_candidates(eligible):
@@ -1117,7 +1138,7 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None)
         if not free:
             if replaceable is None or selected:break
             if not market_beats_pending(pick,replaceable):break
-            record=admit_market_replacement(sc,book,replaceable,pick,now,cap,diag)
+            record=admit_market_replacement(sc,book,replaceable,pick,now,cap,diag,final_rejections)
             if record is None:continue
             limit_cancellations[replaceable['symbol']]=record
             replaceable=None
@@ -1127,20 +1148,28 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None)
             if actual is None:
                 if pick.get('alpha_execution_reason'):
                     diag[pick['symbol']]['entry_routes'][pick['v167_route']]=pick['alpha_execution_reason']
+                _record_final_rejection(final_rejections,pick,pick.get('alpha_execution_reason'))
                 continue
             pick['sizing']=actual
-            cat_ok,_=_cat_a_admit_check(book,pick,now,diag=diag)
-            if not cat_ok:continue
+            cat_ok,cat_result=_cat_a_admit_check(book,pick,now,diag=diag)
+            if not cat_ok:
+                _record_final_rejection(final_rejections,pick,(cat_result or {}).get('primary_reason') or 'CAT_A_BLOCKED')
+                continue
             final_reason=_primary_final_floor_reason(pick,actual.get('v168_net_tp_usd'))
             if final_reason:
                 diag[pick['symbol']]['entry_routes'][pick['v167_route']]=final_reason
+                _record_final_rejection(final_rejections,pick,final_reason)
                 continue
             meta=pick.get('v167_expected') or {}
             meta.update(net_tp_usd=actual['v168_net_tp_usd'],planned_loss_usd=actual['portfolio_reserved_risk_usd'])
             if not pick.get('v171_runner') and isinstance(meta.get('p_fill'),(float,int)) and isinstance(meta.get('expected_r'),(float,int)):
                 meta['expected_usd']=meta['p_fill']*actual['risk_usd']*meta['expected_r']
+            old_reasons=len(_observed_rejection_codes(pick))
             sc._advance_single_slot(k,sc._slot_group(pick['cluster']),{'instruments':[pick]},book,now_ms=now,budget=cap)
-            if not book.get(k+'_active'):continue
+            if not book.get(k+'_active'):
+                new=_observed_rejection_codes(pick)[old_reasons:]
+                _record_final_rejection(final_rejections,pick,new[-1] if new else 'NATIVE_ADMISSION_NOT_OBSERVED')
+                continue
             cap_night_limit(book[k+'_active'])
         selected.append(pick)
         book['admissions']=book.get('admissions',0)+1
@@ -1505,7 +1534,8 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
             adaptive_plan=adaptive.plan(eligible,book,rows(book,'_history'),{sym:row[4] for sym,row in data.items()},now)
         except Exception:
             adaptive_report['status']='OBSERVER_ERROR'
-    selected=admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable)
+    final_rejections={} if private_policy is None else None
+    selected=admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable,final_rejections)
     if adaptive_plan is not None:
         try:
             adaptive_report=adaptive.attach(adaptive_plan,selected,book)
@@ -1557,7 +1587,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
         summary['cat_a_entry_audit']={'version':cat_a.VERSION,'enabled':True,'min_net_rr':cat_a.config_from_env().min_net_rr,
             'relative_opposed':cat_a.config_from_env().enable_relative_opposed_guard,'counts':deepcopy(book.get('cat_a_counts',{}))}
     summary['weak_route_paper_filter']=weak_report
-    summary['decision_audit']=audit.finish(diag,pool,audit_available,audit_after_gate,audit_after_pressure,selected,after_pilot=eligible,pilot_reasons=pilot_reasons) or {'version':'ALFA_DECISION_COVERAGE_1','status':'INCOMPLETE'}
+    summary['decision_audit']=audit.finish(diag,pool,audit_available,audit_after_gate,audit_after_pressure,selected,after_pilot=eligible,pilot_reasons=pilot_reasons,final_rejections=final_rejections) or {'version':'ALFA_DECISION_COVERAGE_1','status':'INCOMPLETE'}
     # Continue measuring the unfiltered research challengers alongside the explicit PAPER pilot.
     try:
         summary['relative_research']=relative_research.summarize(relative_prepared,selected,active,{sym:row[0] for sym,row in data.items()},now)
