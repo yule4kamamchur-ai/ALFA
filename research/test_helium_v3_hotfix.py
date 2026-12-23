@@ -35,9 +35,9 @@ from research.helium_prospective import (
     read_verified_state,
     transactional_init,
     verify_ledger_integrity,
-    write_private_ledgers,
+    
 )
-from research.helium_runner import run_cycle
+from research.test_helium_guard_fixture import run_cycle, write_fixture, recover_fixture
 
 
 def _git(repo: str, *args: str) -> None:
@@ -77,7 +77,7 @@ class HeliumV3HotfixTests(unittest.TestCase):
 
             # Empty local dir s2 + existing checkpoint MUST block genesis in transactional_init AND run_cycle
             cp2 = FileCheckpointStore(cp_path, forbid_inside=s2)
-            with self.assertRaisesRegex(CheckpointError, "GENESIS_BLOCKED_BY_EXISTING_CHECKPOINT"):
+            with self.assertRaisesRegex(CheckpointError, "HOLD_USE_GUARDED_HELIUM_RUNNER"):
                 transactional_init(s2, "b" * 40, 2000, checkpoint=cp2)
             with self.assertRaisesRegex(CheckpointError, "GENESIS_BLOCKED_BY_EXISTING_CHECKPOINT"):
                 run_cycle(repo, s2, target_ref="alfa-runtime", fetch=False, checkpoint=cp2)
@@ -101,12 +101,13 @@ class HeliumV3HotfixTests(unittest.TestCase):
                 [sys.executable, "-m", "research.helium_runner", "--repo", repo, "--state-dir", state_dir, "--ref", "alfa-runtime", "--no-fetch", "--loop", "--interval", "10"],
                 capture_output=True, text=True, env=env, timeout=10,
             )
-            self.assertEqual(proc.returncode, 2)
-            self.assertIn("REQUIRED in continuous --loop mode", proc.stderr)
+            self.assertEqual(proc.returncode, 3)
+            self.assertIn("HOLD_UNAPPROVED_HELIUM_MODE", proc.stderr)
 
             # Without checkpoint in one-shot test mode, output explicitly labels TEST_MODE_NO_CHECKPOINT
-            res = run_cycle(repo, state_dir, target_ref="alfa-runtime", fetch=False, checkpoint=None)
-            self.assertEqual(res["checkpoint_mode"], "TEST_MODE_NO_CHECKPOINT")
+            from research.helium_runner import run_cycle as actual_run_cycle
+            with self.assertRaisesRegex(CheckpointError,"HOLD_EXTERNAL_CHECKPOINT_REQUIRED"):
+                actual_run_cycle(repo,state_dir,fetch=False,approved_proxy=True,checkpoint=None)
 
     def test_3_crash_recovery_never_overwrites_newer_checkpoint(self):
         with tempfile.TemporaryDirectory() as state_dir, tempfile.TemporaryDirectory() as cp_dir:
@@ -115,10 +116,10 @@ class HeliumV3HotfixTests(unittest.TestCase):
 
             # Cycle 0 committed
             s0 = initialize("a" * 40, 1000)
-            write_private_ledgers(s0, state_dir, checkpoint=cp)
+            write_fixture(s0, state_dir, checkpoint=cp)
             # Cycle 1 committed (checkpoint advances to cycles=1, seq=2)
             s1 = advance(s0, "b" * 40, 1100, {"active": {}, "results": []})
-            write_private_ledgers(s1, state_dir, checkpoint=cp)
+            write_fixture(s1, state_dir, checkpoint=cp)
             wit_c1 = cp_path.read_text(encoding="utf-8")
 
             # Simulate interrupted cycle 2 where state.prev.json is older (s0, cycles=0) while checkpoint is ahead (cycles=1)
@@ -131,14 +132,14 @@ class HeliumV3HotfixTests(unittest.TestCase):
                 encoding="utf-8",
             )
             with self.assertRaisesRegex(CheckpointError, "RECOVERY_BLOCKED_CHECKPOINT_AHEAD"):
-                read_verified_state(state_dir, auto_recover=True, checkpoint=cp)
+                recover_fixture(state_dir,checkpoint=cp)
             self.assertEqual(cp_path.read_text(encoding="utf-8"), wit_c1)
 
             # Normal crash where checkpoint matches prev_state (s1) MUST recover without touching checkpoint
             s2 = advance(s1, "c" * 40, 1200, {"active": {}, "results": []})
             with self.assertRaises(RuntimeError):
-                write_private_ledgers(s2, state_dir, simulate_crash_after=MANIFEST_FILE, checkpoint=cp)
-            recovered = read_verified_state(state_dir, auto_recover=True, checkpoint=cp)
+                write_fixture(s2, state_dir, simulate_crash_after=MANIFEST_FILE, checkpoint=cp)
+            recovered = recover_fixture(state_dir,checkpoint=cp)
             self.assertEqual(recovered["cycles"], 1)
             self.assertEqual(cp_path.read_text(encoding="utf-8"), wit_c1)
 
@@ -188,7 +189,7 @@ class HeliumV3HotfixTests(unittest.TestCase):
             cp_path = Path(cp_dir) / "checkpoint.json"
             cp = FileCheckpointStore(cp_path, forbid_inside=state_dir)
             s0 = initialize("a" * 40, 1000)
-            write_private_ledgers(s0, state_dir, checkpoint=cp)
+            write_fixture(s0, state_dir, checkpoint=cp)
 
             # Deleted checkpoint while local state exists -> MUST fail closed
             cp_path.unlink()
@@ -255,7 +256,7 @@ class HeliumV3HotfixTests(unittest.TestCase):
             cur = read_verified_state(state_dir, checkpoint=cp)
             nxt = advance(cur, "f" * 40, 1200, {"active": {}, "results": []})
             with self.assertRaises(RuntimeError):
-                write_private_ledgers(nxt, state_dir, simulate_crash_after=STATE_FILE, checkpoint=cp)
+                write_fixture(nxt, state_dir, simulate_crash_after=STATE_FILE, checkpoint=cp)
             tx_before = (Path(state_dir) / TX_FILE).read_text(encoding="utf-8")
             with self.assertRaises(Exception):
                 run_cycle(repo, state_dir, target_ref="alfa-runtime", fetch=False, dry_run=True, checkpoint=cp)

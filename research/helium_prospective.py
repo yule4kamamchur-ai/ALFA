@@ -3,10 +3,10 @@
 Guarantees:
   - Whole-cycle exclusive OS lock (``fcntl.flock``) across READ -> VALIDATE -> ADVANCE -> COMMIT.
   - Temp files created atomically with ``0600`` mode from creation (``os.open``).
-  - Automatic crash recovery from verified ``state.prev.json`` on interrupted transactions;
+  - Interrupted transactions halt for separate verified recovery from ``state.prev.json``;
     fails closed with ``IntegrityError`` if backup is missing or corrupted.
   - Strict ``tx_id`` consistency check across ``transaction.json``, ``manifest.json``, ``state.json``.
-  - Optional independent external ``CheckpointStore`` to detect simultaneous full local rollback.
+  - Required operational independent external ``CheckpointStore`` to detect simultaneous full local rollback.
   - Strict privacy by default: CLI prints operational status only (no balances, PnL, or positions)
     unless ``--print-private-summary`` is explicitly passed.
   - Single unified ATR validator (never coerces missing/zero/invalid ATR to 0).
@@ -670,9 +670,8 @@ def write_private_ledgers(
     simulate_crash_after: str | None = None,
     checkpoint: CheckpointStore | None = None,
 ) -> dict[str, str]:
-    target = Path(ledger_dir)
-    with ledger_lock(target):
-        return _write_unlocked(state, target, simulate_crash_after=simulate_crash_after, checkpoint=checkpoint)
+    """Unchecked historical writer disabled; operational writes use guarded runner."""
+    raise CheckpointError("HOLD_USE_GUARDED_HELIUM_RUNNER")
 
 
 def _recover_if_interrupted(target: Path, *, checkpoint: CheckpointStore | None = None) -> bool:
@@ -715,7 +714,7 @@ def verify_ledger_integrity(
 ) -> dict[str, Any]:
     target = Path(ledger_dir)
     if auto_recover:
-        _recover_if_interrupted(target, checkpoint=checkpoint)
+        raise CheckpointError("HOLD_SEPARATE_VERIFIED_RECOVERY_REQUIRED")
     tx_path = target / TX_FILE
     tx: dict[str, Any] = {}
     if tx_path.exists():
@@ -752,7 +751,7 @@ def verify_ledger_integrity(
 def read_verified_state(
     ledger_dir: str | Path,
     *,
-    auto_recover: bool = True,
+    auto_recover: bool = False,
     checkpoint: CheckpointStore | None = None,
 ) -> dict[str, Any]:
     verify_ledger_integrity(ledger_dir, auto_recover=auto_recover, checkpoint=checkpoint)
@@ -768,13 +767,8 @@ def transactional_advance(
     ancestry_checker: Callable[[str, str], bool] | None = None,
     checkpoint: CheckpointStore | None = None,
 ) -> dict[str, Any]:
-    """Execute READ -> VALIDATE -> ADVANCE -> COMMIT under one exclusive OS lock."""
-    target = Path(ledger_dir)
-    with ledger_lock(target):
-        state = read_verified_state(target, auto_recover=True, checkpoint=checkpoint)
-        nxt = advance(state, source, ts, pairs, ancestry_checker=ancestry_checker)
-        _write_unlocked(nxt, target, checkpoint=checkpoint)
-        return nxt
+    """Legacy entrypoint disabled; use the audited guarded runner."""
+    raise CheckpointError("HOLD_USE_GUARDED_HELIUM_RUNNER")
 
 
 def transactional_init(
@@ -784,18 +778,8 @@ def transactional_init(
     *,
     checkpoint: CheckpointStore | None = None,
 ) -> dict[str, Any]:
-    """Initialize genesis safely under exclusive OS lock (never overwrites)."""
-    target = Path(ledger_dir)
-    with ledger_lock(target):
-        if (target / STATE_FILE).exists() or (target / MANIFEST_FILE).exists():
-            raise ValueError(f"Refusing to overwrite existing prospective genesis in {target}")
-        if checkpoint is not None and checkpoint.read() is not None:
-            raise CheckpointError(
-                "GENESIS_BLOCKED_BY_EXISTING_CHECKPOINT: external checkpoint exists while local state is missing"
-            )
-        state = initialize(source, ts)
-        _write_unlocked(state, target, checkpoint=checkpoint)
-        return state
+    """Legacy entrypoint disabled; use the audited guarded runner."""
+    raise CheckpointError("HOLD_USE_GUARDED_HELIUM_RUNNER")
 
 
 def _extract_pairs(memory: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -824,45 +808,27 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise ValueError("--state-dir is required")
     target = Path(state_dir)
     show_private = "--print-private-summary" in args
+    if show_private and (os.getenv("GITHUB_ACTIONS")=="true" or not sys.stdout.isatty()):
+        sys.stderr.write("INTEGRITY_HALT: HOLD_PRIVATE_TTY_REQUIRED\n");return 3
 
-    if cmd == "init":
-        source = _get_arg(args, "--source")
-        ts_raw = _get_arg(args, "--ts")
-        if not source or not ts_raw:
-            raise ValueError("init requires --source <sha40> and --ts <epoch_ms>")
-        state = transactional_init(target, source, int(ts_raw))
-        out = summary(state) if show_private else safe_status(state, "INITIALIZED")
+    if cmd in ("init","advance"):
+        sys.stderr.write("INTEGRITY_HALT: HOLD_USE_GUARDED_HELIUM_RUNNER\n")
+        return 3
+
+    try:
+        if cmd == "verify":
+            manifest = verify_ledger_integrity(target, auto_recover=False)
+            json.dump({"status": "OK", "cycles": manifest["cycles"], "integrity": "OK"}, sys.stdout, indent=2)
+            sys.stdout.write("\n")
+            return 0
+    
+        state = read_verified_state(target, auto_recover=False)
+        out = summary(state) if show_private else safe_status(state, "OK")
         json.dump(out, sys.stdout, indent=2)
         sys.stdout.write("\n")
         return 0
-
-    if cmd == "verify":
-        manifest = verify_ledger_integrity(target, auto_recover=False)
-        json.dump({"status": "OK", "cycles": manifest["cycles"], "integrity": "OK"}, sys.stdout, indent=2)
-        sys.stdout.write("\n")
-        return 0
-
-    if cmd == "advance":
-        source = _get_arg(args, "--source")
-        snap_path = _get_arg(args, "--snapshot")
-        if not source or not snap_path:
-            raise ValueError("advance requires --source <sha40> and --snapshot <memory.json>")
-        with open(snap_path, "r", encoding="utf-8") as fh:
-            memory = json.load(fh)
-        ts_raw = _get_arg(args, "--ts")
-        ts = int(ts_raw) if ts_raw is not None else int(memory["last_run_ts"])
-        nxt = transactional_advance(target, source, ts, _extract_pairs(memory))
-        out = summary(nxt) if show_private else safe_status(nxt, "ADVANCED")
-        json.dump(out, sys.stdout, indent=2)
-        sys.stdout.write("\n")
-        return 0
-
-    with ledger_lock(target):
-        state = read_verified_state(target, auto_recover=True)
-    out = summary(state) if show_private else safe_status(state, "OK")
-    json.dump(out, sys.stdout, indent=2)
-    sys.stdout.write("\n")
-    return 0
+    except Exception:
+        sys.stderr.write("INTEGRITY_HALT: HOLD_PRIVATE_STATE\n");return 3
 
 
 if __name__ == "__main__":

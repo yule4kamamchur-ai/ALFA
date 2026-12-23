@@ -29,9 +29,9 @@ from research.helium_prospective import (
     summary,
     validate_atr,
     verify_ledger_integrity,
-    write_private_ledgers,
+    
 )
-from research.helium_runner import run_cycle
+from research.test_helium_guard_fixture import run_cycle, write_fixture
 from research.impulse_band_gate import evaluate_impulse_band
 from research.shadow_impulse_rehab import ShadowImpulseRehabBook, evaluate_shadow_candidate
 
@@ -222,7 +222,7 @@ class ProspectiveTests(unittest.TestCase):
     def test_crash_recovery_corruption_and_permissions(self):
         s = initialize("a" * 40, 100)
         with tempfile.TemporaryDirectory() as tmp:
-            write_private_ledgers(s, tmp)
+            write_fixture(s, tmp)
             # Verify strict 0700 dir and 0600 files
             self.assertEqual(stat.S_IMODE(Path(tmp).stat().st_mode), 0o700)
             for fname in (STATE_FILE, MANIFEST_FILE, TX_FILE, *MODEL_FILE_NAMES.values()):
@@ -232,12 +232,12 @@ class ProspectiveTests(unittest.TestCase):
             # Simulate mid-transaction crash
             s2 = advance(s, "b" * 40, 120, {"active": {}, "results": []})
             with self.assertRaises(RuntimeError):
-                write_private_ledgers(s2, tmp, simulate_crash_after=STATE_FILE)
+                write_fixture(s2, tmp, simulate_crash_after=STATE_FILE)
             with self.assertRaises(IntegrityError):
                 read_verified_state(tmp, auto_recover=False)
 
             # Recover cleanly with completed write
-            write_private_ledgers(s2, tmp)
+            write_fixture(s2, tmp)
             self.assertEqual(read_verified_state(tmp)["cycles"], 1)
 
             # Tamper with a single ledger file -> checksum mismatch MUST halt
@@ -250,12 +250,12 @@ class ProspectiveTests(unittest.TestCase):
         s = initialize("a" * 40, 100)
         errors: list[Exception] = []
         with tempfile.TemporaryDirectory() as tmp:
-            write_private_ledgers(s, tmp)
+            write_fixture(s, tmp)
 
             def worker(idx: int):
                 try:
                     st = initialize("a" * 40, 100 + idx)
-                    write_private_ledgers(st, tmp)
+                    write_fixture(st, tmp)
                 except Exception as exc:
                     errors.append(exc)
 
