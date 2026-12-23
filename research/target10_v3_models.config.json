@@ -1,0 +1,96 @@
+{
+  "version": "TARGET10_ADAPTIVE_V3_FINAL_HOTFIX",
+  "mode": "NATIVE_ARM_A_COHORT_REPLAY_ACCOUNT_PROXY",
+  "base_commit": "d28f9d1a81b6caa4845f562379823cf88d85f2b7",
+  "primary_paper_modified": false,
+  "helium_modified": false,
+  "existing_shadow_books_modified": false,
+  "interval_sec": 120,
+  "initial_balance_usdt": 100.0,
+  "evaluation_gate": {
+    "min_closed_per_model": 30,
+    "target_closed_per_model": 50,
+    "min_days": 7
+  },
+  "forecast_policy": {
+    "primary": "EMPIRICAL_BASELINE",
+    "ml_experiment": "PASSIVE_DIAGNOSTIC_ONLY_NOT_FOR_ADMISSION"
+  },
+  "cost_policy": {
+    "prefer_observed_source_cost": true,
+    "unconfirmed_estimate_allowed_for_sizing": true,
+    "fallback_estimate_rt_bps": 13.0,
+    "treat_fallback_as_actual_cost": false
+  },
+  "tp_classification": {
+    "exact_take_profit": "reason == 'TAKE_PROFIT'",
+    "near_full_tp_proxy": "net_r >= 0.95 * net_rr"
+  },
+  "models": {
+    "A_CONTROL": {
+      "max_unprotected_slots": 2,
+      "use_source_risk_only": true,
+      "max_margin_usd": null,
+      "max_leverage": null,
+      "min_leverage": null,
+      "max_risk_usd": null,
+      "resize": false,
+      "min_net_tp_usd": 0.0,
+      "min_net_rr": 0.0,
+      "require_positive_baseline_ev": false
+    },
+    "B_TARGET10": {
+      "max_unprotected_slots": 2,
+      "use_source_risk_only": false,
+      "max_margin_usd": 65.0,
+      "min_leverage": 1.0,
+      "max_leverage": 5.0,
+      "max_risk_usd": 7.5,
+      "resize": true,
+      "min_net_tp_usd": 10.0,
+      "min_net_rr": 1.93,
+      "require_positive_baseline_ev": false
+    },
+    "C_TARGET10_REALIZED_EV": {
+      "max_unprotected_slots": 2,
+      "use_source_risk_only": false,
+      "max_margin_usd": 65.0,
+      "min_leverage": 1.0,
+      "max_leverage": 5.0,
+      "max_risk_usd": 7.5,
+      "resize": true,
+      "min_net_tp_usd": 10.0,
+      "min_net_rr": 1.93,
+      "require_positive_baseline_ev": true
+    },
+    "E2_CONFIRMED_PULLBACK": {
+      "max_unprotected_slots": 2,
+      "use_source_risk_only": false,
+      "max_margin_usd": 65.0,
+      "min_leverage": 1.0,
+      "max_leverage": 5.0,
+      "max_risk_usd": 7.5,
+      "resize": true,
+      "min_net_tp_usd": 0.0,
+      "min_net_rr": 0.0,
+      "require_positive_baseline_ev": false,
+      "pullback_routes_only": true,
+      "max_move_atr": 2.0
+    },
+    "E5_BEST_ASSET_30M_BUCKET": {
+      "max_unprotected_slots": 2,
+      "use_source_risk_only": false,
+      "max_margin_usd": 65.0,
+      "min_leverage": 1.0,
+      "max_leverage": 5.0,
+      "max_risk_usd": 7.5,
+      "resize": true,
+      "min_net_tp_usd": 0.0,
+      "min_net_rr": 0.0,
+      "require_positive_baseline_ev": false,
+      "bucket_ms": 1800000,
+      "causal_batch_ranking": true,
+      "no_lookahead_future_ts": true
+    }
+  }
+}
