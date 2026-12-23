@@ -7,6 +7,7 @@ from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 import math
+import alfa_candidate_receipts_v2 as candidate_v2
 
 _PRIVATE = ContextVar('alfa_private_decision_trace', default=None)
 VERSION = 'ALFA_DECISION_COVERAGE_1'
@@ -108,6 +109,7 @@ class CycleAudit:
     def target(self, raw_id, candidate, option):
         # Keep references until final selection. Do not change either object.
         self.targets.append((raw_id,candidate,option))
+        candidate_v2.target(candidate,self.now,raw_id)
 
     @_safe
     def finish(self, diag, pool, available, after_gate, after_pressure, selected, *, after_pilot=None, pilot_reasons=None, final_rejections=None):
@@ -146,6 +148,7 @@ class CycleAudit:
         if self.private is not None:
             self.private.append(dict(version=VERSION,asof_ts=self.now,market=self.market,
                 raw_candidates=self.raw,targets=detail,route_results={sym:dict(d.get('entry_routes') or {}) for sym,d in diag.items()}))
+            candidate_v2.finish(self.targets,detail,self.private,pools)
         return dict(version=VERSION,asof_ts=self.now,status='INCOMPLETE' if self.errors else 'OBSERVED',
             **dict(self.counts),route_status_counts=dict(route_counts),raw_dispositions=dict(self.raw_reasons),
             target_count=len(self.targets),target_outcomes=dict(outcomes),pool_count=len(pool),

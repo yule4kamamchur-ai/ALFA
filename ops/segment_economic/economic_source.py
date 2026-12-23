@@ -6,7 +6,7 @@ import base64,contextlib,copy,gzip,hashlib,io,json,os,re
 from dataclasses import dataclass
 from pathlib import Path
 import alfa_target10_shadow as native
-from native_observer import observe_one,raw,digest
+from native_observer import observe_one,raw,digest,validate_stage_v2
 from ops.segment_checkpoint.private_fence import h
 
 KIND='ALFA_SEGMENT_ECONOMIC_CAPTURE_V1'
@@ -127,6 +127,9 @@ def source_record(stage,public_bytes,source,claims,*,audited_build,attest,phase=
        type(frame) is list and len(frame)==3 and frame[0]['updated_ts']==row['ts'] and
        type(frame[1]) is dict and set(frame[1])=={r['symbol'] for r in pub['instruments']} and len(frame[1])==7,
        'HOLD_SOURCE_MISMATCH')
+    if dec.get('version')=='ALFA_SEGMENT_NATIVE_SOURCE_OBSERVATION_V2':
+        validate_stage_v2(dec)
+    else:ok(dec.get('version')=='ALFA_SEGMENT_NATIVE_SOURCE_OBSERVATION_V1','HOLD_PRIVATE_OBSERVER_VERSION')
     return VerifiedFrame(stage,digest(encoded(source)),phase=='completed')
 def seed(segment,gen,anchor,genesis_ts):
     ok(oid(segment,64) and oid(anchor,40) and exact_pos(genesis_ts) and gen['segment_id']==segment and

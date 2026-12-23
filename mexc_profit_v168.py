@@ -29,6 +29,7 @@ import mexc_paired_entry_v178 as paired
 import mexc_setup_optimizer_v179 as optimizer
 import mexc_rehabilitation_v180 as rehab
 from alfa_decision_audit import CycleAudit
+import alfa_candidate_receipts_v2 as candidate_v2
 import alfa_relative_research as relative_research
 import alfa_alt_trend_research as alt_trend
 import alfa_alt_trend_pilot as alt_trend_pilot
@@ -510,6 +511,8 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
     A binding cap reduces quantity, never extends SL/TP.
     """
     def fail(reason):c['alpha_execution_reason']=reason;return None
+    if primary_final and not research and independent_shadow.current_policy() is None:
+        candidate_v2.begin(c,book.get('_v168_asof',0))
     if c.get('target_kind')=='SMC_PLACEHOLDER':return fail('SMC_NO_STRUCTURAL_TARGET')
     if not research and c.get('retired_symbol'):return fail('V172_SYMBOL_RETIRED')
     if not research and c.get('v167_route') in RESEARCH_ROUTES:return fail('V1684_RECONSTRUCTED_RESEARCH')
@@ -527,11 +530,16 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
         target_reason=_primary_target_origin_reason(c,required=primary_final)
         if target_reason:return fail(target_reason)
     used,nom,margin=reservations(book,now)
+    if primary_final and not research:
+        candidate_v2.fields(c,cash=cap.get('deposit_usdt'),funded_balance=(funded if primary_adaptive else cap).get('balance_usdt'),funded_equity=(funded if primary_adaptive else cap).get('equity_usdt'),portfolio_risk_cap=cap.get('risk_usd'),notional_cap=cap.get('notional_usd'),reserved_margin=margin,reserved_risk=used,reserved_notional=nom)
     if any(a['symbol']==c['symbol'] for a in positions(book)):return fail('V168_SYMBOL_BUSY')
     # Pending LIMITs reserve risk too. Protected positions keep margin/notional.
     if research:
         if len(positions(book))>=MAX_POSITIONS or any(locked_profit(a,now) is None for a in positions(book)) or used>1e-8:return fail('V168_ACTIVE_RISK_BUSY')
-    elif not risk_slots(book,now,cap)['free_slots']:return fail('V168_ACTIVE_RISK_BUSY')
+    else:
+        slots=risk_slots(book,now,cap)
+        if primary_final:candidate_v2.fields(c,used_slots=slots.get('unprotected_count'),free_slots=slots.get('free_slots'))
+        if not slots['free_slots']:return fail('V168_ACTIVE_RISK_BUSY')
     e,stop,tp,d=map(float,(c['entry'],c['stop'],c['tp'],c['risk']));s=int(c['side'])
     if not all(math.isfinite(x) and x>0 for x in (e,stop,tp,d)) or s not in (-1,1) or abs(s*(e-stop)-d)>1e-8*e:return fail('V168_INVALID_GEOMETRY')
     try:
@@ -551,6 +559,8 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
     if not all(math.isfinite(x) and x>=0 for x in (f,loss_cost,gain_cost)):return fail('V168_INVALID_COST')
     spec=c.get('contract_spec') or {}; lev=min(5.,float(spec.get('maxLeverage',5.)))
     if not math.isfinite(lev) or lev<=0:return fail('V168_CONTRACT_LEVERAGE')
+    if primary_final and not research:
+        candidate_v2.fields(c,entry_fee=c.get('entry_fee_rate',c.get('fee_rate')),exit_fee=c.get('exit_fee_rate',c.get('fee_rate')),entry_slip=c.get('entry_slip_rate',c.get('slippage_rate')),exit_slip=c.get('exit_slip_rate',c.get('slippage_rate')),spread=c.get('spread_cost_rate'),funding_rate=c.get('funding_rate'),funding_reserve=f,loss_cost_per_unit=loss_cost,gain_cost_per_unit=gain_cost,contract_min=spec.get('minVol'),contract_max=spec.get('maxVol'),contract_leverage_max=spec.get('maxLeverage'),tick=c.get('tick'),leverage=lev)
     # Separate portfolio collateral from the standalone 100-USDT allocation.
     # Existing positions consume portfolio room, not this trade's own allowance.
     # Margin plus stressed costs must fit both caps; no unrealised profit is spent.
@@ -571,6 +581,7 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
         margin_limit=TARGET10_MARGIN if target10 else POSITION_MARGIN
         allocation=min(TRADE_ALLOCATION,room) if research else (min(margin_limit,room) if target10 else min(margin_limit,cap['deposit_usdt']/COLLATERAL_SLOTS,room))
         risk_limit=min(MAX_RISK,cap['risk_usd']) if research else min(TRADE_RISK,cap['risk_usd']/MAX_UNPROTECTED,max(0.,cap['risk_usd']-used))
+    if primary_final and not research:candidate_v2.fields(c,allocation=allocation,risk_limit=risk_limit)
     if primary_adaptive and (allocation<=0. or risk_limit<=0.):return fail('ALFA_PRIMARY_FUNDED_COLLATERAL_UNAVAILABLE')
     nb=min(max(0.,cap['notional_usd']-nom),allocation/(1/lev+loss_cost/e))
     scale_target=float(cap.get('risk_scale',RISK_SCALE))
@@ -608,6 +619,7 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
     if z['contracts']>ref['contracts']*scale_target+1e-8:return fail('BUDGET_ROUNDING_ERROR')
     k=z['contracts']/ref['contracts'];planned=z['reserve_usd'];net_tp=z['qty']*(s*(tp-e)-gain_cost)
     if primary_final and not research:
+        candidate_v2.fields(c,contracts=z['contracts'],step=z['contract_step'],contract_size=z['contract_size'],qty=z['qty'],notional=z['notional'],side_heat=heat_m,planned_loss=planned,net_tp=net_tp,net_rr=net_tp/planned if planned>0 else None)
         final_reason=_primary_final_floor_reason(c,net_tp)
         if final_reason:return fail(final_reason)
         if primary_adaptive and (not math.isfinite(planned) or planned<=0 or net_tp/planned<cat_a.APPROVED_MIN_NET_RR):
@@ -617,12 +629,14 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
     if planned>risk_limit+1e-8 or planned+used>cap['risk_usd']+1e-8:return fail('V172_RISK_OVER_15')
     trade_margin=z['notional']/lev+z['qty']*loss_cost
     reserved_margin=max(trade_margin,z['notional']/lev+(z['notional']/e)*loss_cost)
+    if primary_final and not research:candidate_v2.fields(c,reserved_new_margin=reserved_margin)
     if not research and reserved_margin>margin_limit:return fail('V168_MARGIN')
     if (reserved_margin if primary_adaptive else trade_margin)>allocation+1e-8 or z['notional']+nom>cap['notional_usd']+1e-8 or (reserved_margin if primary_adaptive else trade_margin)+margin>cap['deposit_usdt']+1e-8:return fail('V168_MARGIN')
     if spec.get('maxVol') is not None and z['contracts']>float(spec['maxVol'])+1e-8:return fail('BUDGET_ROUNDING_ERROR')
     liq_proof=None
     if primary_adaptive and (primary_final or c.get(PRIMARY_TARGET_ORIGIN) is not None):
         liq_reason,liq_proof=liquidation.verify(c,z,lev,now,price_cost,f)
+        if primary_final and not research:candidate_v2.liquidation(c,liq_reason,liq_proof)
         if liq_reason:return fail(liq_reason)
     activation=rehab.marker(c)
     if not research and activation and not rehab.matching_size({'contracts':z['contracts'],'contract_size':z['contract_size'],'risk_usd':z['risk_usd']},activation):return fail('V180_EXACT_QUANTITY_UNAVAILABLE')
@@ -1091,6 +1105,7 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=N
     trial=replacement_book(book,a);k=slot(pick['symbol'])
     if not risk_slots(trial,now,cap)['free_slots'] or trial.get(k+'_active'):return None
     staged=deepcopy(pick)
+    candidate_v2.replacement(pick,staged)
     try:actual=size(staged,trial,cap,primary_final=True)
     except (KeyError,ValueError,TypeError,OverflowError):actual=None
     final_reason=(staged.get('alpha_execution_reason') or 'ALFA_PRIMARY_NET_TP_UNKNOWN') if actual is None else _primary_final_floor_reason(staged,actual.get('v168_net_tp_usd'))
@@ -1100,6 +1115,7 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=N
         return None
     staged['sizing']=actual
     cat_ok,cat_result=_cat_a_admit_check(book,staged,now,diag)
+    candidate_v2.category(staged,cat_result)
     if not cat_ok:
         _record_final_rejection(final_rejections,pick,(cat_result or {}).get('primary_reason') or 'CAT_A_BLOCKED')
         return None
@@ -1110,6 +1126,7 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=N
     for suf in ('_daily','_prior_daily'):
         if k+suf in trial:trial[k+suf]=deepcopy(trial[k+suf])
     old_reasons=len(_observed_rejection_codes(staged))
+    candidate_v2.recheck(staged)
     sc._advance_single_slot(k,sc._slot_group(staged['cluster']),{'instruments':[staged]},trial,now_ms=now,budget=cap)
     opened=trial.get(k+'_active')
     if not opened or opened.get('phase')!='OPEN' or opened.get('opened_ts')!=now:
@@ -1125,6 +1142,7 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=N
     trial[oldkey]=list(book.get(oldkey,[]))+[record]
     book.update(trial)
     pick['sizing']=deepcopy(staged['sizing'])
+    candidate_v2.placed(pick,opened)
     return record
 
 
@@ -1152,6 +1170,7 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
                 continue
             pick['sizing']=actual
             cat_ok,cat_result=_cat_a_admit_check(book,pick,now,diag=diag)
+            candidate_v2.category(pick,cat_result)
             if not cat_ok:
                 _record_final_rejection(final_rejections,pick,(cat_result or {}).get('primary_reason') or 'CAT_A_BLOCKED')
                 continue
@@ -1165,12 +1184,14 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
             if not pick.get('v171_runner') and isinstance(meta.get('p_fill'),(float,int)) and isinstance(meta.get('expected_r'),(float,int)):
                 meta['expected_usd']=meta['p_fill']*actual['risk_usd']*meta['expected_r']
             old_reasons=len(_observed_rejection_codes(pick))
+            candidate_v2.recheck(pick)
             sc._advance_single_slot(k,sc._slot_group(pick['cluster']),{'instruments':[pick]},book,now_ms=now,budget=cap)
             if not book.get(k+'_active'):
                 new=_observed_rejection_codes(pick)[old_reasons:]
                 _record_final_rejection(final_rejections,pick,new[-1] if new else 'NATIVE_ADMISSION_NOT_OBSERVED')
                 continue
             cap_night_limit(book[k+'_active'])
+            candidate_v2.placed(pick,book[k+'_active'])
         selected.append(pick)
         book['admissions']=book.get('admissions',0)+1
         diag[pick['symbol']]['entry_routes'][pick['v167_route']]='SELECTED'
