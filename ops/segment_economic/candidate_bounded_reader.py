@@ -28,6 +28,9 @@ PERMIT_ENV='ALFA_CANDIDATE_BOUNDED_PERMIT'
 DIGEST_ENV='ALFA_CANDIDATE_BOUNDED_DIGEST'
 WRITER_STEP='Attach one private candidate-only receipt after exact successful ordinary persist'
 WRITER_MARKER='PRIVATE_BOUNDED_SOURCE_RECEIPT_WRITTEN_AWAIT_INDEPENDENT_VERIFY'
+AUTO_WRITER_STEP='Attach AUTO bounded private source-only receipt after ordinary persist'
+AUTO_OUTCOME_STEP='Confirm AUTO private writer outcome'
+AUTO_OUTCOME_MARKER='PRIVATE_BOUNDED_AUTO_WRITER_OUTCOME_SUCCESS'
 
 def need(v):p.need(v)
 def utc(s):
@@ -52,7 +55,7 @@ def parse_json(raw):
     need(type(raw) in (str,bytes))
     return json.loads(raw,object_pairs_hook=pairs,parse_constant=lambda _:p.need(False))
 
-def normalize_run(x):
+def normalize_run(x,*,auto=False):
     need(type(x) is dict)
     d={k:x[field] for k,field in (
         ('id','id'),('number','run_number'),('build','head_sha'),('workflow','workflow_id'),
@@ -64,6 +67,12 @@ def normalize_run(x):
         p.num(d[k])
     p.oid(d['build'],40)
     d['created']=utc(x['created_at']);d['updated']=utc(x['updated_at'])
+    if auto:
+        title=x['display_title']
+        need(type(title) is str)
+        m=re.fullmatch(r'ALFA_AUTO_SOURCE_([1-9][0-9]{0,15})_([1-9][0-9]{0,15})',title)
+        need(m is not None)
+        d['auto_source_run']=p.num(int(m[1]));d['auto_source_number']=p.num(int(m[2]))
     return d
 def normalize_job(x):
     need(type(x) is dict and type(x['steps']) is list)
@@ -143,13 +152,13 @@ class Public:
     def get(self,suffix):
         need(type(suffix) is str and re.fullmatch(r'/(?:actions/(?:runs/[1-9][0-9]*(?:/attempts/1/jobs\?per_page=100)?|jobs/[1-9][0-9]*|workflows/[1-9][0-9]*/runs\?created=%3E%3D[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}%3A[0-9]{2}%3A[0-9]{2}Z&per_page=100&page=[1-9])|compare/[a-f0-9]{40}\.\.\.[a-f0-9]{40}\?per_page=1&page=2)',suffix) is not None)
         return self._fetch(API+BASE+suffix,headers={'Authorization':'Bearer '+self._token})
-    def run(self,id):
-        row=normalize_run(self.get('/actions/runs/'+str(p.num(id))))
+    def run(self,id,*,auto=False):
+        row=normalize_run(self.get('/actions/runs/'+str(p.num(id))),auto=auto)
         p.exact(row['id'],id);return row
     def job(self,id):
         row=normalize_job(self.get('/actions/jobs/'+str(p.num(id))))
         p.exact(row['id'],id);return row
-    def listing(self,workflow,start):
+    def listing(self,workflow,start,*,auto=False):
         n=p.num(workflow);since=iso(start)
         total=None;rows=[]
         for page in range(1,MAX_PAGES+1):
@@ -161,7 +170,7 @@ class Public:
             p.exact(total,data['total_count'])
             chunk=data['workflow_runs'];need(len(chunk)==min(100,total-len(rows)))
             for x in chunk:
-                row=normalize_run(x)
+                row=normalize_run(x,auto=auto)
                 p.exact(row['workflow'],n);need(row['created']>=start)
                 rows.append(row)
             if len(rows)==total:break
@@ -172,26 +181,34 @@ class Public:
         need(len(found)==1)
         # Check detail API independently; if listing drifted abort rather than
         # selecting a revised run/attempt by convenience.
-        p.exact(self.run(found[0]['id']),found[0])
+        p.exact(self.run(found[0]['id'],auto=True) if 'auto_source_run' in found[0] else self.run(found[0]['id']),found[0])
         return found
-    def writer_completed(self,source):
+    def writer_completed(self,source,*,auto=False):
         # The source run may be successful while a legacy continue-on-error
         # masks a write failure. Require exact completed writer step AND the
         # one status marker emitted only after verified private CAS readback.
         job=self.job(p.num(source['job']))
         for k,v in dict(run_id=source['run'],attempt=1,build=source['build'],name='paper',
                         status='completed',conclusion='success').items():p.exact(job[k],v)
-        steps=[x for x in job['steps'] if x['name']==WRITER_STEP]
-        p.exact(steps,[dict(name=WRITER_STEP,status='completed',conclusion='success')])
+        step=AUTO_WRITER_STEP if auto else WRITER_STEP
+        steps=[x for x in job['steps'] if x['name']==step]
+        p.exact(steps,[dict(name=step,status='completed',conclusion='success')])
+        if auto:
+            steps=[x for x in job['steps'] if x['name']==AUTO_OUTCOME_STEP]
+            p.exact(steps,[dict(name=AUTO_OUTCOME_STEP,status='completed',conclusion='success')])
         raw=download_log(self._token,job['id'],http=self._http)
-        lines=[line for line in raw.splitlines() if WRITER_MARKER in line]
-        need(len(lines)==1)
-        match=re.fullmatch('('+STAMP+r') '+re.escape(WRITER_MARKER),lines[0])
-        need(match is not None and job['started']<=utc(match.group(1))<=job['completed'])
+        stamps=[]
+        for marker in (WRITER_MARKER,AUTO_OUTCOME_MARKER) if auto else (WRITER_MARKER,):
+            lines=[line for line in raw.splitlines() if marker in line]
+            need(len(lines)==1)
+            match=re.fullmatch('('+STAMP+r') '+re.escape(marker),lines[0])
+            need(match is not None and job['started']<=utc(match.group(1))<=job['completed'])
+            stamps.append(utc(match.group(1)))
+        need(stamps==sorted(stamps))
         return job
 
     def verifier(self,row,step):
-        p.exact(self.run(row['id']),row)
+        p.exact(self.run(row['id'],auto=True) if 'auto_source_run' in row else self.run(row['id']),row)
         data=self.get('/actions/runs/'+str(row['id'])+'/attempts/1/jobs?per_page=100')
         need(type(data) is dict and type(data.get('total_count')) is int and
              data['total_count']==1 and type(data.get('jobs')) is list and len(data['jobs'])==1)
@@ -261,6 +278,9 @@ def load_lane(env,now):
          env.get('GITHUB_ACTOR')==env.get('GITHUB_TRIGGERING_ACTOR') and not any(env.get(k) for k in
           ('PRIVATE_REF_TOKEN','WRITER_INSTALLATION_ID','GH_TOKEN','ACTIONS_ID_TOKEN_REQUEST_TOKEN')))
     p.exact(env['ALFA_CANDIDATE_ONLY_ACK'],permit['genesis_ack'])
+    if p.is_auto(permit):
+        p.exact(env.get('ALFA_CANDIDATE_AUTO_MODE'),'true')
+        p.exact(env.get('ALFA_CANDIDATE_AUTO_APPROVED_BUILD'),build)
     def integer(k):
         text=env[k];need(type(text) is str and re.fullmatch('[1-9][0-9]{0,15}',text) is not None)
         return p.num(int(text))
@@ -318,7 +338,7 @@ def walk(g,head,scope,count,genesis):
     rows.reverse()
     return rows
 
-def verify_receipt(row,previous,scope,previous_ack,env,cv,archive,public,*,writer_witness=False):
+def verify_receipt(row,previous,scope,previous_ack,env,cv,archive,public,*,writer_witness=False,auto_writer=False):
     """Recompute private tip from byte readback, verify native completed source."""
     from types import SimpleNamespace
     head,parent,ctrl,cb,rb=row
@@ -338,7 +358,9 @@ def verify_receipt(row,previous,scope,previous_ack,env,cv,archive,public,*,write
         p.exact(source[k],v)
     for k,v in dict(repo_id=p.REPO,run_attempt=1,ref='refs/heads/alfa-runtime',
                     run_completed_success=False,persisted_exact_commit=True).items():p.exact(source[k],v)
-    if writer_witness:public.writer_completed(source)
+    if writer_witness:
+        if auto_writer:public.writer_completed(source,auto=True)
+        else:public.writer_completed(source)
     cross=ancestry(previous['source'],source,public)
     if previous['ordinal']>1: p.exact(cross['ahead'],0)
     t=dict(head=head,control=digest(cb),receipt=digest(rb),source=source['commit'],ordinal=ctrl['ordinal'],
@@ -359,13 +381,44 @@ def select_verifiers(public,permit,rows,sources,current):
     out={}
     for r in rows:
         need(first<=r['created']<=last)
-        p.run(r,run_id=r['id'],number=r['number'],build=permit['build'],
-              workflow=permit['verifier_workflow'],path=permit['verifier_path'],completed=True)
+        p.verifier_run(r,permit,completed=True)
         job,line,ack=public.verifier(r,permit['verifier_step'])
         k=ack['source_run'];need(k in ids and k not in out)
+        if p.is_auto(permit):
+            p.exact(r['auto_source_run'],k)
+            p.exact(r['auto_source_number'],ack['source_number'])
         out[k]=(r,job,line)
     need(set(out)==ids)
     return out
+
+def scoped_listings(public,permit,start):
+    """AUTO event creates verifier run rows even when static job skips. Ignore
+    only rows whose title source identity is matched to authoritative source
+    run metadata and whose source number is outside the protected range."""
+    sources=public.listing(p.WORKFLOW,start)
+    if not p.is_auto(permit):
+        return sources,public.listing(permit['verifier_workflow'],start)
+    first=p.num(permit['first_number']);last=first+2
+    known={x['id']:x for x in sources}
+    rows=public.listing(permit['verifier_workflow'],start,auto=True)
+    selected=[]
+    for row in rows:
+        p.exact(row['event'],'workflow_run')
+        sid=row['auto_source_run'];number=row['auto_source_number']
+        src=known.get(sid)
+        if src is None:src=public.run(sid)
+        for k,v in dict(id=sid,number=number,workflow=p.WORKFLOW,path=p.PATH,repo=p.REPO,head_repo=p.REPO).items():
+            p.exact(src[k],v)
+        if first<=number<=last:selected.append(row)
+    # Duplicate eligible source-triggered verifier rows are terminal before
+    # reading any log; never pick a preferred successful attempt.
+    need(len({x['auto_source_run'] for x in selected})==len(selected))
+    return [x for x in sources if first<=x['number']<=last],selected
+
+def compare_scoped(public,permit,start,sources,verifiers):
+    ss,vv=scoped_listings(public,permit,start)
+    p.exact(sorted(ss,key=lambda x:x['id']),sorted(sources,key=lambda x:x['id']))
+    p.exact(sorted(vv,key=lambda x:x['id']),sorted(verifiers,key=lambda x:x['id']))
 
 def compare_listing(public,expected,workflow,start):
     fresh=public.listing(workflow,start)
@@ -381,8 +434,7 @@ def revalidate_witness(public,permit,plan,witness):
     current=witness['current']
     p.exact(current['id'],plan['run']);p.exact(current['number'],plan['run_number'])
     p.exact(plan['run_number'],permit['first_number']+plan['ordinal']-2)
-    source_listing=public.listing(p.WORKFLOW,start)
-    verifier_listing=public.listing(permit['verifier_workflow'],start)
+    source_listing,verifier_listing=scoped_listings(public,permit,start)
     p.exact(sorted(source_listing,key=lambda x:x['id']),sorted(witness['source_listing'],key=lambda x:x['id']))
     p.exact(sorted(verifier_listing,key=lambda x:x['id']),sorted(witness['verifier_listing'],key=lambda x:x['id']))
     fresh_current=public.checked_number(source_listing,plan['run_number'])
@@ -411,12 +463,12 @@ def read(env=os.environ,*,include_evidence=False):
         public=Public(env['PUBLIC_SOURCE_READ_TOKEN'],src.once)
         genesis,g,pin=read_genesis(env,public,cv,ce,h,old_p,time.time)
         p.exact(p.tip_commitment(genesis['tip']),permit['genesis_tip_commitment'])
-        listing=public.listing(p.WORKFLOW,genesis['reader']['updated'])
+        listing,vlist=scoped_listings(public,permit,genesis['reader']['updated'])
         current=public.checked_number(listing,n)
         p.exact(current[0]['id'],rid)
+        if p.is_auto(permit):need(all(x['number']<=n for x in listing))
         nprev=n-permit['first_number']
         past=[public.checked_number(listing,i)[0] for i in range(permit['first_number'],n)]
-        vlist=public.listing(permit['verifier_workflow'],genesis['reader']['updated'])
         verified=select_verifiers(public,permit,vlist,past,current[0])
         ref=scope_ref(scope);head=branch_head(env,h,src.once,ref)
         records=walk(g,head,scope,nprev,genesis['tip'])
@@ -446,8 +498,7 @@ def read(env=os.environ,*,include_evidence=False):
         p.exact(public.run(rid),current[0])
         # Recheck complete run lists just before returning. Any new/changed
         # verifier or source metadata invalidates this pre-reservation snapshot.
-        compare_listing(public,listing,p.WORKFLOW,genesis['reader']['updated'])
-        compare_listing(public,vlist,permit['verifier_workflow'],genesis['reader']['updated'])
+        compare_scoped(public,permit,genesis['reader']['updated'],listing,vlist)
         plan=p.plan(permit,scope,current,genesis,history,previous,compared,int(time.time()))
         if include_evidence:
             return plan,dict(start=genesis['reader']['updated'],source_listing=listing,

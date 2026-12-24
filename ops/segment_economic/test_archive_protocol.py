@@ -23,6 +23,25 @@ def assert_hash_only_receipt_boundary(test,wf):
     test.assertNotIn('attestations:',prefix)
     test.assertNotIn('actions/attest@',prefix)
 
+def assert_genesis_writer_boundary(test,wf):
+    # AUTO adds exactly one independently guarded source-only writer; keep
+    # the existing two writer boundaries and no secret in scanner/preflight.
+    test.assertEqual(wf.count('ALFA_ECONOMIC_GENESIS:'),3)
+    before=wf.split('Attach private modeled receipt',1)[0]
+    test.assertNotIn('ALFA_ECONOMIC_GENESIS:',before)
+    for name in ('Attach private modeled receipt','Attach one private candidate-only receipt',
+                 'Attach AUTO bounded private source-only receipt after ordinary persist'):
+        step=wf.split(name,1)[1].split('        run:',1)[0]
+        test.assertEqual(step.count('ALFA_ECONOMIC_GENESIS: ${{ secrets.ALFA_ECONOMIC_GENESIS }}'),1)
+        test.assertIn("steps.paper_persist.outcome == 'success'",step)
+    auto=wf.split('Attach AUTO bounded private source-only receipt after ordinary persist',1)[1].split('        run:',1)[0]
+    test.assertIn('id: auto_writer',auto)
+    test.assertIn("steps.auto_permit.outcome == 'success'",auto)
+    test.assertIn("steps.auto_permit.outputs.eligible == 'true'",auto)
+    test.assertIn("steps.paper_scan.outputs.stage_ready == 'true'",auto)
+    test.assertIn("steps.shadow_writer.outcome == 'success'",auto)
+    test.assertIn("steps.shadow_witness.outcome == 'success'",auto)
+
 class Archive(TestCase):
  def test_rotation_twenty_forty_fortyone_recovery_and_old_corruption(self):
     from alfa_target10_shadow import new_ledger
@@ -52,11 +71,17 @@ class Archive(TestCase):
     self.assertEqual(wf.count('ops/segment_economic/scan_once.py'),1)
     self.assertNotIn('workflow_run:',wf);self.assertNotIn('schedule:',wf)
     self.assertGreater(wf.index('ops/segment_economic/entrypoint.py publish'),wf.index('id: paper_persist'))
-    self.assertEqual(wf.count('ALFA_ECONOMIC_GENESIS:'),2)
-    before=wf.split('Attach private modeled receipt',1)[0]
-    self.assertNotIn('ALFA_ECONOMIC_GENESIS:',before)
-    for name in ('Attach private modeled receipt','Attach one private candidate-only receipt'):
-        self.assertIn('ALFA_ECONOMIC_GENESIS: ${{ secrets.ALFA_ECONOMIC_GENESIS }}',wf.split(name,1)[1].split('        run:',1)[0])
+    assert_genesis_writer_boundary(self,wf)
+    # Adversarial changes preserve the total count while violating scope or
+    # primary-persist proof. They must still be rejected by the boundary.
+    begin=wf.index('      - name: Attach AUTO bounded private source-only receipt after ordinary persist')
+    end=wf.index('      - name: Confirm AUTO private writer outcome',begin)
+    prefix,auto,suffix=wf[:begin],wf[begin:end],wf[end:]
+    secret='          ALFA_ECONOMIC_GENESIS: ${{ secrets.ALFA_ECONOMIC_GENESIS }}\n'
+    leak=prefix.replace("          ALFA_CANDIDATE_AUTO_MODE: 'true'\n",secret+"          ALFA_CANDIDATE_AUTO_MODE: 'true'\n",1)+auto.replace(secret,'',1)+suffix
+    for bad in (leak,prefix+auto.replace("steps.paper_persist.outcome == 'success'","steps.paper_persist.outcome == 'failure'",1)+suffix,
+                prefix+auto.replace("steps.shadow_witness.outcome == 'success'","steps.shadow_witness.outcome == 'failure'",1)+suffix):
+        with self.assertRaises(AssertionError):assert_genesis_writer_boundary(self,bad)
     self.assertIn('env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -I -B ops/segment_economic/scan_once.py',wf)
     assert_hash_only_receipt_boundary(self,wf)
     self.assertIn("inputs.persist && !(github.run_attempt == 1",wf.split('id: shadow_prepare')[1].split('continue-on-error')[0])

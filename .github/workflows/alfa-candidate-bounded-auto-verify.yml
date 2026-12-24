@@ -1,0 +1,78 @@
+name: ALFA AUTO bounded candidate independent reader (OFF)
+run-name: ALFA_AUTO_SOURCE_${{ github.event.workflow_run.id }}_${{ github.event.workflow_run.run_number }}
+on:
+  workflow_run:
+    workflows: ["ALFA PAPER market cycle"]
+    types: [completed]
+    branches: [main]
+permissions: {}
+concurrency:
+  group: alfa-candidate-bounded-auto-verifier
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      github.event_name == 'workflow_run' && github.event.action == 'completed' &&
+      github.repository == 'yule4kamamchur-ai/ALFA' && github.repository_id == '1503999681' &&
+      github.event.repository.private == false && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == 1 &&
+      github.event.workflow_run.workflow_id == 461041859 &&
+      github.event.workflow_run.head_repository.id == 1503999681 &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.event == 'workflow_dispatch' &&
+      github.event.workflow_run.run_attempt == 1 &&
+      github.event.workflow_run.actor.id == 286479969 &&
+      github.event.workflow_run.conclusion == 'success' &&
+      vars.ALFA_CANDIDATE_AUTO_PREFILTER == 'true' &&
+      vars.ALFA_CANDIDATE_AUTO_FILTER_BUILD == github.sha &&
+      github.event.workflow_run.head_sha == github.sha &&
+      contains(vars.ALFA_CANDIDATE_AUTO_RUN_NUMBERS, format(',{0},', github.event.workflow_run.run_number))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    environment: shadow-log-solo-delivery
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify AUTO protected source and writer proof before private token
+        env:
+          ALFA_CANDIDATE_AUTO_MODE: ${{ vars.ALFA_CANDIDATE_AUTO_ENABLED }}
+          ALFA_CANDIDATE_AUTO_APPROVED_BUILD: ${{ vars.ALFA_CANDIDATE_AUTO_APPROVED_BUILD }}
+          ALFA_CANDIDATE_BOUNDED_READ_ONLY: 'true'
+          ALFA_CANDIDATE_BOUNDED_PERMIT: ${{ secrets.ALFA_CANDIDATE_AUTO_PERMIT }}
+          ALFA_CANDIDATE_BOUNDED_DIGEST: ${{ secrets.ALFA_CANDIDATE_AUTO_DIGEST }}
+          ALFA_CANDIDATE_ONLY_SOURCE_RUN_ID: ${{ secrets.ALFA_CANDIDATE_ONLY_SOURCE_RUN_ID }}
+          ALFA_CANDIDATE_ONLY_ACK: ${{ secrets.ALFA_CANDIDATE_ONLY_ACK }}
+          PUBLIC_SOURCE_READ_TOKEN: ${{ github.token }}
+        run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -I -B ops/segment_economic/candidate_bounded_verify.py preflight
+      - name: Scoped private witness read only
+        id: shadow_witness
+        uses: actions/create-github-app-token@29824e69f54612133e76f7eaac726eef6c875baf
+        with:
+          app-id: ${{ vars.ALFA_SHADOW_APP_ID }}
+          private-key: ${{ secrets.ALFA_SHADOW_APP_PRIVATE_KEY }}
+          owner: yule4kamamchur-ai
+          repositories: ALFA-SHADOW-LOG
+          permission-contents: read
+      - name: Read private receipt
+        env:
+          ALFA_CANDIDATE_AUTO_MODE: ${{ vars.ALFA_CANDIDATE_AUTO_ENABLED }}
+          ALFA_CANDIDATE_AUTO_APPROVED_BUILD: ${{ vars.ALFA_CANDIDATE_AUTO_APPROVED_BUILD }}
+          ALFA_CANDIDATE_BOUNDED_READ_ONLY: 'true'
+          ALFA_CANDIDATE_BOUNDED_PERMIT: ${{ secrets.ALFA_CANDIDATE_AUTO_PERMIT }}
+          ALFA_CANDIDATE_BOUNDED_DIGEST: ${{ secrets.ALFA_CANDIDATE_AUTO_DIGEST }}
+          ALFA_CANDIDATE_ONLY_PINS: ${{ secrets.ALFA_CANDIDATE_ONLY_PINS }}
+          ALFA_CANDIDATE_ONLY_SOURCE_RUN_ID: ${{ secrets.ALFA_CANDIDATE_ONLY_SOURCE_RUN_ID }}
+          ALFA_CANDIDATE_ONLY_ACK: ${{ secrets.ALFA_CANDIDATE_ONLY_ACK }}
+          ALFA_SEGMENT_EPOCH_PINS: ${{ secrets.ALFA_SEGMENT_EPOCH_PINS }}
+          ALFA_ECONOMIC_GENESIS: ${{ secrets.ALFA_ECONOMIC_GENESIS }}
+          ALFA_ECONOMIC_CUTOVER: ${{ secrets.ALFA_ECONOMIC_CUTOVER }}
+          PRIVATE_WITNESS_TOKEN: ${{ steps.shadow_witness.outputs.token }}
+          WITNESS_INSTALLATION_ID: ${{ steps.shadow_witness.outputs.installation-id }}
+          PUBLIC_SOURCE_READ_TOKEN: ${{ github.token }}
+        run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -I -B ops/segment_economic/candidate_bounded_verify.py verify
