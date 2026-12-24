@@ -12,6 +12,7 @@ import json
 import math
 import re
 import time
+from types import SimpleNamespace
 
 VERSION = "ALFA_PRIVATE_MARKET_RECEIPTS_V1"
 STEPS = {"Min1": 60000, "Min5": 300000, "Min15": 900000,
@@ -182,9 +183,11 @@ class Observer:
         self.done = False
         self.batches = {}
         self.records = {}
+        self.source_values = {}
         self.refs = {}
         self.selection = None
         self.contexts = {}
+        self.context_frames = {}
         self.targets = {}
     def _add(self, symbol, tf, bar, evidence):
         values = bar_tuple(bar)
@@ -193,6 +196,9 @@ class Observer:
         item = dict(symbol=symbol, tf=tf, open_ms=values[0], bar_sha256=sha(values), **evidence)
         rid = sha(item)
         self.records[rid] = item
+        # Keep the actual immutable normalized tuple at its receipt clock; never
+        # reconstruct a replaced child from the later frame or OHLC geometry.
+        self.source_values[rid] = values
         self.refs[id(bar)] = (bar, rid)
         return rid
     def batch(self, symbol, tf, url, cutoff, payload, rows, receive, known):
@@ -272,6 +278,15 @@ class Observer:
         if type(frame) is not dict or frame.get("status") != "OBSERVED":
             self.contexts[symbol] = dict(status="UNKNOWN", theoretical_asof=None, computed=known, known=None, input_ids=[], frame_sha256=None)
             return
+        # Retain the exact native result only for its expected bounded schema.
+        # A separately sealed reader must still validate status, clocks and inputs.
+        if (set(frame)!={"status","asof","h1_side","m15_side","long_confirmation","short_confirmation"} or
+            type(frame["asof"]) is not int or frame["asof"]<=0 or
+            any(type(frame[k]) is not int or frame[k] not in (-1,0,1) for k in ("h1_side","m15_side")) or
+            any(type(frame[k]) is not str or frame[k] not in ("NONE","BREAK_ONLY","BREAK_RETEST_CONFIRMED")
+                for k in ("long_confirmation","short_confirmation")):
+            raise ValueError("NATIVE_CONTEXT_SCHEMA")
+        self.context_frames[symbol] = dict(frame)
         # Exact window used by native market_frame (H1 derived from M15).
         step, hour = STEPS["Min15"], STEPS["Min60"]
         end = cutoff // step * step
@@ -313,11 +328,14 @@ class Observer:
             primary_state.get("alfa_runtime",{}).get("project")!="ALFA"):
 
             return None
-        series, used = {}, set()
-        # Bind actual frame (not public truncation) by exact normalized bar tuple.
-        from types import SimpleNamespace
+        series, used, frame_index = {}, set(), {}
+        # Reuse every exact authenticated private frame tuple; never duplicate
+        # an entire already present native series. Distinguish duplicates by
+        # timestamp identity even if their normalized values are identical.
         for row in state["instruments"]:
             sym = row["symbol"]
+            if sym in series:
+                return None
             series[sym] = {}
             potential = row.get("_potential_series") or {}
             for tf,cap in CAPS.items():
@@ -325,18 +343,30 @@ class Observer:
                 if type(bars) is not list:
                     continue
                 entries = []
-                for raw in bars[-cap:]:
-                    # Unlike native fallback, missing volume cannot become zero.
-                    if type(raw.get("v")) not in (int,float):
-                        entries.append(dict(open_ms=raw["t"]*1000, bar_sha256=None, receipt_id=None))
+                for raw in bars:
+                    if type(raw) is not dict or type(raw.get("t")) is not int or not 10**9 <= raw["t"] < 10**10:
+                        return None
+                    ts = raw["t"]*1000
+                    if ts % STEPS[tf]:
+                        return None
+                    k = (sym,tf,ts)
+                    # Unlike native fallback, missing or invalid material cannot
+                    # become a known value; no coercing numeric strings or bools.
+                    if any(type(raw.get(f)) not in (int,float) for f in ("o","h","l","c","v")):
+                        frame_index.setdefault(k,[]).append(None)
+                        entries.append(dict(open_ms=ts,bar_sha256=None,receipt_id=None))
                         continue
-                    b = SimpleNamespace(ts=raw["t"]*1000,open=raw["o"],high=raw["h"],low=raw["l"],close=raw["c"],volume=raw["v"])
+                    b = SimpleNamespace(ts=ts,open=raw["o"],high=raw["h"],low=raw["l"],close=raw["c"],volume=raw["v"])
+                    values = bar_tuple(b)
+                    digest = sha(values)
+                    frame_index.setdefault(k,[]).append(values)
                     rid = self._match(sym,tf,b)
-                    entries.append(dict(open_ms=b.ts,bar_sha256=sha(bar_tuple(b)),receipt_id=rid))
-                    if rid: used.add(rid)
-                series[sym][tf] = entries
+                    entries.append(dict(open_ms=ts,bar_sha256=digest,receipt_id=rid))
+                series[sym][tf] = entries[-cap:]
+                used.update(e["receipt_id"] for e in series[sym][tf] if e["receipt_id"])
         for ctx in self.contexts.values():
             used.update(x for x in ctx["input_ids"] if x)
+        roots = set(used)
         records = {}
         while used:
             rid = used.pop()
@@ -344,6 +374,34 @@ class Observer:
                 continue
             records[rid] = self.records[rid]
             used.update(records[rid]["child_ids"])
+        children = {c for r in records.values() for c in r["child_ids"]}
+        retained_tuples = {}
+        for rid,r in records.items():
+            key = (r["symbol"],r["tf"],r["open_ms"])
+            matched = frame_index.get(key,[])
+            if len(matched)>1 or (matched and matched[0] is None):
+                return None
+            if matched and sha(matched[0]) == r["bar_sha256"]:
+                continue
+            # Sparse exception only for an actual previously captured derived
+            # child, not a final selected/root/context row. If the final frame
+            # contains a different value, it must be an independently captured
+            # final source object, not an unexplained mutated frame.
+            if rid not in children or rid in roots:
+                return None
+            if matched:
+                latest_sha = sha(matched[0])
+                latest = self.selection.get((*key,latest_sha))
+                witness = records.get(latest)
+                if (latest == rid or witness is None or
+                    (witness["symbol"],witness["tf"],witness["open_ms"],witness["bar_sha256"])!=(*key,latest_sha)):
+                    return None
+            original = self.source_values.get(rid)
+            if original is None or sha(original) != r["bar_sha256"]:
+                return None
+            retained_tuples[rid] = original
+        # Keep receipt and batch records exactly unchanged; additive material
+        # is bounded and its integrity is covered by the sealed private stage.
         batches = {r["batch_id"]:self.batches[r["batch_id"]] for r in records.values() if r["batch_id"]}
         clocks = [r["known"] for r in records.values()] + [r["receive"] for r in batches.values()] + [r["computed"] for r in self.contexts.values()] + [r["target_known"] for r in self.targets.values()]
         if any(not (_ordered(self.capture_started,c) and _ordered(c,finished)) for c in clocks):
@@ -351,7 +409,8 @@ class Observer:
         obj = dict(version=VERSION,source_build=self.build,source_run=self.run,
                    capture_started=self.capture_started,capture_finished=finished,
                    native_asof=state["updated_ts"],clock_semantics="DECODE_RETURN_AND_PARSE_COMPLETE",
-                   series=series,records=records,batches=batches,contexts=self.contexts,targets=self.targets)
+                   series=series,records=records,batches=batches,contexts=self.contexts,targets=self.targets,
+                   retained_tuples=retained_tuples,context_frames=self.context_frames)
         if len(encoded(obj)) > MAX_BYTES:
             return None
         return obj

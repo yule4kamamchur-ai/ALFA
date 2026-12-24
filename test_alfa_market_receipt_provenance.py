@@ -35,6 +35,18 @@ def state(data):
         alfa_runtime=dict(mode="PAPER",project="ALFA"),
         instruments=[dict(symbol=SYM,_potential_series={k:pack(v) for k,v in data.items()})])
 
+def replaced_child_fixture(obs):
+    source=[row(CUT-60000*i,i) for i in range(5,0,-1)]
+    before=sc.fetch_klines(SYM,"Min1",10,CUT,lambda _:payload(source),provenance=obs)
+    higher=sc.aggregate_bars(before,60,300,CUT)
+    m.derived(obs,SYM,"Min1","Min5",before,higher,m.stamp(obs))
+    replacement=sc.fetch_klines(SYM,"Min1",10,CUT,
+        lambda _:payload([row(before[-1].ts,100)]),provenance=obs)
+    after=before[:-1]+replacement
+    m.selected(obs,{(SYM,"Min1"):after,(SYM,"Min5"):higher})
+    frame=state({"Min1":after,"Min5":higher})
+    return before,after,higher,frame,obs.refs[id(before[-1])][1]
+
 class ReceiptTests(unittest.TestCase):
     def test_worker_refresh_same_value_uses_actual_latest_and_derived(self):
         source=[row(CUT-60000*i,i) for i in range(5,0,-1)]
@@ -169,6 +181,79 @@ class ReceiptTests(unittest.TestCase):
             self.assertEqual(observed,baseline)
             self.assertFalse(obs.failed)
             self.assertEqual(len(obs.records),1)
+    def test_sparse_replaced_child_exact_original_no_duplicate_frame_rows(self):
+        with m.capture(BUILD,RUN,clock=Clock()) as obs:
+            before,after,higher,frame,old_id=replaced_child_fixture(obs)
+            unchanged=copy.deepcopy(frame)
+            sealed=obs.seal([(sc,frame,{}, {})],frame)
+            self.assertIsNotNone(sealed)
+            self.assertEqual(frame,unchanged)
+            self.assertEqual(sealed["retained_tuples"],{old_id:m.bar_tuple(before[-1])})
+            self.assertEqual(m.sha(sealed["retained_tuples"][old_id]),sealed["records"][old_id]["bar_sha256"])
+            latest=sealed["series"][SYM]["Min1"][-1]["receipt_id"]
+            self.assertNotEqual(latest,old_id)
+            self.assertEqual(sealed["records"][latest]["bar_sha256"],m.sha(m.bar_tuple(after[-1])))
+            parent=sealed["series"][SYM]["Min5"][0]["receipt_id"]
+            self.assertIn(old_id,sealed["records"][parent]["child_ids"])
+            self.assertNotIn(latest,sealed["records"][parent]["child_ids"])
+            self.assertLess(sealed["records"][old_id]["known"][1],sealed["records"][latest]["known"][1])
+    def test_materialization_duplicate_missing_or_unobserved_replacement_unknown(self):
+        for defect in ("duplicate","missing_original","unobserved_replacement"):
+            with self.subTest(defect=defect), m.capture(BUILD,RUN,clock=Clock()) as obs:
+                _,_,_,frame,old_id=replaced_child_fixture(obs)
+                series=frame["instruments"][0]["_potential_series"]["Min1"]
+                if defect=="duplicate":
+                    # Even identical duplicate data is ambiguous.
+                    series.append(copy.deepcopy(series[-1]))
+                elif defect=="missing_original":
+                    del obs.source_values[old_id]
+                else:
+                    series[-1]=pack([row(series[-1]["t"]*1000,200)])[0]
+                unchanged=copy.deepcopy(frame)
+                self.assertIsNone(obs.seal([(sc,frame,{}, {})],frame))
+                self.assertEqual(frame,unchanged)
+    def test_replacement_outside_emitted_graph_unknown(self):
+        with m.capture(BUILD,RUN,clock=Clock()) as obs:
+            old=[row(CUT-60000*i,i) for i in range(125,120,-1)]
+            before=sc.fetch_klines(SYM,"Min1",200,CUT,lambda _:payload(old),provenance=obs)
+            higher=sc.aggregate_bars(before,60,300,CUT)
+            self.assertEqual(len(higher),1)
+            m.derived(obs,SYM,"Min1","Min5",before,higher,m.stamp(obs))
+            tail=[row(before[-1].ts,200)]+[row(CUT-60000*i,i) for i in range(120,0,-1)]
+            latest=sc.fetch_klines(SYM,"Min1",200,CUT,lambda _:payload(tail),provenance=obs)
+            after=before[:-1]+latest
+            self.assertEqual(len(after),125)
+            m.selected(obs,{(SYM,"Min1"):after,(SYM,"Min5"):higher})
+            frame=state({"Min1":after,"Min5":higher})
+            unchanged=copy.deepcopy(frame)
+            # Final replacement itself is now outside the last-120 emitted
+            # source roots; the detached reader cannot prove this replacement.
+            self.assertNotIn(latest[0],after[-m.CAPS["Min1"]:])
+            self.assertIsNone(obs.seal([(sc,frame,{}, {})],frame))
+            self.assertEqual(frame,unchanged)
+    def test_exact_native_context_and_oversize_private_only(self):
+        from unittest.mock import patch
+        bars=[row(CUT-900000*i,30-i) for i in range(30,0,-1)]
+        with m.capture(BUILD,RUN,clock=Clock()) as obs:
+            rows=sc.fetch_klines(SYM,"Min15",40,CUT,lambda _:payload(bars),provenance=obs)
+            m.selected(obs,{(SYM,"Min15"):rows})
+            actual=alt.market_frame(rows,CUT)
+            original=copy.deepcopy(actual)
+            m.context_frame(SYM,rows,CUT,actual)
+            actual["h1_side"]=-actual["h1_side"]
+            frame=state({"Min15":rows})
+            sealed=obs.seal([(sc,frame,{}, {})],frame)
+            self.assertEqual(sealed["context_frames"][SYM],original)
+            self.assertEqual(m.sha(sealed["context_frames"][SYM]),sealed["contexts"][SYM]["frame_sha256"])
+            self.assertEqual(sealed["retained_tuples"],{})
+        with m.capture(BUILD,RUN,clock=Clock()) as obs:
+            _,_,_,frame,_=replaced_child_fixture(obs)
+            unchanged=copy.deepcopy(frame)
+            ticker=SimpleNamespace(annotate=lambda feed,state:{SYM:{"clock":"UNKNOWN"}})
+            with patch.object(m,"MAX_BYTES",1):
+                result=m.PrivateStageWitness(obs,ticker).annotate([(sc,frame,{}, {})],frame)
+            self.assertEqual(result,{SYM:{"clock":"UNKNOWN"},"bar_receipts_v1":None})
+            self.assertEqual(frame,unchanged)
     def test_stage_adapter_exactly_one_runner_no_retry(self):
         calls=[]
         def runner():calls.append("primary");raise RuntimeError("primary_failure")
