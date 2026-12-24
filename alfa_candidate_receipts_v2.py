@@ -207,7 +207,7 @@ def validate(rows,targets,asof):
         stages=r['stages'];outcome=r['outcome']
         req(stages[-1]==(outcome=='ADMITTED') and all(not later or earlier for earlier,later in zip(stages,stages[1:])))
         if not stages[4]:
-            req(outcome not in ('NOT_SELECTED','NATIVE_ADMISSION_NOT_OBSERVED','NATIVE_REPLACEMENT_PORTFOLIO_CAP','ALFA_PRIMARY_NET_TP_LT_10','ALFA_PRIMARY_NET_RR_LT_1_93','ALFA_PRIMARY_DYNAMIC_LIMIT_NET_TP_UNVERIFIED'))
+            req(outcome not in ('NOT_SELECTED','NATIVE_ADMISSION_NOT_OBSERVED','NATIVE_REPLACEMENT_PORTFOLIO_CAP','ALFA_PRIMARY_NET_TP_LT_10','ALFA_PRIMARY_NET_RR_LT_1_93','ALFA_PRIMARY_NET_RR_GT_2_50','ALFA_PRIMARY_NET_RR_UNKNOWN','ALFA_PRIMARY_GROSS_RR_LT_2_00','ALFA_PRIMARY_GROSS_RR_UNKNOWN','ALFA_PRIMARY_DYNAMIC_LIMIT_NET_TP_UNVERIFIED'))
             if stages[2] and not stages[3]:req(outcome=='BTC_PRESSURE_FILTER')
             elif stages[1] and not stages[2]:req(outcome=='SIGNAL_GATE_FILTER')
             elif stages[0] and not stages[1]:req(outcome=='ADMISSION_UNAVAILABLE')

@@ -174,7 +174,7 @@ class CatAEntryGuardsTests(unittest.TestCase):
             "rr": 1.60,  # gross_rr = 1.6 < 1.93
             "v167_route": "SMC_FVG",
             "v167_expected": {"expected_usd": 2.0, "eligible": True},
-            "context": {"htf_state": "BULL", "alt_trend_v1": {"h1_side": 1, "m15_side": 1, "confirmation": "RETEST"}},
+            "context": {"htf_state": "BULL", "local_move_atr": 2.5, "alt_trend_v1": {"h1_side": 1, "m15_side": 1, "confirmation": "RETEST"}},
         }
         fake_sizing = {"v168_net_tp_usd": 3.5, "portfolio_reserved_risk_usd": 2.2, "risk_usd": 2.2}
         with patch.object(p, "is_quiet_hours", return_value=False), \
@@ -312,7 +312,7 @@ class CatAReleaseRegression(unittest.TestCase):
             p._cat_a_admit_check(bk,self.pick(context={'local_move_atr':2.5}),1212)
         s=bk['cat_a_counts']
         self.assertEqual((s['gate_pass'],s['gate_reject'],s['atr_unknown'],s['atr_known']),(1,212,211,2))
-        self.assertEqual(s['by_reason']['CAT_A_LOW_NET_RR'],211)
+        self.assertEqual(s['by_reason']['CAT_A_LOW_NET_RR'],0)
         self.assertEqual(s['by_reason']['CAT_A_HTF_NEUTRAL_BOTH_ZERO'],211)
         self.assertEqual(s['by_reason']['CAT_A_BREAK_ONLY_IN_TRANSITION'],211)
         self.assertEqual(s['by_reason']['CAT_A_EXHAUSTED_IMPULSE'],1)
@@ -334,12 +334,26 @@ class CatAReleaseRegression(unittest.TestCase):
 
 
     def test_invalid_activation_tuple_blocks_new_only(self):
-        for rr,rel in [('1.92','false'),('nan','false'),('1.93','true'),('','false')]:
+        for rr,rel in [('1.92','false'),('nan','false'),('1.93','false'),('disabled','true'),('','false')]:
             with self.subTest(rr=rr,rel=rel), patch.dict('os.environ',{'ALFA_PAPER_CAT_A_GUARDS':'true','ALFA_CAT_A_MIN_NET_RR':rr,'ALFA_CAT_A_RELATIVE_OPPOSED':rel}):
                 b={'untouched_open':{'entry':88,'tp':90,'stop':87}}
                 allowed,res=p._cat_a_admit_check(b,self.pick(),123)
                 self.assertFalse(allowed); self.assertEqual(res['primary_reason'],'CAT_A_CONFIGURATION_HOLD')
                 self.assertEqual(b['untouched_open'],{'entry':88,'tp':90,'stop':87})
+
+    def test_primary_preserves_legacy_counts_but_no_new_fixed_min_rr(self):
+        b={'cat_a_counts':{'gate_pass':0,'gate_reject':0,'atr_known':0,'atr_unknown':0,'by_reason':{'CAT_A_LOW_NET_RR':158}}}
+        with patch.dict('os.environ',{'ALFA_PAPER_CAT_A_GUARDS':'true','ALFA_CAT_A_MIN_NET_RR':'disabled','ALFA_CAT_A_RELATIVE_OPPOSED':'false'}):
+            ok,r=p._cat_a_admit_check(b,self.pick(tp=101.50),1000)
+        self.assertTrue(ok);self.assertIsNone(r['min_net_rr'])
+        self.assertNotIn('CAT_A_LOW_NET_RR',r['triggered_guards'])
+        self.assertEqual(b['cat_a_counts']['by_reason']['CAT_A_LOW_NET_RR'],158)
+
+    def test_nonprimary_target10_legacy_rr_setting_is_not_removed(self):
+        with patch.dict('os.environ',{'ALFA_PAPER_CAT_A_GUARDS':'true','ALFA_PAPER_TARGET10':'true','ALFA_CAT_A_MIN_NET_RR':'1.93','ALFA_CAT_A_RELATIVE_OPPOSED':'false'}):
+            ok,r=p._cat_a_admit_check({},self.pick(tp=101.50),1000)
+        self.assertFalse(ok);self.assertEqual(r['min_net_rr'],1.93)
+        self.assertIn('CAT_A_LOW_NET_RR',r['triggered_guards'])
 
     def test_native_invalid_wave_zero_and_consumed_event_key(self):
         x=self.pick(context={'local_move_atr':0.})

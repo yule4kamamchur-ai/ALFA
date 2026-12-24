@@ -44,7 +44,8 @@ def parse_deals(payload,received):
     return {'trade_received_ts':received,'trade_ts':max(times) if times else None,'trade_count':len(times),
             'trade_window_ms':max(times)-min(times) if times else None,'trade_imbalance':imbalance(buy,sell)}
 
-def collect(symbols,base,fetcher,clock=lambda:int(time.time()*1000)):
+def collect(symbols,base,fetcher,clock=lambda:int(time.time()*1000),*,kinds=('depth','deals')):
+    if kinds not in (('depth','deals'),('depth',),('deals',)):raise ValueError('invalid microstructure roster')
     result={s:{} for s in symbols}
     # An explicitly opted-in private observer is carried across the existing workers.
     # This never adds a request or changes the native parser/result.
@@ -75,7 +76,7 @@ def collect(symbols,base,fetcher,clock=lambda:int(time.time()*1000)):
         except Exception as exc:return {kind+'_error':type(exc).__name__}
     with ThreadPoolExecutor(max_workers=7) as pool:
         fs={}
-        for k in ('depth','deals'):
+        for k in kinds:
             for s in symbols:
                 queued=witness('stamp') if k=='depth' and depth is not None else None
                 fs[pool.submit(request,s,k,queued)]=(s,k)

@@ -3,7 +3,7 @@ Two unprotected OPEN or PENDING_LIMIT risks at a time; protected OPENs retain ma
 Historical transfer is weak evidence; exact-policy shadow probes remain distinct.
 """
 from __future__ import annotations
-import math, os, json, hashlib
+import math, os, json, hashlib, time
 from decimal import Decimal
 import alfa_primary_liquidation as liquidation
 import mexc_universe_v1718 as universe
@@ -278,6 +278,33 @@ TRADE_RISK=PORTFOLIO_RISK/MAX_UNPROTECTED
 ALLOCATION_POLICY='ALFA_TWO_RISK_SLOTS_V1'
 CAPITAL_KEY='v172_capital' 
 PRIMARY_MIN_NET_TP=10.  # Mandatory funded-position floor, independent of experimental margin pilot.
+PRIMARY_MAX_NET_RR=2.50
+PRIMARY_MIN_GROSS_RR=2.00
+
+def _primary_final_gross_reason(entry,stop,tp,side):
+    # Exact native decimal geometry, not rounded/displayed RR or risk proxy.
+    if type(side) is not int or side not in (-1,1) or not all(type(x) in (int,float) and math.isfinite(x) and x>0 for x in (entry,stop,tp)):
+        return 'ALFA_PRIMARY_GROSS_RR_UNKNOWN'
+    e,sl,t=map(lambda x:Decimal(str(x)),(entry,stop,tp));risk=side*(e-sl);gain=side*(t-e)
+    if risk<=0 or gain<=0:return 'ALFA_PRIMARY_GROSS_RR_UNKNOWN'
+    return 'ALFA_PRIMARY_GROSS_RR_LT_2_00' if gain<Decimal(str(PRIMARY_MIN_GROSS_RR))*risk else None
+
+def _primary_final_rr_reason(planned,net_tp):
+    if not all(type(x) in (int,float) and math.isfinite(x) and x>0 for x in (planned,net_tp)):
+        return 'ALFA_PRIMARY_NET_RR_UNKNOWN'
+    rr=net_tp/planned
+    if not math.isfinite(rr) or rr<=0:return 'ALFA_PRIMARY_NET_RR_UNKNOWN'
+    return 'ALFA_PRIMARY_NET_RR_GT_2_50' if rr>PRIMARY_MAX_NET_RR else None
+
+def _observe_depth_target(counts, snapshot, actual_ms):
+    """Aggregate strict 2s target age only; never a primary admission gate."""
+    counts['targets']+=1
+    ts=(snapshot or {}).get('depth_ts');received=(snapshot or {}).get('depth_received_ts')
+    if not all(type(x) is int for x in (ts,received,actual_ms)) or not 0<ts<=received<=actual_ms:
+        counts['unknown']+=1;return
+    age=actual_ms-ts
+    counts['fresh' if age<=2000 else 'stale']+=1
+    counts['max_age_ms']=max(counts['max_age_ms'] or 0,age)
 OWNER_CANCEL_SUI_ID="SUI_USDT:1:SMC_ORDER_BLOCK:300000:1798010400000:LIMIT:DNA:0.5594"
 OWNER_CANCEL_SUI_PLACED=1798010765529
 OWNER_CANCEL_SUI_REQUESTED=1798010950000
@@ -404,7 +431,8 @@ def _leverage_witness(c,z,lev,now,f,admission):
     quantity={k:z[k] for k in ('contracts','qty','contract_size','contract_step',
                               'notional','risk_usd','reserve_usd')}
     return dict(policy=PRIMARY_LEVERAGE_POLICY,selected_leverage=lev,verified_ts=now,
-                candidate=candidate,quantity=quantity,funding_reserve_rate=f,admission=deepcopy(admission))
+                candidate=candidate,quantity=quantity,funding_reserve_rate=f,admission=deepcopy(admission),
+                max_net_rr=PRIMARY_MAX_NET_RR,min_gross_rr=PRIMARY_MIN_GROSS_RR)
 
 
 def _bind_leverage_proof(proof,c,z,lev,now):
@@ -425,7 +453,11 @@ def _valid_primary_leverage_record(a,z):
         if z.get('primary_leverage_policy')!=PRIMARY_LEVERAGE_POLICY or z.get('primary_allocation_mode')!=PRIMARY_ALLOCATION_MODE or z.get('allocation_policy')!=ALLOCATION_POLICY:return False
         proof=z['primary_liquidation_proof'];w=z['primary_leverage_witness'];lev=z['v168_leverage']
         if type(lev) is not int or not 1<=lev<=PRIMARY_MAX_LEVERAGE or type(w) is not dict or type(proof) is not dict:return False
-        if set(w)!= {'policy','selected_leverage','verified_ts','candidate','quantity','funding_reserve_rate','admission'} or w['policy']!=PRIMARY_LEVERAGE_POLICY or type(w['selected_leverage']) is not int or w['selected_leverage']!=lev:return False
+        legacy_keys={'policy','selected_leverage','verified_ts','candidate','quantity','funding_reserve_rate','admission'}
+        if set(w)==legacy_keys:legacy_rr=True
+        elif set(w)==legacy_keys|{'max_net_rr','min_gross_rr'} and type(w['max_net_rr']) in (int,float) and w['max_net_rr']==PRIMARY_MAX_NET_RR and type(w['min_gross_rr']) in (int,float) and w['min_gross_rr']==PRIMARY_MIN_GROSS_RR:legacy_rr=False
+        else:return False
+        if w['policy']!=PRIMARY_LEVERAGE_POLICY or type(w['selected_leverage']) is not int or w['selected_leverage']!=lev:return False
         if z['primary_leverage_witness_sha256']!=_leverage_witness_digest(w):return False
         now=w['verified_ts'];c=w['candidate'];qz=w['quantity'];f=w['funding_reserve_rate'];ad=w['admission']
         if type(now) is not int or now!=a['placed_ts'] or type(c) is not dict or type(qz) is not dict:return False
@@ -461,7 +493,10 @@ def _valid_primary_leverage_record(a,z):
         planned=float(dq*(abs(de-ds)+Decimal(str(loss_unit/(e+sl)))*(de+ds)))
         net_tp=qty*(side*(tp-e)-gain_unit)
         margin=notional/lev;reserved_margin=max(margin+loss_cost,margin+(notional/e)*loss_unit)
-        if not (0<planned<=TRADE_RISK+1e-8 and net_tp>=PRIMARY_MIN_NET_TP and net_tp/planned>=cat_a.APPROVED_MIN_NET_RR and 0<reserved_margin<=PRIMARY_ADAPTIVE_MARGIN+1e-8):return False
+        if not (0<planned<=TRADE_RISK+1e-8 and net_tp>=PRIMARY_MIN_NET_TP and 0<reserved_margin<=PRIMARY_ADAPTIVE_MARGIN+1e-8):return False
+        if legacy_rr:
+            if net_tp/planned<cat_a.APPROVED_MIN_NET_RR:return False
+        elif _primary_final_gross_reason(e,sl,tp,side) or _primary_final_rr_reason(planned,net_tp):return False
         ledger_checks=(('contracts',q),('contract_size',cs),('contract_step',step),('position_usdt',notional),
             ('risk_usd',raw_risk),('target_profit_usd',raw_tp),('portfolio_reserved_risk_usd',planned),
             ('v168_margin_usd',margin),('v168_reserved_margin_usd',reserved_margin),
@@ -705,7 +740,7 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
     reasons=list(failures.values())
     # A real cost/geometry pass with unknown liquidation inputs is never
     # described as a quantity/floor failure. Preserve the precise reason.
-    for reason in (liquidation.UNKNOWN,liquidation.RISK,'ALFA_PRIMARY_NET_RR_LT_1_93'):
+    for reason in (liquidation.UNKNOWN,liquidation.RISK,'ALFA_PRIMARY_GROSS_RR_UNKNOWN','ALFA_PRIMARY_GROSS_RR_LT_2_00','ALFA_PRIMARY_NET_RR_UNKNOWN','ALFA_PRIMARY_NET_RR_GT_2_50','ALFA_PRIMARY_NET_RR_LT_1_93'):
         if reason in reasons:
             c['alpha_execution_reason']=reason
             if observe_final:
@@ -767,6 +802,9 @@ def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,ta
         if not math.isfinite(tick) or tick<=0:raise ValueError('invalid tick')
     except (KeyError,ValueError,TypeError,OverflowError):return fail('V168_INVALID_STOP_SPEC')
     if d+1e-12*e<max(floor*e,2*tick):return fail('V168_STOP_TOO_TIGHT')
+    if primary_adaptive and primary_final:
+        gross_reason=_primary_final_gross_reason(e,stop,tp,s)
+        if gross_reason:return fail(gross_reason)
     rr=s*(tp-e)/d
     if not math.isfinite(rr) or rr<1.8-1e-8:return fail('V168_TARGET_R_RANGE')
     if rr>MAX_RR+1e-8 and not (c.get('target_kind') in ('V1684_CONFIRMED_ZONE','V1688_MEASURED_MOVE') and c.get('model_schema') in SCHEMAS and str(c.get('model_schema')).startswith(('MEXC_V1684_','MEXC_V171_',dna.SCHEMA_PREFIX))):return fail('V168_TARGET_R_RANGE')
@@ -846,8 +884,9 @@ def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,ta
         candidate_v2.fields(c,contracts=z['contracts'],step=z['contract_step'],contract_size=z['contract_size'],qty=z['qty'],notional=z['notional'],side_heat=heat_m,planned_loss=planned,net_tp=net_tp,net_rr=net_tp/planned if planned>0 else None)
         final_reason=_primary_final_floor_reason(c,net_tp)
         if final_reason:return fail(final_reason)
-        if primary_adaptive and (not math.isfinite(planned) or planned<=0 or net_tp/planned<cat_a.APPROVED_MIN_NET_RR):
-            return fail('ALFA_PRIMARY_NET_RR_LT_1_93')
+        if primary_adaptive:
+            rr_reason=_primary_final_rr_reason(planned,net_tp)
+            if rr_reason:return fail(rr_reason)
     if target10 and net_tp<TARGET10_NET_TP:return fail('ALFA_TARGET10_NET_TP_UNAVAILABLE')
     target_risk=dna.RISK_TARGET*k
     if planned>risk_limit+1e-8 or planned+used>cap['risk_usd']+1e-8:return fail('V172_RISK_OVER_15')
@@ -905,8 +944,8 @@ def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,ta
                 if primary_final:
                     final_reason=_primary_final_floor_reason(c,net_tp)
                     if final_reason:return fail(final_reason)
-                    if not math.isfinite(planned) or planned<=0 or net_tp/planned<cat_a.APPROVED_MIN_NET_RR:
-                        return fail('ALFA_PRIMARY_NET_RR_LT_1_93')
+                    rr_reason=_primary_final_rr_reason(planned,net_tp)
+                    if rr_reason:return fail(rr_reason)
                 if planned>risk_limit+1e-8 or planned+used>cap['risk_usd']+1e-8:return fail('V172_RISK_OVER_15')
                 if reserved_margin>allocation+1e-8 or reserved_margin+margin>cap['deposit_usdt']+1e-8 or z['notional']+nom>cap['notional_usd']+1e-8:return fail('V168_MARGIN')
         if primary_final and not research:candidate_v2.liquidation(c,liq_reason,liq_proof)
@@ -1304,10 +1343,14 @@ def _cat_a_admit_check(book,pick,now,diag=None):
     if independent_shadow.current_policy() is not None or not cat_a.guards_enabled():
         return True,None
     # A misconfigured activation may hold new admissions only; management continues.
-    cfg=cat_a.config_from_env()
-    rr_setting=os.getenv('ALFA_CAT_A_MIN_NET_RR','1.93').strip()
-    try:approved=float(rr_setting)==cat_a.APPROVED_MIN_NET_RR
-    except (ValueError,OverflowError):approved=False
+    if _primary_budget_enabled():
+        cfg=cat_a.CatAGuardConfig(min_net_rr=None)
+        approved=os.getenv('ALFA_CAT_A_MIN_NET_RR','disabled').strip().lower()=='disabled'
+    else:
+        # Existing separately configured TARGET10 policy remains legacy 1.93.
+        cfg=cat_a.config_from_env()
+        try:approved=float(os.getenv('ALFA_CAT_A_MIN_NET_RR','1.93').strip())==cat_a.APPROVED_MIN_NET_RR
+        except (ValueError,OverflowError):approved=False
     if not approved or os.getenv('ALFA_CAT_A_RELATIVE_OPPOSED','false').strip().lower()!='false':
         res={'allowed':False,'primary_reason':'CAT_A_CONFIGURATION_HOLD','triggered_guards':['CAT_A_CONFIGURATION_HOLD']}
         _cat_a_observation(book,pick,now,res)
@@ -1491,6 +1534,8 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
     elif manual_requests:raise ValueError('Manual requests forbidden in independent Shadow')
     now=int(state['updated_ts']);book.setdefault('started_ts',now)
     audit=CycleAudit(now)
+    depth_target_counts={'threshold_ms':2000,'targets':0,'fresh':0,'stale':0,'unknown':0,'max_age_ms':None}
+    measure_depth=_primary_budget_enabled() and (state.get('health') or {}).get('source')=='GITHUB_ACTIONS' and (state.get('health') or {}).get('microstructure_schedule')=='DEPTH_LAST'
     if book.get('last_run_ts',-1)>=now:raise ValueError('Non-monotonic v16.8 time')
     specs={s['symbol']:s for s in sc.INSTRUMENTS};specs.update({r['symbol']:sc.instrument_spec(r['symbol']) for r in state['instruments'] if r['symbol'] not in specs});book['_v167_slots']=universe.slots(book,[slot(s['symbol']) for s in sc.INSTRUMENTS]);book['_v168_asof']=now
     book['consumed_signals']={k:v for k,v in book.get('consumed_signals',{}).items() if 0<=now-v<DAY}
@@ -1717,6 +1762,9 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
                     if target_source_ref is not None:target_pre_ref.bind_target(audit,c,target_source_ref)
                     market_receipts.target(audit,c)
                     alt_receipts.target(audit,c)
+                # The existing target/source bind stays byte-identical.
+                if measure_depth:
+                    _observe_depth_target(depth_target_counts,(flow or {}).get(sym),time.time_ns()//1000000)
                 # Learn on economically rejected, but structurally and contract-valid, ideas.
                 c['v1685_features']=potential.features(c,series,now)
                 if use_dna:
@@ -1911,8 +1959,11 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
     summary['alt_trend_paper_pilot']=pilot_report
     if private_policy is None:weak_report['admitted']=len(selected)
     if private_policy is None and cat_a.guards_enabled():
-        summary['cat_a_entry_audit']={'version':cat_a.VERSION,'enabled':True,'min_net_rr':cat_a.config_from_env().min_net_rr,
-            'relative_opposed':cat_a.config_from_env().enable_relative_opposed_guard,'counts':deepcopy(book.get('cat_a_counts',{}))}
+        cfg=cat_a.CatAGuardConfig(min_net_rr=None) if _primary_budget_enabled() else cat_a.config_from_env()
+        summary['cat_a_entry_audit']={'version':cat_a.VERSION,'enabled':True,'min_net_rr':cfg.min_net_rr,
+            'relative_opposed':cfg.enable_relative_opposed_guard,'counts':deepcopy(book.get('cat_a_counts',{}))}
+        if _primary_budget_enabled():summary['cat_a_entry_audit'].update(max_net_rr=PRIMARY_MAX_NET_RR,min_gross_rr=PRIMARY_MIN_GROSS_RR)
+    if measure_depth:summary['depth_target_freshness']=depth_target_counts
     summary['weak_route_paper_filter']=weak_report
     summary['decision_audit']=audit.finish(diag,pool,audit_available,audit_after_gate,audit_after_pressure,selected,after_pilot=eligible,pilot_reasons=pilot_reasons,final_rejections=final_rejections) or {'version':'ALFA_DECISION_COVERAGE_1','status':'INCOMPLETE'}
     # Continue measuring the unfiltered research challengers alongside the explicit PAPER pilot.

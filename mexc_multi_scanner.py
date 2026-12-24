@@ -1606,13 +1606,23 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
                 errors=[e for e in errors if not e.startswith(f"{sym}/{dst}:")]
     timings["candles_s"]=round(time.monotonic()-started,3)
     micro={};research_inputs={}
+    # Freeze the original request roster/eligibility at the original call site.
+    # No added query, cache, or change to funding histories or rate limiter.
+    depth_last=primary_profit and os.getenv('ALFA_PRIMARY_DEPTH_LAST','false').strip().lower()=='true'
+    late_depth=False
     if parallel.flow_enabled() and not skipped and not denied:
         try:
             from mexc_microstructure_v164 import collect
             micro_start=time.monotonic()
             short_fetch=(lambda url:_http_json(url,timeout=2.5)) if fetcher is _http_json else fetcher
-            micro=collect([s['symbol'] for s in INSTRUMENTS],MEXC_BASE,short_fetch)
-            timings['microstructure_s']=round(time.monotonic()-micro_start,3)
+            micro_symbols=[s['symbol'] for s in INSTRUMENTS]
+            if depth_last:
+                micro=collect(micro_symbols,MEXC_BASE,short_fetch,kinds=('deals',))
+                late_depth=True
+            else:
+                micro=collect(micro_symbols,MEXC_BASE,short_fetch)
+            micro_elapsed=time.monotonic()-micro_start
+            timings['microstructure_s']=round(micro_elapsed,3)
         except Exception:
             logging.exception('Optional v16.4 public microstructure collection failed')
     # Refresh only intervals whose close boundary passed during the fan-out.
@@ -1725,7 +1735,7 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
             results.append(res)
         except Exception as exc:
             errors.append(f"{sym}: {type(exc).__name__}")
-    now=now_ms if now_ms is not None else int(time.time()*1000)
+    if not late_depth:now=now_ms if now_ms is not None else int(time.time()*1000)
     try:
         import mexc_btc_impulse_v175 as _v175
         btc_macro["pressure"]=_v175.evaluate_pressure(btc_macro,btc15 if btc_fresh else [],btc1 if btc_fresh else [],results,quote_ts)
@@ -1738,10 +1748,22 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
             row["v178_relative"]=paired.residual_state(data.get((row["symbol"],"Min15"),[]),btc15,quote_ts)
     if apply_locks: ranked,top=rank_and_lock_clusters(results)
     else: ranked,top=results,None
+    # Native depth is first consumed only after run_scan returns. All existing
+    # funding GETs, closed-bar analysis and ranking precede this final batch.
+    if late_depth:
+        try:
+            depth_start=time.monotonic()
+            depths=collect(micro_symbols,MEXC_BASE,short_fetch,kinds=('depth',))
+            for sym in micro_symbols:micro[sym].update(depths[sym])
+            timings['microstructure_s']=round(micro_elapsed+time.monotonic()-depth_start,3)
+        except Exception:
+            micro={}
+            logging.exception('Optional v16.4 public microstructure collection failed')
+    if late_depth:now=now_ms if now_ms is not None else int(time.time()*1000)
     timings["scan_s"]=round(time.monotonic()-started,3)
     return {"version":SCANNER_VERSION,"exchange":"MEXC","updated_ts":now,"scan_started_ts":cut,
         "updated_kyiv":datetime.fromtimestamp(now/1000,tz=timezone.utc).astimezone(KYIV_TZ).strftime("%d.%m.%Y %H:%M"),
-        "health":{"status":"DEGRADED" if errors or any(r.get("status_ua")=="ДАНІ НЕСВІЖІ" or not r.get("candles_1m") for r in results) else "OK","timings":timings,"expected_interval_sec":int(os.getenv("MEXC_SCAN_INTERVAL_SEC","180")),"assets":len(results),"expected_assets":len(scan_specs),"errors":len(errors),"recovered":recovered,"derived":derived,"source":"GITHUB_ACTIONS" if os.getenv("GITHUB_RUN_ID") else "WORKER_OR_LOCAL","run_id":os.getenv("GITHUB_RUN_ID"),"run_attempt":os.getenv("GITHUB_RUN_ATTEMPT"),"api_base":MEXC_BASE,"api_http_statuses":http_statuses,"access_denied":bool(denied),"fanout_skipped":skipped},
+        "health":{"microstructure_schedule":"DEPTH_LAST" if late_depth else "ORIGINAL","status":"DEGRADED" if errors or any(r.get("status_ua")=="ДАНІ НЕСВІЖІ" or not r.get("candles_1m") for r in results) else "OK","timings":timings,"expected_interval_sec":int(os.getenv("MEXC_SCAN_INTERVAL_SEC","180")),"assets":len(results),"expected_assets":len(scan_specs),"errors":len(errors),"recovered":recovered,"derived":derived,"source":"GITHUB_ACTIONS" if os.getenv("GITHUB_RUN_ID") else "WORKER_OR_LOCAL","run_id":os.getenv("GITHUB_RUN_ID"),"run_attempt":os.getenv("GITHUB_RUN_ATTEMPT"),"api_base":MEXC_BASE,"api_http_statuses":http_statuses,"access_denied":bool(denied),"fanout_skipped":skipped},
         "defaults":{"deposit_usdt":deposit,"risk_pct":risk_pct,"max_leverage":max_leverage},
         "btc_macro":btc_macro,"top_pick":top,"instruments":ranked,"ready_count":sum(r["status"]=="READY" for r in ranked),
         "watch_count":sum(r["status"]=="WATCH" for r in ranked),"errors":errors, **({"_v164_inputs":research_inputs,"_v164_flow":micro} if parallel_on or memory.get(parallel.KEY) else {})}
