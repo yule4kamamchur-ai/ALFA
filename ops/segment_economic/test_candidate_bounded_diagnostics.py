@@ -47,6 +47,10 @@ class Test(unittest.TestCase):
                 x,plan,source,files,host,old,*_=fixture()
                 permit=x[0];permit['mode']=p.AUTO
                 plan['scope']=p.h([p.VERSION,'permit',permit])
+                # Expose the newly required fresh original-proof port in this
+                # isolated mutation-response fixture. No real reader/IO.
+                host.verify_original=lambda:None
+                host.refs[H.PRIVATE,H.OLD_REF]=p.BASELINE
                 if failure=='reservation':host.lose_reservation=True
                 else:host.graphql_mode='failure'
                 with patch.object(r,'revalidate_witness',return_value=None):

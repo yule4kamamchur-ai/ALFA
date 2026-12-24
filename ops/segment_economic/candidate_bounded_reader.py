@@ -289,13 +289,18 @@ def load_lane(env,now):
     need(0<=n-first<3)
     return permit,scope,rid,n
 
-def read_genesis(env,public,cv,ce,h,old_p,clock):
+def read_genesis(env,public,cv,ce,h,old_p,clock,*,retain_reader=False):
     # Reuse actual PR43/44 independent verifier. It verifies old archive,
     # source commit/state, original tags and protected opaque ACK.
-    proof,pin,source,manifest=cv.verify_receipt(env,source_build=p.GEN_BUILD,
+    if retain_reader:
+        proof,pin,source,manifest,g,reopen=cv.verify_receipt(env,source_build=p.GEN_BUILD,
+                        reviewed_reader_build=env['GITHUB_SHA'],retain_reader=True)
+    else:
+        proof,pin,source,manifest=cv.verify_receipt(env,source_build=p.GEN_BUILD,
                                               reviewed_reader_build=env['GITHUB_SHA'])
+        g,_=ce.old_reader(env,pin,reviewed_reader_build=env['GITHUB_SHA'])
     p.exact(proof,env['ALFA_CANDIDATE_ONLY_ACK'])
-    g,_=ce.old_reader(env,pin,reviewed_reader_build=env['GITHUB_SHA'])
+    if retain_reader:need(g.clock()<g.deadline)
     rd=env['PRIVATE_WITNESS_TOKEN']
     head=cv.ref(h.PRIVATE,pin.ref(),rd)
     path=old_p.PREFIX+pin.commitment()+'/control.json'
@@ -313,7 +318,28 @@ def read_genesis(env,public,cv,ce,h,old_p,clock):
     p.tip(t)
     genesis=dict(source=public.run(p.GEN_RUN),reader=public.run(p.GEN_READER),
                  job=public.job(p.GEN_READER_JOB),tip=t,observed=int(clock()))
+    if retain_reader:
+        need(g.clock()<g.deadline)
+        return genesis,g,pin,reopen
     return genesis,g,pin
+
+def check_original_bytes(g,tip,pin,old_p):
+    # Hash exact original immutable two-file receipt again. The caller must
+    # also independently read and compare the private branch ref immediately
+    # around this check; no mutable ref is accepted from memo.
+    need(g.clock()<g.deadline)
+    p.tip(tip);head=tip['head']
+    prefix=old_p.PREFIX+pin.commitment()+'/'
+    co,cb=g._read_checked_leaf(head,prefix+'control.json',False)
+    p.exact(co,blob(cb));p.exact(digest(cb),tip['control'])
+    ctrl=parse_json(cb);path=ctrl['record']
+    need(type(path) is str and re.fullmatch(re.escape(prefix)+r'receipt-[a-f0-9]{64}\.json\.gz',path) is not None)
+    p.exact(path,prefix+'receipt-'+tip['receipt']+'.json.gz')
+    p.exact(ctrl['record_sha256'],tip['receipt'])
+    ro,rb=g._read_checked_leaf(head,path,False)
+    p.exact(ro,blob(rb));p.exact(ro,ctrl['record_git_blob']);p.exact(digest(rb),tip['receipt'])
+    need(g.clock()<g.deadline)
+    return tip['control']
 
 def branch_head(env,h,fetch,ref):
     rows=fetch(API+h.ref_path(h.PRIVATE,ref),headers={'Authorization':'Bearer '+env['PRIVATE_WITNESS_TOKEN']})
@@ -458,7 +484,7 @@ def revalidate_witness(public,permit,plan,witness,*,phase='BEFORE_RESERVE'):
         p.exact(fresh,witness['verified'])
     except Exception as exc:p.stage_error(auto,stage,exc)
 
-def read(env=os.environ,*,include_evidence=False):
+def read(env=os.environ,*,include_evidence=False,retain_reader=False):
     """Only staged read adapter; no workflow/CLI wiring and no private output.
     Actual protected environment prerequisites are still unverified. The writer
     must independently revalidate and reserve; result is not a write permit.
@@ -475,7 +501,11 @@ def read(env=os.environ,*,include_evidence=False):
         permit,scope,rid,n=load_lane(env,int(time.time()))
         public=Public(env['PUBLIC_SOURCE_READ_TOKEN'],src.once)
         stage='AUTO_READER_GENESIS_CHECK'
-        genesis,g,pin=read_genesis(env,public,cv,ce,h,old_p,time.time)
+        if p.is_auto(permit):
+            genesis,g,pin,reopen=read_genesis(env,public,cv,ce,h,old_p,time.time,retain_reader=True)
+        else:
+            genesis,g,pin=read_genesis(env,public,cv,ce,h,old_p,time.time)
+        need(not retain_reader or (p.is_auto(permit) and include_evidence))
         p.exact(p.tip_commitment(genesis['tip']),permit['genesis_tip_commitment'])
         stage='AUTO_READER_SOURCE_LIST_CHECK'
         listing,vlist=scoped_listings(public,permit,genesis['reader']['updated'])
@@ -523,9 +553,12 @@ def read(env=os.environ,*,include_evidence=False):
         compare_scoped(public,permit,genesis['reader']['updated'],listing,vlist)
         stage='AUTO_READER_PLAN_CHECK'
         plan=p.plan(permit,scope,current,genesis,history,previous,compared,int(time.time()))
+        if p.is_auto(permit):need(g.clock()<g.deadline)
         if include_evidence:
-            return plan,dict(start=genesis['reader']['updated'],source_listing=listing,
-                             verifier_listing=vlist,sources=past,current=current[0],verified=verified)
+            witness=dict(start=genesis['reader']['updated'],source_listing=listing,
+                         verifier_listing=vlist,sources=past,current=current[0],verified=verified)
+            if retain_reader:return plan,witness,(pin,genesis['tip'],reopen)
+            return plan,witness
         return plan
     except Exception as exc:
         if env.get('ALFA_CANDIDATE_AUTO_MODE')=='true':p.stage_error(True,stage,exc)

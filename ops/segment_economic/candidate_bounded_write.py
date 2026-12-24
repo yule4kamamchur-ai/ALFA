@@ -59,6 +59,8 @@ def verify_source_refs(host,h,plan,permit,source,old_pin,original_tip,now):
     p.need(run['created']<=run['updated']<=now and now-run['created']<=600)
     p.exact(host._ref(h.PUB,'refs/heads/alfa-runtime',host.pub),source['commit'])
     p.exact(host._ref(h.PRIVATE,old_pin.ref(),host.r),original_tip)
+    if p.is_auto(permit):
+        p.need(callable(getattr(host,'verify_original',None)));host.verify_original()
     p.exact(host._ref(h.PUB,h.public_tag(old_pin),host.pub),p.GEN_BUILD)
     for t in old_pin.tags(p.GEN_SOURCE):
         p.exact(host._ref(h.PRIVATE,t,host.r),p.BASELINE)
@@ -118,7 +120,12 @@ def commit_once(host,h,permit,plan,source,files,old_pin,original_tip,observed,pu
             'expectedHeadOid':expected,'message':{'headline':'Bounded private source-only receipt'},
             'clientMutationId':client,'fileChanges':{'additions':[
               {'path':k,'contents':base64.b64encode(files[k]).decode('ascii')} for k in sorted(files)]}}}}
-        if auto:r.revalidate_witness(public,permit,plan,witness,phase='BEFORE_CAS')
+        if auto:
+            # Fresh original ref and immutable control/receipt proof at CAS.
+            p.exact(host._ref(h.PRIVATE,old_pin.ref(),host.r),original_tip)
+            p.exact(host._ref(h.PRIVATE,h.OLD_REF,host.r),p.BASELINE)
+            p.need(callable(getattr(host,'verify_original',None)));host.verify_original()
+            r.revalidate_witness(public,permit,plan,witness,phase='BEFORE_CAS')
         else:r.revalidate_witness(public,permit,plan,witness)
         stage='AUTO_CAS_ATTEMPT_UNKNOWN'
         x=host._call('POST','/graphql',host.w,body,200)
@@ -167,7 +174,9 @@ def publish(env=os.environ):
         # Old protected pin is not repinned. The reader validates existing genesis
         # and external ACKs fresh; its result is kept in-process only.
         stage='AUTO_READER_LANE_CHECK'
-        plan,witness=r.read(rd,include_evidence=True);observed=int(time.time())
+        if auto:plan,witness,retained=r.read(rd,include_evidence=True,retain_reader=True)
+        else:plan,witness=r.read(rd,include_evidence=True)
+        observed=int(time.time())
         p.exact(plan['scope'],scope);p.exact(plan['run'],rid);p.exact(plan['run_number'],n)
         stage='AUTO_STAGE_BUILD_CHECK'
         files=make_files(plan,frame,source,e,a,validate_stage_v2)
@@ -175,15 +184,31 @@ def publish(env=os.environ):
         ident=dict(repo_id=p.REPO,repo=r.REPO,ref='refs/heads/main',workflow=r.REPO+'/'+p.PATH+'@refs/heads/main',
                    build=p.GEN_BUILD,run=p.GEN_RUN,attempt=1)
         pin,_,_=ce.exact_pin(rd['ALFA_CANDIDATE_ONLY_PINS'],ident)
-        g,verify_old=ce.old_reader(rd,pin,reviewed_reader_build=permit['build'])
-        original=cv.ref(h.PRIVATE,pin.ref(),rd['PRIVATE_WITNESS_TOKEN'])
+        import candidate_only_pilot as old_p
+        if auto:
+            retained_pin,tip,reopen=retained
+            p.exact(pin.commitment(),retained_pin.commitment())
+            p.exact(p.tip_commitment(tip),permit['genesis_tip_commitment'])
+            p.need(callable(reopen))
+            # Fresh read-only transport, same normal TTL, same closure-bound
+            # immutable archive verification; not a caller-supplied cache.
+            g,verify_old=reopen()
+            original=cv.ref(h.PRIVATE,pin.ref(),rd['PRIVATE_WITNESS_TOKEN'])
+            p.exact(original,tip['head'])
+            def verify_original():
+                return r.check_original_bytes(g,tip,pin,old_p)
+            manifest=verify_original()
+        else:
+            g,verify_old=ce.old_reader(rd,pin,reviewed_reader_build=permit['build'])
+            original=cv.ref(h.PRIVATE,pin.ref(),rd['PRIVATE_WITNESS_TOKEN'])
+            cb=g._read_checked_leaf(original,old_p.PREFIX+pin.commitment()+'/control.json',False)[1]
+            manifest=r.digest(cb)
         # The genesis branch proof still binds actual original head and old control.
-        cb=g._read_checked_leaf(original,__import__('candidate_only_pilot').PREFIX+pin.commitment()+'/control.json',False)[1]
-        oldver=__import__('candidate_only_pilot').VERSION
-        p.exact(p.h([oldver,pin.commitment(),original,r.digest(cb)]),permit['genesis_ack'])
+        p.exact(p.h([old_p.VERSION,pin.commitment(),original,manifest]),permit['genesis_ack'])
         host=h.Host(public_token=env['PUBLIC_SOURCE_READ_TOKEN'],writer_token=env['PRIVATE_REF_TOKEN'],
             reader_token=env['PRIVATE_WITNESS_TOKEN'],writer_installation_id=int(env['WRITER_INSTALLATION_ID']),
             reader_installation_id=int(env['WITNESS_INSTALLATION_ID']),old_reader=g,verify_old=verify_old)
+        if auto:host.verify_original=verify_original
         public=r.Public(rd['PUBLIC_SOURCE_READ_TOKEN'],src.once)
         return commit_once(host,h,permit,plan,source,files,pin,original,observed,public,witness)
     except Exception as exc:p.stage_error(auto,stage,exc)

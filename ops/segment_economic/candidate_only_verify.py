@@ -80,7 +80,7 @@ def completed_source(pin,rec,env,*,get=ep.public_get,read_state=raw_state):
     validate_stage_v2(dec)
     # This is immutable readback under external ACK, not a newly issued OIDC proof.
     return e.VerifiedFrame(stage,e.digest(e.encoded(source)),False),source
-def verify_receipt(env,*,source_build,reviewed_reader_build=None):
+def verify_receipt(env,*,source_build,reviewed_reader_build=None,retain_reader=False):
     # Only verified callers may select an original build distinct from their read-only build.
     run_text=env.get('ALFA_CANDIDATE_ONLY_SOURCE_RUN_ID','');ack=env.get('ALFA_CANDIDATE_ONLY_ACK','')
     req(type(run_text) is str and re.fullmatch('[1-9][0-9]{0,15}',run_text) and e.oid(ack,64))
@@ -92,7 +92,12 @@ def verify_receipt(env,*,source_build,reviewed_reader_build=None):
     ce.permit_policy(env,pin,rid,completed=True)
     cfg=ep.sink.f.exact_config(env['ALFA_SEGMENT_EPOCH_PINS'])
     req(cfg['installation_id']==pin.installation_id and cfg['bot_id']==pin.actor_id and env.get('WITNESS_INSTALLATION_ID')==str(pin.installation_id))
-    g,old=(ce.old_reader(env,pin) if reviewed_reader_build is None else ce.old_reader(env,pin,reviewed_reader_build=reviewed_reader_build));h.check_old(pin,old())
+    if retain_reader:
+        req(reviewed_reader_build is not None)
+        g,old,reopen=ce.old_reader(env,pin,reviewed_reader_build=reviewed_reader_build,retain_reopen=True)
+    else:
+        g,old=(ce.old_reader(env,pin) if reviewed_reader_build is None else ce.old_reader(env,pin,reviewed_reader_build=reviewed_reader_build))
+    h.check_old(pin,old())
     pubtok=env['PUBLIC_SOURCE_READ_TOKEN'];rd=env['PRIVATE_WITNESS_TOKEN']
     req(ref(h.PUB,h.public_tag(pin),pubtok)==pin.build and ref(h.PRIVATE,h.OLD_REF,rd)==pin.old_head)
     head=ref(h.PRIVATE,pin.ref(),rd);parent,diff=g.commit_info(head)
@@ -112,6 +117,7 @@ def verify_receipt(env,*,source_build,reviewed_reader_build=None):
     req(status=='SOURCE_ONLY_PRIVATE_READBACK_PASS' and proof==ack and ref(h.PUB,h.public_tag(pin),pubtok)==pin.build)
     h.check_old(pin,old())
     req(ref(h.PRIVATE,pin.ref(),rd)==head)
+    if retain_reader:return proof,pin,source,proposal.manifest_sha256,g,reopen
     return proof,pin,source,proposal.manifest_sha256
 def verify(env=os.environ):
     verify_lane(env)
