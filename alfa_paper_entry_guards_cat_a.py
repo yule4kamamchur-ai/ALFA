@@ -38,7 +38,7 @@ class CatAGuardConfig:
     enable_exhausted_impulse_guard: bool = True
     # Separate opt-in switch: weaker historical contribution than the 3 core guards
     enable_relative_opposed_guard: bool = False
-    min_net_rr: float = APPROVED_MIN_NET_RR
+    min_net_rr: float | None = APPROVED_MIN_NET_RR
     max_local_move_atr: float = 2.50
     max_quote_age_ms: int = 120_000
     fallback_rt_cost_frac: float = 0.0013
@@ -269,7 +269,7 @@ def evaluate_entry_cat_a(
         net_rr = _num(rr_audit.get("net_rr_raw"))
         if net_rr is None:
             triggered.append("CAT_A_NET_RR_UNKNOWN")
-        elif net_rr < c.min_net_rr:
+        elif c.min_net_rr is not None and net_rr < c.min_net_rr:
             triggered.append("CAT_A_LOW_NET_RR")
 
     # 3. HTF neutral/uncertain guard (e.g. LTC SHORT h1_side=0 & m15_side=0)

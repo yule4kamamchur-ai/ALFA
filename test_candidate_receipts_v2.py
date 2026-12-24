@@ -173,7 +173,7 @@ class Tests(unittest.TestCase):
         finally:fixture.doCleanups()
     def high_lev_candidate(self,fixture,symbol='LINK_USDT',side=1,order='LIMIT'):
         c=fixture.candidate(symbol,side,order=order)
-        c.update(stop=100.-side*.7,risk=.7,tp=100.+side*2.7,rr=2.7/.7,
+        c.update(stop=100.-side*.7,risk=.7,tp=100.+side*2.35,rr=2.35/.7,
                  spread_cost_rate=0.,signal_event_key=symbol+':'+str(side)+':EVENT:9001',
                  model_schema='MEXC_V171_TEST',quote_ts=fixture.NOW,signal_known_ts=fixture.NOW-1000)
         c['contract_spec']['maxLeverage']=10
@@ -235,19 +235,19 @@ class Tests(unittest.TestCase):
         try:
             p,b=fixture.p,fixture.book
             c=self.high_lev_candidate(fixture)
-            c.update(stop=98.,risk=2.,tp=104.2,rr=2.1,spread_cost_rate=.001)
+            c.update(stop=98.,risk=2.,tp=108.,rr=4.,spread_cost_rate=.001)
             fixture.native_target(c)
             c['liquidation_metadata']['fields']['riskLimitCustom'][0]['maxLeverage']=10
             off=copy.deepcopy(c);before=copy.deepcopy(b)
             self.assertIsNone(p.size(off,b,primary_final=True))
-            self.assertEqual(off['alpha_execution_reason'],'ALFA_PRIMARY_NET_RR_LT_1_93')
+            self.assertEqual(off['alpha_execution_reason'],'ALFA_PRIMARY_NET_RR_GT_2_50')
             with patch.object(p,'_size_at_leverage',wraps=p._size_at_leverage) as sized:
                 z,r=self.actual_receipt(fixture,c)
                 self.assertEqual(sized.call_count,10)
             self.assertIsNone(z);self.assertEqual(c,off);self.assertEqual(b,before)
             self.assertEqual(r['outcome'],off['alpha_execution_reason'])
             self.assertGreaterEqual(r['funded']['net_tp'],10)
-            self.assertLess(r['funded']['net_rr'],1.93)
+            self.assertGreater(r['funded']['net_rr'],2.50)
             self.assertIsNone(r['liquidation']['status'])
             self.assertTrue(all(x is None for x in r['placement'].values()))
         finally:fixture.doCleanups()

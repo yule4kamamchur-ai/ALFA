@@ -84,6 +84,95 @@ class MarketBoundaryTests(unittest.TestCase):
                 ('TELEGRAM_TOKEN','GH_TOKEN','GITHUB_TOKEN','BZU_ALLOW_NEW_ENTRIES')))
 
 
+class DepthLastScheduleTests(unittest.TestCase):
+    """Fixed identical source values and clocks; no internet or extra requests."""
+    NOW=1800000000000
+
+    def test_same_input_full_native_and_primary_parallel_parity(self):
+        from collections import Counter
+        from copy import deepcopy
+        from threading import Lock
+        import mexc_multi_scanner as sc
+        import mexc_parallel_v164 as par
+        now=self.NOW
+        # Existing primary/parallel funding populations differ in the first
+        # open clock: the same raw response must not share completeness flags.
+        positions=[{'symbol':s,'phase':'OPEN','opened_ts':now-120000,'placed_ts':now-120000,
+                    'processed_until_ts':now-60000} for s in SYMBOLS if s!='BTC_USDT']
+        mem={'oil_active':{'symbol':'LINK_USDT','phase':'OPEN','opened_ts':now-86400000,
+                           'placed_ts':now-86400000,'processed_until_ts':now-60000,'model_schema':sc.MODEL_SCHEMA}}
+        totals=[]; snapshots=[]; books=[]; outputs=[]
+        for late in ('false','true'):
+            calls=[];lock=Lock()
+            def fetch(url):
+                with lock:calls.append(url)
+                if '/funding_rate/history' in url:
+                    # Includes exact quote cutoff; future events excluded.
+                    sym=parse_qs(urlsplit(url).query)['symbol'][0]
+                    return {'data':{'totalCount':40,'resultList':[
+                        {'symbol':sym,'settleTime':now-14400000,'fundingRate':.001},
+                        {'symbol':sym,'settleTime':now,'fundingRate':.002},
+                        {'symbol':sym,'settleTime':now+1,'fundingRate':.004}]}}
+                return fixture(url)
+            with patch.dict(os.environ), patch("time.time",return_value=now/1000), patch.object(par,'positions',return_value=positions):
+                a._paper_environment()
+                os.environ.pop('GITHUB_RUN_ID',None)
+                os.environ['ALFA_PRIMARY_DEPTH_LAST']=late
+                state=sc.run_scan(fetcher=fetch,now_ms=now,memory=deepcopy(mem),apply_locks=False,primary_profit=True)
+                self.assertEqual(state['health']['microstructure_schedule'],'DEPTH_LAST' if late=='true' else 'ORIGINAL')
+                funding=state['_v164_inputs']['LINK_USDT']['_v164_funding_fields']
+                self.assertFalse(funding['funding_history_incomplete'])
+                self.assertEqual([e['settleTime'] for e in funding['funding_events']],[now-14400000,now])
+                link=next(r for r in state['instruments'] if r['symbol']=='LINK_USDT')
+                self.assertTrue(link['funding_history_incomplete'])
+                self.assertEqual(link['funding_events'],funding['funding_events'])
+                fs=[i for i,u in enumerate(calls) if '/funding_rate/history' in u]
+                ds=[i for i,u in enumerate(calls) if '/depth/' in u]
+                self.assertEqual((len(fs),len(ds)),(7,7))
+                if late=='true':self.assertGreater(min(ds),max(fs))
+                else:self.assertLess(max(ds),min(fs))
+                self.assertEqual(sum('/deals/' in u for u in calls),7)
+                totals.append(Counter(calls))
+                # Only diagnostic latency is deliberately different; all
+                # candidate/flow/funding/quote data and clocks must be exact.
+                state['health'].pop('microstructure_schedule')
+                state['health']['timings']={}
+                snapshots.append(deepcopy(state))
+                root={};out=par.update(sc,root,state,state.pop('_v164_inputs'),state.pop('_v164_flow'),
+                    allow_new=True,primary_profit=True,allow_new_primary=True)
+                self.assertEqual(out['accounts']['V168_PROFIT_5_7']['mode'],'PAPER_SEPARATE_ACCOUNT')
+                books.append(root);outputs.append(out)
+        self.assertEqual(totals[0],totals[1])
+        self.assertEqual(snapshots[0],snapshots[1])
+        self.assertEqual(books[0],books[1])
+        self.assertEqual(outputs[0],outputs[1])
+
+    def test_denial_and_per_request_error_no_extra_microstructure(self):
+        from collections import Counter
+        import mexc_multi_scanner as sc
+        now=self.NOW
+        def run(late,deny=False,off=False):
+            calls=[]
+            def fetch(url):
+                calls.append(url)
+                if deny:raise HTTPError(url,403,'Forbidden',None,None)
+                if '/depth/LINK_USDT' in url or '/deals/SOL_USDT' in url:raise TimeoutError()
+                return fixture(url)
+            with patch.dict(os.environ),patch('time.time',return_value=now/1000):
+                a._paper_environment();os.environ['ALFA_PRIMARY_DEPTH_LAST']=late
+                if off:os.environ['BZU_V164_FLOW']='false'
+                state=sc.run_scan(fetcher=fetch,now_ms=now,primary_profit=True)
+            return Counter(calls),state
+        for deny,off in ((True,False),(False,True),(False,False)):
+            a0,s0=run('false',deny,off);a1,s1=run('true',deny,off)
+            self.assertEqual(a0,a1)
+            self.assertEqual(s0.get('_v164_flow'),s1.get('_v164_flow'))
+            if deny or off:self.assertFalse(any('/depth/' in u or '/deals/' in u for u in a1))
+            else:
+                self.assertEqual(s1['_v164_flow']['LINK_USDT']['depth_error'],'TimeoutError')
+                self.assertEqual(s1['_v164_flow']['SOL_USDT']['deals_error'],'TimeoutError')
+
+
 class RuntimeTests(unittest.TestCase):
     def test_foreign_state_is_not_bootstrapped(self):
         with TemporaryDirectory() as tmp:
@@ -410,7 +499,14 @@ class TwoRiskSlotsTests(unittest.TestCase):
 
     def floor_candidate(self,*args,**kw):
         c=self.candidate(*args,**kw)
-        c.update(tp=c['entry']+c['side']*c['risk']*3.99,rr=3.99,spread_cost_rate=0.)
+        c.update(tp=c['entry']+c['side']*c['risk']*2.90,rr=2.90,spread_cost_rate=0.)
+        return self.native_target(c)
+
+    def second_floor_candidate(self,symbol,side=-1,order='LIMIT',score=8):
+        # Same portfolio test; larger natural stop/target distances in this
+        # synthetic second candidate keep the TP floor feasible at RR <=2.50.
+        c=self.candidate(symbol,side,order,score)
+        c.update(stop=c['entry']-side*3.,risk=3.,tp=c['entry']+side*3.*2.75,rr=2.75,spread_cost_rate=0.)
         return self.native_target(c)
 
     def put(self, c, phase='OPEN', sizing=None):
@@ -506,7 +602,7 @@ class TwoRiskSlotsTests(unittest.TestCase):
         p,b=self.p,self.book
         candidates=[self.floor_candidate('LINK_USDT',score=10),
                     self.floor_candidate('LINK_USDT',score=9),
-                    self.floor_candidate('SOL_USDT',-1,order='LIMIT',score=8),
+                    self.second_floor_candidate('SOL_USDT',-1,order='LIMIT',score=8),
                     self.floor_candidate('NEAR_USDT',score=7)]
         from copy import deepcopy
         # Preserve the original fixed-5 scenario, then document the changed
@@ -539,7 +635,7 @@ class TwoRiskSlotsTests(unittest.TestCase):
         p,b=self.p,self.book
         candidates=[self.floor_candidate('LINK_USDT',score=10),
                     self.floor_candidate('LINK_USDT',score=9),
-                    self.floor_candidate('SOL_USDT',-1,order='LIMIT',score=8),
+                    self.second_floor_candidate('SOL_USDT',-1,order='LIMIT',score=8),
                     self.floor_candidate('NEAR_USDT',score=7)]
         second=candidates[2]
         second['contract_spec']['maxLeverage']=10
@@ -573,7 +669,7 @@ class TwoRiskSlotsTests(unittest.TestCase):
         # Fresh proof and placement must use the same book clock after 07:00.
         # A second low-collateral order is possible with a venue-supported L10.
         self.NOW=ts(7);b['_v168_asof']=self.NOW
-        candidates=[self.floor_candidate('LINK_USDT',score=10), self.floor_candidate('SOL_USDT',-1,order='LIMIT',score=8)]
+        candidates=[self.floor_candidate('LINK_USDT',score=10), self.second_floor_candidate('SOL_USDT',-1,order='LIMIT',score=8)]
         second=candidates[1];second['contract_spec']['maxLeverage']=10
         fields=second['liquidation_metadata']['fields']
         fields['maxLeverage']=10;fields['riskLimitCustom'][0]['maxLeverage']=10
@@ -881,7 +977,7 @@ class TwoRiskSlotsTests(unittest.TestCase):
         import alfa_target10 as t
         p=self.p;c=self.target10_apt();c['order_type']='MARKET'
         # This observer-isolation fixture requires an admissible funded primary plan.
-        c.update(tp=c['entry']-3.99*c['risk'],rr=3.99);self.native_target(c)
+        c.update(tp=c['entry']-2.85*c['risk'],rr=2.85);self.native_target(c)
         c['sizing']=p.size(c,self.book);self.assertIsNotNone(c['sizing'])
         results=[]
         for mode in ('false','true'):
@@ -1024,18 +1120,49 @@ class TwoRiskSlotsTests(unittest.TestCase):
         self.assertEqual(b,prior)
         self.assertIs(b[p.slot(existing['symbol'])+'_active'],existing)
 
-    def test_primary_adaptive_low_net_rr_and_dynamic_hold(self):
+    def test_primary_adaptive_no_fixed_min_and_dynamic_hold(self):
         p,b=self.p,self.book
         c=self.candidate('LINK_USDT');c.update(tp=104.2,rr=2.1,spread_cost_rate=.001);self.native_target(c)
         preliminary=p.size(c,b)
         self.assertIsNotNone(preliminary)
         self.assertGreaterEqual(preliminary['v168_net_tp_usd'],10.)
         self.assertLess(preliminary['v168_net_rr_usd'],1.93)
-        self.assertIsNone(p.size(c,b,primary_final=True))
-        self.assertEqual(c['alpha_execution_reason'],'ALFA_PRIMARY_NET_RR_LT_1_93')
+        funded=p.size(c,b,primary_final=True)
+        self.assertIsNotNone(funded,c.get('alpha_execution_reason'))
+        self.assertLess(funded['v168_net_rr_usd'],1.93)
+        self.assertGreaterEqual(funded['v168_net_tp_usd'],10.)
+        self.assertLessEqual(funded['v168_net_rr_usd'],2.50)
+        high=self.candidate('LINK_USDT');high.update(tp=108.,rr=4.,spread_cost_rate=0.);self.native_target(high)
+        self.assertIsNone(p.size(high,b,primary_final=True))
+        self.assertEqual(high['alpha_execution_reason'],'ALFA_PRIMARY_NET_RR_GT_2_50')
         c=self.floor_candidate('LINK_USDT',order='LIMIT');c['v177_two_step_limit']=True
         self.assertIsNone(p.size(c,b,primary_final=True))
         self.assertEqual(c['alpha_execution_reason'],'ALFA_PRIMARY_DYNAMIC_LIMIT_NET_TP_UNVERIFIED')
+
+    def test_primary_net_rr_cap_exact_unrounded_and_unknown(self):
+        p=self.p
+        for loss,gain,reason in [(7.5,10.,None),(7.5,11.9,None),(5.,12.5,None),
+                                 (5.,12.5000001,'ALFA_PRIMARY_NET_RR_GT_2_50'),
+                                 (0.,12.,'ALFA_PRIMARY_NET_RR_UNKNOWN'),
+                                 (True,10.,'ALFA_PRIMARY_NET_RR_UNKNOWN'),
+                                 (4.,float('nan'),'ALFA_PRIMARY_NET_RR_UNKNOWN')]:
+            with self.subTest(loss=loss,gain=gain):
+                self.assertEqual(p._primary_final_rr_reason(loss,gain),reason)
+
+    def test_primary_gross_rr_exact_unrounded_geometry(self):
+        p=self.p
+        for side in (-1,1):
+            self.assertIsNone(p._primary_final_gross_reason(100.,100.-side*2.,100.+side*4.,side))
+            self.assertEqual(p._primary_final_gross_reason(100.,100.-side*2.,100.+side*3.999998,side),'ALFA_PRIMARY_GROSS_RR_LT_2_00')
+        self.assertEqual(p._primary_final_gross_reason(100,100,105,1),'ALFA_PRIMARY_GROSS_RR_UNKNOWN')
+
+    def test_depth_target_age_count_exact(self):
+        p=self.p;counts={'threshold_ms':2000,'targets':0,'fresh':0,'stale':0,'unknown':0,'max_age_ms':None}
+        p._observe_depth_target(counts,{'depth_ts':1000,'depth_received_ts':1100},3000)
+        p._observe_depth_target(counts,{'depth_ts':1000,'depth_received_ts':1100},3001)
+        p._observe_depth_target(counts,{'depth_ts':1000,'depth_received_ts':4000},3000)
+        p._observe_depth_target(counts,{},3000)
+        self.assertEqual(counts,{'threshold_ms':2000,'targets':4,'fresh':1,'stale':1,'unknown':2,'max_age_ms':2001})
 
     def test_native_target_provenance_no_money_driven_extension(self):
         from copy import deepcopy

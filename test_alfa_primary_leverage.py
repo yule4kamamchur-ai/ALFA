@@ -19,7 +19,7 @@ class PrimaryAdaptiveLeverageTests(unittest.TestCase):
 
     def candidate(self,sym='LINK_USDT',side=1,order='LIMIT',maxlev=10):
         c=self.fx.candidate(sym,side,order=order)
-        c.update(stop=100.-side*.7,risk=.7,tp=100.+side*2.7,rr=2.7/.7,
+        c.update(stop=100.-side*.7,risk=.7,tp=100.+side*2.35,rr=2.35/.7,
             spread_cost_rate=0.)
         c['contract_spec']['maxLeverage']=maxlev
         self.fx.native_target(c)
@@ -36,6 +36,7 @@ class PrimaryAdaptiveLeverageTests(unittest.TestCase):
         self.assertLessEqual(z['v168_leverage'],10)
         self.assertGreaterEqual(z['v168_net_tp_usd'],10)
         self.assertGreaterEqual(z['v168_net_rr_usd'],1.93)
+        self.assertLessEqual(z['v168_net_rr_usd'],2.5)
         self.assertLessEqual(z['portfolio_reserved_risk_usd'],7.5)
         self.assertLessEqual(z['v168_reserved_margin_usd'],100)
         self.assertGreater(z['primary_liquidation_proof']['cushion_usdt'],0)
@@ -125,6 +126,32 @@ class PrimaryAdaptiveLeverageTests(unittest.TestCase):
         self.assertTrue(p._valid_primary_leverage_record(a,a['sizing']))
         self.assertAlmostEqual(p.exposure(a,self.now+86400000)[0],z['portfolio_reserved_risk_usd'])
 
+    def test_rr_policy_bound_to_historical_receipt_not_current_cap(self):
+        c=self.candidate()
+        # Old approved 1.93+ no-max receipt geometry, built as a non-admitted
+        # synthetic sizing preview only; never submitted or persisted.
+        c.update(tp=c['entry']+2.7,rr=2.7/.7)
+        self.fx.native_target(c)
+        c['liquidation_metadata']['fields']['riskLimitCustom'][0]['maxLeverage']=10
+        z=p.size(c,self.book)
+        self.assertIsNotNone(z,c.get('alpha_execution_reason'))
+        self.assertGreater(z['v168_net_rr_usd'],2.5)
+        a=self.fx.put(c,'PENDING_LIMIT',sizing=z);a['placed_ts']=self.now
+        self.assertFalse(p._valid_primary_leverage_record(a,a['sizing']))
+        w=a['sizing']['primary_leverage_witness']
+        self.assertEqual(w['max_net_rr'],2.5)
+        self.assertEqual(w['min_gross_rr'],2.)
+        w.pop('max_net_rr');w.pop('min_gross_rr')
+        a['sizing']['primary_leverage_witness_sha256']=p._leverage_witness_digest(w)
+        self.assertTrue(p._valid_primary_leverage_record(a,a['sizing']))
+        before=copy.deepcopy(a)
+        self.assertTrue(p._valid_primary_leverage_record(a,a['sizing']))
+        self.assertEqual(a,before)
+        for bad in (1.93,2.5000001,True,'2.50'):
+            x=copy.deepcopy(a);w=x['sizing']['primary_leverage_witness'];w['max_net_rr']=bad;w['min_gross_rr']=2.
+            x['sizing']['primary_leverage_witness_sha256']=p._leverage_witness_digest(w)
+            self.assertFalse(p._valid_primary_leverage_record(x,x['sizing']))
+
     def test_protected_high_leverage_releases_risk_not_margin_and_loss_of_confirmation(self):
         c=self.candidate()
         z=p.size(c,self.book,primary_final=True)
@@ -176,6 +203,7 @@ class PrimaryAdaptiveLeverageTests(unittest.TestCase):
         w=p.size(market,self.book,primary_final=True)
         self.assertGreater(w['contracts'],500)
         self.assertGreaterEqual(w['v168_net_rr_usd'],1.93)
+        self.assertLessEqual(w['v168_net_rr_usd'],2.5)
 
     def test_frozen_ordi_legacy_reservation_unchanged(self):
         # Persisted 16:57, 3d5614ca..., immutable PAPER pending math; fixture only.
