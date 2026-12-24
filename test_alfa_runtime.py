@@ -572,7 +572,7 @@ class TwoRiskSlotsTests(unittest.TestCase):
 
     def second_floor_candidate(self,symbol,side=-1,order='LIMIT',score=8):
         # Same portfolio test; larger natural stop/target distances in this
-        # synthetic second candidate keep the TP floor feasible at RR <=2.50.
+        # synthetic second candidate keeps the TP floor feasible with native geometry.
         c=self.candidate(symbol,side,order,score)
         c.update(stop=c['entry']-side*3.,risk=3.,tp=c['entry']+side*3.*2.75,rr=2.75,spread_cost_rate=0.)
         return self.native_target(c)
@@ -1199,18 +1199,29 @@ class TwoRiskSlotsTests(unittest.TestCase):
         self.assertIsNotNone(funded,c.get('alpha_execution_reason'))
         self.assertLess(funded['v168_net_rr_usd'],1.93)
         self.assertGreaterEqual(funded['v168_net_tp_usd'],10.)
-        self.assertLessEqual(funded['v168_net_rr_usd'],2.50)
+        self.assertLessEqual(funded['v168_net_rr_usd'],5.00)
         high=self.candidate('LINK_USDT');high.update(tp=108.,rr=4.,spread_cost_rate=0.);self.native_target(high)
-        self.assertIsNone(p.size(high,b,primary_final=True))
-        self.assertEqual(high['alpha_execution_reason'],'ALFA_PRIMARY_NET_RR_GT_2_50')
+        higher=p.size(high,b,primary_final=True)
+        self.assertIsNotNone(higher,high.get('alpha_execution_reason'))
+        self.assertGreater(higher['v168_net_rr_usd'],2.50)
+        self.assertLessEqual(higher['v168_net_rr_usd'],5.00)
+        self.assertGreaterEqual(higher['v168_net_tp_usd'],10.)
+        self.assertLessEqual(higher['portfolio_reserved_risk_usd'],7.5)
+        for order in ('MARKET','LIMIT'):
+            excess=self.candidate('LINK_USDT',order=order)
+            excess.update(tp=116.,rr=8.,spread_cost_rate=0.,target_kind='V1684_CONFIRMED_ZONE',
+                model_schema=p.potential_schema('SMC_ORDER_BLOCK','EXT_80'))
+            self.native_target(excess)
+            self.assertIsNone(p.size(excess,b,primary_final=True))
+            self.assertEqual(excess['alpha_execution_reason'],'ALFA_PRIMARY_NET_RR_GT_5_00')
         c=self.floor_candidate('LINK_USDT',order='LIMIT');c['v177_two_step_limit']=True
         self.assertIsNone(p.size(c,b,primary_final=True))
         self.assertEqual(c['alpha_execution_reason'],'ALFA_PRIMARY_DYNAMIC_LIMIT_NET_TP_UNVERIFIED')
 
     def test_primary_net_rr_cap_exact_unrounded_and_unknown(self):
         p=self.p
-        for loss,gain,reason in [(7.5,10.,None),(7.5,11.9,None),(5.,12.5,None),
-                                 (5.,12.5000001,'ALFA_PRIMARY_NET_RR_GT_2_50'),
+        for loss,gain,reason in [(7.5,10.,None),(7.5,11.9,None),(5.,12.5,None),(5.,12.5000001,None),(5.,25.,None),
+                                 (5.,25.0000001,'ALFA_PRIMARY_NET_RR_GT_5_00'),
                                  (0.,12.,'ALFA_PRIMARY_NET_RR_UNKNOWN'),
                                  (True,10.,'ALFA_PRIMARY_NET_RR_UNKNOWN'),
                                  (4.,float('nan'),'ALFA_PRIMARY_NET_RR_UNKNOWN')]:

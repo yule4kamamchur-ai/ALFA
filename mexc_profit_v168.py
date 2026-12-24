@@ -278,7 +278,8 @@ TRADE_RISK=PORTFOLIO_RISK/MAX_UNPROTECTED
 ALLOCATION_POLICY='ALFA_TWO_RISK_SLOTS_V1'
 CAPITAL_KEY='v172_capital' 
 PRIMARY_MIN_NET_TP=10.  # Mandatory funded-position floor, independent of experimental margin pilot.
-PRIMARY_MAX_NET_RR=2.50
+PRIMARY_MAX_NET_RR=5.00
+PRIMARY_LEGACY_MAX_NET_RR=2.50
 PRIMARY_MIN_GROSS_RR=2.00
 
 def _primary_final_gross_reason(entry,stop,tp,side):
@@ -294,7 +295,7 @@ def _primary_final_rr_reason(planned,net_tp):
         return 'ALFA_PRIMARY_NET_RR_UNKNOWN'
     rr=net_tp/planned
     if not math.isfinite(rr) or rr<=0:return 'ALFA_PRIMARY_NET_RR_UNKNOWN'
-    return 'ALFA_PRIMARY_NET_RR_GT_2_50' if rr>PRIMARY_MAX_NET_RR else None
+    return 'ALFA_PRIMARY_NET_RR_GT_5_00' if rr>PRIMARY_MAX_NET_RR else None
 
 def _observe_depth_target(counts, snapshot, actual_ms, *, symbol=None, nominal_ms=None):
     """Strict 2s aggregate and same-observation per-symbol age decomposition.
@@ -479,7 +480,7 @@ def _valid_primary_leverage_record(a,z):
         if type(lev) is not int or not 1<=lev<=PRIMARY_MAX_LEVERAGE or type(w) is not dict or type(proof) is not dict:return False
         legacy_keys={'policy','selected_leverage','verified_ts','candidate','quantity','funding_reserve_rate','admission'}
         if set(w)==legacy_keys:legacy_rr=True
-        elif set(w)==legacy_keys|{'max_net_rr','min_gross_rr'} and type(w['max_net_rr']) in (int,float) and w['max_net_rr']==PRIMARY_MAX_NET_RR and type(w['min_gross_rr']) in (int,float) and w['min_gross_rr']==PRIMARY_MIN_GROSS_RR:legacy_rr=False
+        elif set(w)==legacy_keys|{'max_net_rr','min_gross_rr'} and type(w['max_net_rr']) in (int,float) and w['max_net_rr'] in (PRIMARY_LEGACY_MAX_NET_RR,PRIMARY_MAX_NET_RR) and type(w['min_gross_rr']) in (int,float) and w['min_gross_rr']==PRIMARY_MIN_GROSS_RR:legacy_rr=False
         else:return False
         if w['policy']!=PRIMARY_LEVERAGE_POLICY or type(w['selected_leverage']) is not int or w['selected_leverage']!=lev:return False
         if z['primary_leverage_witness_sha256']!=_leverage_witness_digest(w):return False
@@ -520,7 +521,8 @@ def _valid_primary_leverage_record(a,z):
         if not (0<planned<=TRADE_RISK+1e-8 and net_tp>=PRIMARY_MIN_NET_TP and 0<reserved_margin<=PRIMARY_ADAPTIVE_MARGIN+1e-8):return False
         if legacy_rr:
             if net_tp/planned<cat_a.APPROVED_MIN_NET_RR:return False
-        elif _primary_final_gross_reason(e,sl,tp,side) or _primary_final_rr_reason(planned,net_tp):return False
+        elif (_primary_final_gross_reason(e,sl,tp,side) or not math.isfinite(net_tp/planned)
+                or not 0<net_tp/planned<=w['max_net_rr']):return False
         ledger_checks=(('contracts',q),('contract_size',cs),('contract_step',step),('position_usdt',notional),
             ('risk_usd',raw_risk),('target_profit_usd',raw_tp),('portfolio_reserved_risk_usd',planned),
             ('v168_margin_usd',margin),('v168_reserved_margin_usd',reserved_margin),
@@ -764,7 +766,7 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
     reasons=list(failures.values())
     # A real cost/geometry pass with unknown liquidation inputs is never
     # described as a quantity/floor failure. Preserve the precise reason.
-    for reason in (liquidation.UNKNOWN,liquidation.RISK,'ALFA_PRIMARY_GROSS_RR_UNKNOWN','ALFA_PRIMARY_GROSS_RR_LT_2_00','ALFA_PRIMARY_NET_RR_UNKNOWN','ALFA_PRIMARY_NET_RR_GT_2_50','ALFA_PRIMARY_NET_RR_LT_1_93'):
+    for reason in (liquidation.UNKNOWN,liquidation.RISK,'ALFA_PRIMARY_GROSS_RR_UNKNOWN','ALFA_PRIMARY_GROSS_RR_LT_2_00','ALFA_PRIMARY_NET_RR_UNKNOWN','ALFA_PRIMARY_NET_RR_GT_5_00','ALFA_PRIMARY_NET_RR_GT_2_50','ALFA_PRIMARY_NET_RR_LT_1_93'):
         if reason in reasons:
             c['alpha_execution_reason']=reason
             if observe_final:
