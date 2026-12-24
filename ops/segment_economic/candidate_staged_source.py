@@ -202,6 +202,39 @@ def eligible_source(public,permit,run_id,run_number):
     return run,rows
 
 
+def current_source_job(public,run,job_id,now):
+    """Strict in-progress paper job reader, NOT the completed-job normalizer.
+    The provider completion clock MUST be null only in this active branch.
+    Reconcile exact detail with exact run/attempt jobs listing and persist
+    success before the stage writer may inspect/consume a new reservation.
+    """
+    p.num(job_id)
+    p.run(run,run_id=run['id'],number=run['number'],build=run['build'],
+          workflow=p.WORKFLOW,path=p.PATH,completed=False)
+    persist='Persist only after a successful, explicitly requested cycle'
+    def normalize(raw):
+        p.need(type(raw) is dict and type(raw.get('steps')) is list)
+        for k,v in dict(id=job_id,run_id=run['id'],run_attempt=1,head_sha=run['build'],
+                        name='paper',status='in_progress',conclusion=None,completed_at=None).items():
+            p.need(k in raw);p.exact(raw[k],v)
+        started=r.utc(raw['started_at']);p.need(run['created']<=started<=now)
+        steps=[dict(name=x['name'],status=x['status'],conclusion=x['conclusion']) for x in raw['steps']]
+        names=[x['name'] for x in steps];p.need(all(type(x) is str for x in names) and len(set(names))==len(names))
+        p.exact([x for x in steps if x['name']==persist],
+                [dict(name=persist,status='completed',conclusion='success')])
+        p.exact([x for x in steps if x['name']==s.STAGE_STEP],
+                [dict(name=s.STAGE_STEP,status='in_progress',conclusion=None)])
+        p.need(names.index(persist)<names.index(s.STAGE_STEP))
+        return dict(id=job_id,run_id=run['id'],attempt=1,build=run['build'],name='paper',
+                    status='in_progress',conclusion=None,started=started,
+                    persist_step=steps[names.index(persist)],stage_step=steps[names.index(s.STAGE_STEP)])
+    listing=public.get('/actions/runs/'+str(run['id'])+'/attempts/1/jobs?per_page=100')
+    p.need(type(listing['total_count']) is int and 0<listing['total_count']==len(listing['jobs'])<=100)
+    rows=[j for j in listing['jobs'] if j.get('name')=='paper'];p.need(len(rows)==1)
+    listed=normalize(rows[0]);actual=normalize(public.get('/actions/jobs/'+str(job_id)))
+    p.exact(listed,actual);return actual
+
+
 def stage_commit_once(host,h,permit,scope,frame,source,state_bytes,memory_bytes,old_pin,
                       genesis,public,run_number):
     """One stage-only create reservation + CAS on virgin private branch.
@@ -242,8 +275,7 @@ def stage_commit_once(host,h,permit,scope,frame,source,state_bytes,memory_bytes,
             prior_refs.append((pub0,priv0,ref0,head0))
         if ordinal>2:
             p.exact(source['parent'],prev_source)
-            current_job=public.job(source['job'])
-            for k,v in dict(run_id=run['id'],attempt=1,build=run['build'],name='paper',status='in_progress',conclusion=None).items():p.exact(current_job[k],v)
+            current_job=current_source_job(public,run,source['job'],now)
             p.need(prior_manifest['known']<manifest['known'] and prior_manifest['captured']<manifest['captured'] and
                    prior_job['completed']<=current_job['started'])
         else:
