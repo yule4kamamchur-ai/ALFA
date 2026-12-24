@@ -235,19 +235,20 @@ class Tests(unittest.TestCase):
         try:
             p,b=fixture.p,fixture.book
             c=self.high_lev_candidate(fixture)
-            c.update(stop=98.,risk=2.,tp=108.,rr=4.,spread_cost_rate=.001)
+            c.update(stop=98.,risk=2.,tp=116.,rr=8.,spread_cost_rate=.001,
+                target_kind='V1684_CONFIRMED_ZONE',model_schema=p.potential_schema('SMC_ORDER_BLOCK','EXT_80'))
             fixture.native_target(c)
             c['liquidation_metadata']['fields']['riskLimitCustom'][0]['maxLeverage']=10
             off=copy.deepcopy(c);before=copy.deepcopy(b)
             self.assertIsNone(p.size(off,b,primary_final=True))
-            self.assertEqual(off['alpha_execution_reason'],'ALFA_PRIMARY_NET_RR_GT_2_50')
+            self.assertEqual(off['alpha_execution_reason'],'ALFA_PRIMARY_NET_RR_GT_5_00')
             with patch.object(p,'_size_at_leverage',wraps=p._size_at_leverage) as sized:
                 z,r=self.actual_receipt(fixture,c)
                 self.assertEqual(sized.call_count,10)
             self.assertIsNone(z);self.assertEqual(c,off);self.assertEqual(b,before)
             self.assertEqual(r['outcome'],off['alpha_execution_reason'])
             self.assertGreaterEqual(r['funded']['net_tp'],10)
-            self.assertGreater(r['funded']['net_rr'],2.50)
+            self.assertGreater(r['funded']['net_rr'],5.00)
             self.assertIsNone(r['liquidation']['status'])
             self.assertTrue(all(x is None for x in r['placement'].values()))
         finally:fixture.doCleanups()
