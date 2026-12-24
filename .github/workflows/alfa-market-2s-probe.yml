@@ -1,0 +1,86 @@
+name: ALFA isolated public market 2s diagnostic (manual only)
+on:
+  workflow_dispatch:
+    inputs:
+      approve_probe:
+        type: boolean
+        required: true
+        default: false
+      reviewed_sha:
+        type: string
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: alfa-public-market-2s-manual
+  cancel-in-progress: false
+jobs:
+  probe:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'yule4kamamchur-ai/ALFA' &&
+      github.repository_id == '1503999681' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == 1 && github.actor_id == '286479969' &&
+      github.triggering_actor == github.actor && github.sha == inputs.reviewed_sha &&
+      github.workflow_sha == inputs.reviewed_sha &&
+      inputs.approve_probe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify reviewed commit and exact isolated source
+        env:
+          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ && "$REVIEWED_SHA" == "$GITHUB_SHA" ]]
+          [[ "$GITHUB_WORKFLOW_SHA" == "$REVIEWED_SHA" ]]
+          [[ "$(git rev-parse HEAD)" == "$REVIEWED_SHA" ]]
+          printf '%s\n' '0c5614e2aa68b94ce083c52053bc2030dac7ffe4fc2d27e9270edbf3a05e9025  ops/market_probe_2s.py' 'ea6735d8767f841d0b66b49dc1c2a9694a24200fd8b78ea24dc518b2b73ffe76  test_alfa_market_probe_2s.py' | sha256sum -c -
+      - name: One bounded public read, aggregate clock evidence only
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! result="$(timeout --signal=KILL 12s /usr/bin/python3 -B -m ops.market_probe_2s --probe)"; then
+            printf '%s\n' '{"status":"UNKNOWN","reason":"PROBE_PROCESS_FAILED_OR_TIMED_OUT","accepted":0}'
+            exit 2
+          fi
+          printf '%s' "$result" | /usr/bin/python3 -I -B -c '
+          import collections, json, re, sys
+          x=json.load(sys.stdin)
+          n=x.get("accepted")
+          s=x.get("samples")
+          if (type(n) is not int or not 0<=n<=3 or type(s) is not list or len(s)!=n
+              or x.get("status") not in ("REST_SYSTEM_CLOCK_3_OF_3_ONLY","UNKNOWN")
+              or x.get("stream_continuity")!="UNKNOWN" or x.get("execution")!="UNKNOWN"):
+              raise SystemExit("INVALID_DIAGNOSTIC_OUTPUT")
+          keys=("system_timestamp_ms","receive_complete_ms","apply_ms")
+          if any(type(r.get(k)) is not int for r in s for k in keys):
+              raise SystemExit("INVALID_CLOCK_OUTPUT")
+          ts=[[r[k] for k in keys] for r in s]
+          ages=[a-t for t,_,a in ts]
+          if any(not t<=r<=a for t,r,a in ts):
+              raise SystemExit("INVALID_CLOCK_ORDER")
+          gaps=[b[i]-a[i] for a,b in zip(ts,ts[1:]) for i in range(3)]
+          if (any(not 0<=v<=2000 for v in ages) or any(not 0<v<=2000 for v in gaps)
+              or any(r.get("unit")!="DISPLAYED_CONTRACTS_NOT_FILL" for r in s)
+              or (x["status"]=="REST_SYSTEM_CLOCK_3_OF_3_ONLY")!=(n==3)):
+              raise SystemExit("INVALID_DIAGNOSTIC_EVIDENCE")
+          kinds=collections.Counter(r.get("ticker",{}).get("status") for r in s)
+          if set(kinds)-{"OBSERVED_TRADE_CLOCK","STALE_TRADE_CLOCK","UNKNOWN"}:
+              raise SystemExit("INVALID_TICKER_CLOCK")
+          reason=x.get("reason")
+          if reason is not None and (type(reason) is not str or re.fullmatch(r"[A-Za-z0-9_]{1,100}",reason) is None):
+              reason="UNCLASSIFIED"
+          print(json.dumps({"status":x["status"],"reason":reason,"accepted":n,
+                            "rest_system_receive_apply_ms":ts,"max_age_ms":max(ages,default=None),
+                            "max_observation_gap_ms":max(gaps,default=None),"ticker_clock_counts":dict(kinds),
+                            "displayed_bbo_samples":n,"stream_continuity":"UNKNOWN","execution":"UNKNOWN",
+                            "matching_engine_clock":"UNKNOWN","mark_clock":"UNKNOWN","volume_clock":"UNKNOWN"},
+                            sort_keys=True,allow_nan=False))
+          sys.exit(0 if n==3 else 2)
+          '
