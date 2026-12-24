@@ -136,6 +136,8 @@ jobs:
           ALFA_STAGED_DNA_PRE_CAP_APPROVED_BUILD: ${{ vars.ALFA_STAGED_DNA_PRE_CAP_APPROVED_BUILD }}
           ALFA_STAGED_TARGET_SOURCE_CAPTURE: ${{ steps.staged_permit.outcome == 'success' && steps.staged_permit.outputs.eligible == 'true' && vars.ALFA_STAGED_MARKET_RECEIPTS_MODE == 'true' && vars.ALFA_STAGED_MARKET_RECEIPTS_APPROVED_BUILD == github.sha && vars.ALFA_STAGED_APPROVED_BUILD == github.sha && vars.ALFA_STAGED_TARGET_SOURCE_MODE == 'true' && vars.ALFA_STAGED_TARGET_SOURCE_APPROVED_BUILD == github.sha }}
           ALFA_STAGED_TARGET_SOURCE_APPROVED_BUILD: ${{ vars.ALFA_STAGED_TARGET_SOURCE_APPROVED_BUILD }}
+          ALFA_STAGED_DEPTH_RECEIPTS_CAPTURE: ${{ steps.staged_permit.outcome == 'success' && steps.staged_permit.outputs.eligible == 'true' && vars.ALFA_STAGED_MARKET_RECEIPTS_MODE == 'true' && vars.ALFA_STAGED_MARKET_RECEIPTS_APPROVED_BUILD == github.sha && vars.ALFA_STAGED_APPROVED_BUILD == github.sha && vars.ALFA_STAGED_DEPTH_RECEIPTS_MODE == 'true' && vars.ALFA_STAGED_DEPTH_RECEIPTS_APPROVED_BUILD == github.sha }}
+          ALFA_STAGED_DEPTH_RECEIPTS_APPROVED_BUILD: ${{ vars.ALFA_STAGED_DEPTH_RECEIPTS_APPROVED_BUILD }}
           ALFA_CANDIDATE_AUTO_CAPTURE: ${{ steps.auto_permit.outcome == 'success' && steps.auto_permit.outputs.eligible == 'true' }}
           ALFA_CANDIDATE_AUTO_APPROVED_BUILD: ${{ vars.ALFA_CANDIDATE_AUTO_APPROVED_BUILD }}
           ALFA_CANDIDATE_ONLY_REQUESTED: ${{ inputs.candidate_only_v2 }}

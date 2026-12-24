@@ -46,16 +46,43 @@ def parse_deals(payload,received):
 
 def collect(symbols,base,fetcher,clock=lambda:int(time.time()*1000)):
     result={s:{} for s in symbols}
+    # An explicitly opted-in private observer is carried across the existing workers.
+    # This never adds a request or changes the native parser/result.
+    try:
+        from alfa_depth_receipt_provenance import active
+        depth=active()
+    except Exception:
+        depth=None
+    def witness(method,*args):
+        if depth is None:return None
+        try:return getattr(depth,method)(*args)
+        except Exception:
+            try:depth.failed=True
+            except Exception:pass
+            return None
     # Two batches and conservative depth spacing. Caller HTTP limiter also paces all requests.
-    def request(sym,kind):
+    def request(sym,kind,queued=None):
         url=f'{base}/api/v1/contract/{kind}/{sym}?limit={10 if kind=="depth" else 100}'
         try:
+            started=witness('stamp') if kind=='depth' and depth is not None else None
             data=fetcher(url);received=clock()
-            return (parse_depth if kind=='depth' else parse_deals)(data,received)
+            decoded=witness('stamp') if kind=='depth' and depth is not None else None
+            parsed=(parse_depth if kind=='depth' else parse_deals)(data,received)
+            if kind=='depth' and depth is not None:
+                known=witness('stamp')
+                witness('note',sym,url,data,parsed,queued,started,decoded,known)
+            return parsed
         except Exception as exc:return {kind+'_error':type(exc).__name__}
     with ThreadPoolExecutor(max_workers=7) as pool:
-        fs={pool.submit(request,s,k):s for k in ('depth','deals') for s in symbols}
-        for f in as_completed(fs):result[fs[f]].update(f.result())
+        fs={}
+        for k in ('depth','deals'):
+            for s in symbols:
+                queued=witness('stamp') if k=='depth' and depth is not None else None
+                fs[pool.submit(request,s,k,queued)]=(s,k)
+        for f in as_completed(fs):
+            s,k=fs[f];parsed=f.result()
+            result[s].update(parsed)
+            if k=='depth' and depth is not None:witness('applied',s,parsed)
     return result
 
 def fresh(snapshot,now):
