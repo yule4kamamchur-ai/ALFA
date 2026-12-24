@@ -590,7 +590,12 @@ class PrivateStageWitness:
         except Exception:
             ticker = {}
         receipt = _safe(self.observer,self.observer.seal,feed,state)
-        return {**ticker, "bar_receipts_v1":receipt}
+        try:
+            from alfa_alt_target_receipt_provenance import seal as alt_seal
+            alt = alt_seal(self.observer,receipt)
+        except Exception:
+            alt = None
+        return {**ticker, "bar_receipts_v1":receipt, **({"alt_target_receipts_v1":alt} if alt is not None else {})}
 
 def capture_stage(capture_one, runner, args, kwargs, ident, *, ticker_witness=None, **capture_options):
     """Explicit private integration adapter; not called by default or any scheduler.

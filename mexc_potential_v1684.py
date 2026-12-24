@@ -3,6 +3,7 @@ Targets are observed price zones; historical analogues do not grant admission.
 """
 from __future__ import annotations
 import math
+import alfa_alt_target_receipt_provenance as alt_receipts
 from statistics import median
 from mexc_direction import closed_prefix, contiguous, scale
 from mexc_geometry import directional_round
@@ -33,17 +34,23 @@ def zones(c,series,now,smc_zones=()):
             if step==300000 and a and s*(p-(b.low if s==1 else b.high))<.25*a:continue
             # Historical crossings do not erase a price level after price returns behind it.
             crossed=any(s*((x.high if s==1 else x.low)-p)>tick for x in r[i+depth+1:])
-            levels.append((s*(p-e),step,not crossed))
+            raw=(s*(p-e),step,not crossed);levels.append(raw)
+            alt_receipts.pivot(c,raw,step,p,b.ts+step*(depth+1),around+r[i+depth+1:]+(r[-15:] if step==300000 else []))
     for zone in smc_zones:
         # Target the proximal edge of an opposing live supply/demand zone.
         if zone["side"]!=-s:continue
         p=zone["low"] if s==1 else zone["high"]
-        if s*(p-e)>tick:levels.append((s*(p-e),zone["step"],not zone["touches"]))
+        if s*(p-e)>tick:
+            raw=(s*(p-e),zone["step"],not zone["touches"]);levels.append(raw)
+            alt_receipts.zone_level(c,raw,zone)
     tol=max(2*tick,.12*d);out=[]
-    for distance,step,untouched in sorted(levels):
+    for raw in sorted(levels):
+        distance,step,untouched=raw
         if out and distance-out[-1]['distance']<=tol:
             out[-1]['strength']=max(out[-1]['strength'],step);out[-1]['touches']+=1;out[-1]['untouched']=out[-1]['untouched'] or untouched
-        else:out.append(dict(distance=distance,strength=step,touches=1,untouched=untouched))
+        else:
+            out.append(dict(distance=distance,strength=step,touches=1,untouched=untouched))
+            alt_receipts.representative(out[-1],raw)
     return out
 
 
@@ -67,6 +74,7 @@ def levels(c,series,now,smc_zones=()):
         if tp<=0 or s*(tp-e)<1.8*d-1e-9 or (c.get('target_kind')!='SMC_PLACEHOLDER' and abs(tp-c['tp'])<tick*.5) or not reachable(tp):continue
         kind=next((q['kind'] for q in smc_zones if q['side']==-s and abs((q['low'] if s==1 else q['high'])-tp)<=tick),None)
         out.append({**c,'tp':tp,'target_kind':'V1684_CONFIRMED_ZONE',**({'v1686_target_zone':kind} if kind else {}),**{'v1684_'+k:v for k,v in info(tp).items()}})
+        alt_receipts.target_level(out[-1],x)
     # Measured move from a real, closed pre-break range. Projection, not an
     # observed resistance level. Never increase the projection to meet $7.
     trig=c.get('v1688_trigger')
@@ -100,8 +108,10 @@ def features(c,series,now):
     if not contiguous(rows,300000,15):return None
     a=scale(rows)
     if a<=0:return None
-    return dict(version='ATR_ER_V1685',stop_atr=float(c['risk'])/a,target_atr=int(c['side'])*(float(c['tp'])-float(c['entry']))/a,
+    result=dict(version='ATR_ER_V1685',stop_atr=float(c['risk'])/a,target_atr=int(c['side'])*(float(c['tp'])-float(c['entry']))/a,
                 er=efficiency(rows),barriers=min(2,int(c.get('v168_barrier_count',c.get('v1684_barriers',0)))))
+    alt_receipts.features(c,rows,a,result)
+    return result
 
 
 def compatible_features(a,b):
