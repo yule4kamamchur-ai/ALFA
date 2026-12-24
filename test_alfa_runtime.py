@@ -84,6 +84,74 @@ class MarketBoundaryTests(unittest.TestCase):
                 ('TELEGRAM_TOKEN','GH_TOKEN','GITHUB_TOKEN','BZU_ALLOW_NEW_ENTRIES')))
 
 
+class TargetOriginDiagnosticTests(unittest.TestCase):
+    def candidate(self,origin='ALTERNATIVE_BASE',tp=104.,event='LINK_USDT:1:EVENT:123'):
+        c=dict(symbol='LINK_USDT',signal_event_key=event,signal_id='PRIVATE_SIGNAL',v167_route='SMC_ORDER_BLOCK',
+            model_schema='TEST_NATIVE',side=1,entry=100.,stop=98.,tp=tp,order_type='LIMIT',signal_known_ts=1000,
+            target_kind='V1684_CONFIRMED_ZONE',primary_target_origin=origin)
+        c['primary_target_frozen']=[c[k] for k in ('symbol','signal_event_key','signal_id','side','entry','stop','tp','order_type')]
+        return c
+
+    def test_actual_audit_outcome_counts_dedup_and_no_private_export(self):
+        from alfa_decision_audit import CycleAudit
+        from alfa_target_origin_diagnostics import ALT_REASON
+        self.assertNotIn('alt_origin_audit',CycleAudit(2000).finish({},[],[],[],[],[]))
+        incomplete=CycleAudit(2000,origin_diagnostics=True);incomplete.errors=1
+        self.assertEqual(incomplete.finish({},[],[],[],[],[])['alt_origin_audit']['status'],'INCOMPLETE')
+        audit=CycleAudit(2000,origin_diagnostics=True)
+        c=self.candidate();d=self.candidate(tp=105.);unknown=self.candidate(origin=None,event=None)
+        unknown.pop('primary_target_frozen')
+        native=self.candidate(origin='NATIVE_BASE')
+        for x,reason in ((c,ALT_REASON),(dict(c),ALT_REASON),(d,ALT_REASON),(unknown,ALT_REASON),(native,'V171_PROBATION_NEEDS_EXPANSION')):
+            audit.target(0,x,{'reason':reason})
+        out=audit.finish({},[],[],[],[],[],final_rejections={})
+        diag=out['alt_origin_audit']
+        self.assertEqual(out['target_outcomes'][ALT_REASON],4)
+        self.assertEqual(diag['alt_refusal_observations'],4)
+        self.assertEqual(diag['target_observations'],5)
+        self.assertEqual(diag['refused_origins']['ALTERNATIVE_BASE'],3)
+        self.assertEqual(diag['refused_origins']['MISSING'],1)
+        self.assertEqual(diag['refused_frozen']['MISSING'],1)
+        self.assertEqual(diag['known_unique_refused_events'],1)
+        self.assertEqual(diag['known_unique_refused_variants'],2)
+        self.assertEqual(diag['unknown_event_identity_observations'],1)
+        self.assertEqual(diag['unknown_variant_identity_observations'],1)
+        self.assertEqual(diag['source_witness_status']['NOT_PUBLICLY_VERIFIED'],4)
+        self.assertEqual(diag['history_status']['NOT_EVALUATED_BY_CATEGORICAL_GATE'],4)
+        self.assertNotIn('PRIVATE_SIGNAL',json.dumps(diag));self.assertNotIn('LINK_USDT:1:EVENT:123',json.dumps(diag))
+
+    def test_source_witness_is_unsealed_and_clocks_fail_closed(self):
+        import alfa_target_origin_diagnostics as diag
+        import alfa_market_receipt_provenance as market
+        from types import SimpleNamespace
+        from copy import deepcopy
+        c=self.candidate();s=diag.snapshot(c)
+        source=dict(symbol=c['symbol'],confirmed_ms=1000,input_decode_receipt_clock=[1010,10],
+            input_known_clock=[1011,11],observed_clock=[1020,20])
+        source['source_id']=market.sha(source)
+        row=dict(origin=c['primary_target_origin'],event_id=c['signal_event_key'],
+            variant_id=market.sha(list(s[5])),frozen=c['primary_target_frozen'],
+            raw_signal=dict(event_id=c['signal_event_key'],signal_known_ts=1000,actual_raw_observed=[1030,30]),
+            target_assembly=[1040,40],target_source=source)
+        def result(r):
+            obs=SimpleNamespace(_alfa_alt_receipts={'failed':False,'targets':{'2000:LINK_USDT:target:1':r}})
+            with patch.object(market,'current',return_value=obs) as private:
+                normal=diag.summarize([s],[diag.ALT_REASON],2000)
+                private.assert_not_called()
+                self.assertEqual(normal['source_witness_status']['NOT_PUBLICLY_VERIFIED'],1)
+            return diag.summarize([s],[diag.ALT_REASON],2000,include_unsealed=True,source_observer=obs)
+        observed=result(row)
+        self.assertEqual(observed['source_witness_status']['SOURCE_OBSERVED_UNSEALED'],1)
+        self.assertEqual(observed['history_status']['NOT_EVALUATED_BY_CATEGORICAL_GATE'],1)
+        late=deepcopy(row);late['raw_signal']['actual_raw_observed']=[1041,41]
+        self.assertEqual(result(late)['source_witness_status']['SOURCE_CLOCK_UNKNOWN'],1)
+        missing=deepcopy(row);missing['target_source']=None
+        self.assertEqual(result(missing)['source_witness_status']['SOURCE_MISSING'],1)
+        unbound=deepcopy(row);unbound['variant_id']='bad'
+        self.assertEqual(result(unbound)['source_witness_status']['SOURCE_UNBOUND'],1)
+        self.assertEqual(diag.summarize([None],[diag.ALT_REASON],2000)['status'],'INCOMPLETE')
+
+
 class DepthLastScheduleTests(unittest.TestCase):
     """Fixed identical source values and clocks; no internet or extra requests."""
     NOW=1800000000000
@@ -1163,6 +1231,17 @@ class TwoRiskSlotsTests(unittest.TestCase):
         p._observe_depth_target(counts,{'depth_ts':1000,'depth_received_ts':4000},3000)
         p._observe_depth_target(counts,{},3000)
         self.assertEqual(counts,{'threshold_ms':2000,'targets':4,'fresh':1,'stale':1,'unknown':2,'max_age_ms':2001})
+        phase={'threshold_ms':2000,'targets':0,'fresh':0,'stale':0,'unknown':0,'max_age_ms':None}
+        p._observe_depth_target(phase,{'depth_ts':1000,'depth_received_ts':1100},3000,symbol='LTC_USDT',nominal_ms=1800)
+        p._observe_depth_target(phase,{'depth_ts':1000,'depth_received_ts':1100},3001,symbol='LTC_USDT',nominal_ms=1800)
+        p._observe_depth_target(phase,{'depth_ts':1000,'depth_received_ts':2500},3000,symbol='LINK_USDT',nominal_ms=2000)
+        p._observe_depth_target(phase,{},3000,symbol='LINK_USDT',nominal_ms=2000)
+        self.assertEqual(phase['by_symbol']['LTC_USDT']['fresh'],1)
+        self.assertEqual(phase['by_symbol']['LTC_USDT']['stale'],1)
+        self.assertEqual(phase['by_symbol']['LTC_USDT']['worst_age_breakdown'],{'age_ms':2001,
+            'source_to_receive_ms':100,'receive_to_target_ms':1901,'age_at_nominal_ms':800,'target_minus_nominal_ms':1201})
+        self.assertEqual(phase['by_symbol']['LINK_USDT']['phase_unknown'],2)
+        self.assertIsNone(phase['by_symbol']['LINK_USDT']['worst_age_breakdown']['target_minus_nominal_ms'])
 
     def test_native_target_provenance_no_money_driven_extension(self):
         from copy import deepcopy
