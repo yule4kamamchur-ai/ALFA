@@ -284,7 +284,7 @@ class Observer:
             type(frame["asof"]) is not int or frame["asof"]<=0 or
             any(type(frame[k]) is not int or frame[k] not in (-1,0,1) for k in ("h1_side","m15_side")) or
             any(type(frame[k]) is not str or frame[k] not in ("NONE","BREAK_ONLY","BREAK_RETEST_CONFIRMED")
-                for k in ("long_confirmation","short_confirmation")):
+                for k in ("long_confirmation","short_confirmation"))):
             raise ValueError("NATIVE_CONTEXT_SCHEMA")
         self.context_frames[symbol] = dict(frame)
         # Exact window used by native market_frame (H1 derived from M15).
