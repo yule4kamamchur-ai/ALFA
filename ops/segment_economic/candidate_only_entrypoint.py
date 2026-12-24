@@ -84,7 +84,9 @@ def old_reader(env,pin,*,reviewed_reader_build=None,retain_reopen=False):
     # this key. Exact old pinned immutable content must be verified first.
     archive_proof=None
     def connect():
-        g=epoch.connect(rd,'readonly')
+        if env.get('GITHUB_EVENT_NAME')=='workflow_run' and env.get('ALFA_STAGED_MODE')=='true':
+            g=epoch.connect_staged_reader(env,build)
+        else:g=epoch.connect(rd,'readonly')
         e.ok(g.s.repository_id==pin.repository_id and g.s.installation_id==pin.installation_id and g.s.actor_id==pin.actor_id,'HOLD_CANDIDATE_APP_PIN')
         checked_source=False
         def verify():
