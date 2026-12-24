@@ -21,6 +21,21 @@ PERIOD = 1.5
 class Unknown(ValueError):
     pass
 
+class DepthClockUnknown(Unknown):
+    def __init__(self, reason, stamp, received, applied):
+        super().__init__(reason)
+        self.rejected_clock=dict(system_timestamp_ms=stamp,receive_complete_ms=received,
+                                 apply_ms=applied,age_ms=applied-stamp)
+
+def check_depth_clock(stamp, received, applied):
+    if stamp>received:
+        raise DepthClockUnknown("FUTURE_DEPTH_SYSTEM_CLOCK",stamp,received,applied)
+    if received>applied:
+        raise DepthClockUnknown("DEPTH_APPLY_BEFORE_RECEIVE",stamp,received,applied)
+    if applied-stamp>MAX_AGE_MS:
+        reason="STALE_DEPTH_SYSTEM_CLOCK" if received==applied else "STALE_DEPTH_AT_APPLY"
+        raise DepthClockUnknown(reason,stamp,received,applied)
+
 def require(ok, reason):
     if not ok:
         raise Unknown(reason)
@@ -61,7 +76,7 @@ def book(payload, received, applied, cs):
     r=data(payload)
     require(type(r) is dict and r.get("symbol",SYMBOL)==SYMBOL, "BAD_DEPTH_SYMBOL")
     stamp=ms(r.get("timestamp"))
-    require(stamp<=received<=applied and applied-stamp<=MAX_AGE_MS, "STALE_FUTURE_DEPTH")
+    check_depth_clock(stamp,received,applied)
     version=r.get("version")
     require(type(version) is int and version>0, "INVALID_VERSION")
     def best(side, sorter):
@@ -126,8 +141,7 @@ def probe(fetcher, *, enabled=False, wall=lambda:time.time_ns()//1_000_000,
             # Parsing completion is measured after validating the actual depth row.
             sample=book(p,rx,rx,cs)
             applied=ms(wall())
-            require(rx<=applied and applied-sample["system_timestamp_ms"]<=MAX_AGE_MS,
-                    "STALE_FUTURE_APPLY")
+            check_depth_clock(sample["system_timestamp_ms"],rx,applied)
             sample["apply_ms"]=applied
             if prev is not None:
                 for key in ("system_timestamp_ms","receive_complete_ms","apply_ms"):
@@ -141,6 +155,8 @@ def probe(fetcher, *, enabled=False, wall=lambda:time.time_ns()//1_000_000,
             out["samples"].append(sample)
             out["accepted"]+=1
         out["status"]="REST_SYSTEM_CLOCK_3_OF_3_ONLY"
+    except DepthClockUnknown as exc:
+        out.update(status="UNKNOWN",reason=str(exc),rejected_clock=exc.rejected_clock)
     except Unknown as exc:
         out.update(status="UNKNOWN",reason=str(exc))
     except Exception as exc:

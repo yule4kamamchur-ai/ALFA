@@ -1,5 +1,5 @@
 import unittest
-from ops.market_probe_2s import DETAIL, DEPTH, TICKER, SYMBOL, probe
+from ops.market_probe_2s import DETAIL, DEPTH, TICKER, SYMBOL, probe, check_depth_clock, DepthClockUnknown
 
 T=1798092000000
 def envelope(d):return {"success":True,"code":0,"data":d}
@@ -64,3 +64,27 @@ class DiagnosticsTests(unittest.TestCase):
             with self.subTest(flaw=flaw):
                 r=Fixture(flaw).run();self.assertEqual(r["accepted"],3)
                 self.assertEqual(r["samples"][0]["ticker"]["status"],status)
+
+    def test_rejected_public_clock_distinguishes_stale_future(self):
+        cases=(("STALE","STALE_DEPTH_SYSTEM_CLOCK",1),("FUTURE","FUTURE_DEPTH_SYSTEM_CLOCK",0))
+        for flaw,reason,accepted in cases:
+            with self.subTest(flaw=flaw):
+                result=Fixture(flaw).run()
+                self.assertEqual((result["status"],result["reason"],result["accepted"]),("UNKNOWN",reason,accepted))
+                c=result["rejected_clock"]
+                self.assertEqual(c["age_ms"], c["apply_ms"]-c["system_timestamp_ms"])
+                self.assertEqual(c["apply_ms"], c["receive_complete_ms"])
+                if flaw=="STALE":
+                    self.assertGreater(c["age_ms"],2000)
+                else:
+                    self.assertLess(c["age_ms"],0)
+    def test_rejected_apply_clock_threshold_unchanged(self):
+        check_depth_clock(T,T+1,T+2000)
+        for applied,reason in ((T+2001,"STALE_DEPTH_AT_APPLY"),(T,"DEPTH_APPLY_BEFORE_RECEIVE")):
+            with self.subTest(reason=reason):
+                with self.assertRaises(DepthClockUnknown) as cm:
+                    check_depth_clock(T,T+1,applied)
+                self.assertEqual(str(cm.exception),reason)
+                self.assertEqual(cm.exception.rejected_clock,
+                                 dict(system_timestamp_ms=T,receive_complete_ms=T+1,
+                                      apply_ms=applied,age_ms=applied-T))
