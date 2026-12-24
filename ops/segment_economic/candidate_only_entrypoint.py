@@ -2,7 +2,7 @@
 No automatic schedule, no legacy/economic publisher, no credentials in scanner.
 Requires independently protected one-shot pin and exact immutable old successor.
 """
-import os,sys,json,re
+import os,sys,json,re,time
 from pathlib import Path
 HERE=Path(__file__).resolve().parent
 sys.path[:0]=[str(HERE),str(HERE.parents[1])]
@@ -21,8 +21,8 @@ def scan():
     root,state_root,_=src.scope()
     try:ident=src.profile()
     except Exception:ident=None
-    if ident is None or not lane(os.environ,ident) or (root/'prior').exists() or (root/'sha').exists():
-        return src.run_one(state_root)
+    e.ok(ident is not None and lane(os.environ,ident) and not (root/'prior').exists() and not (root/'sha').exists(),
+         'HOLD_CANDIDATE_SCAN_LANE')
     cap=e.capture_one(src.run_one,(state_root,),{},ident,observer=observe_one_v2)
     if cap.stage is None:print('PRIMARY_COMMITTED_PRIVATE_CANDIDATE_STAGE_UNAVAILABLE');return
     try:src.save_once(cap.stage)
@@ -32,12 +32,20 @@ def exact_pin(raw,ident):
     e.ok(type(raw) is str and 0<len(raw)<=3000,'HOLD_CANDIDATE_AUTH')
     d=json.loads(raw)
     keys={'v','old_head','old_control','old_source','old_clock','old_lifetime','old_seal','build','nonce','expires_unix','repository_id','installation_id','actor_id','authorization_sha256','public_ruleset_id'}
-    e.ok(type(d) is dict and set(d)==keys and raw==e.encoded(d).decode('ascii') and d['v']==p.VERSION and
-         type(d['old_lifetime']) is list and d['build']==ident['build'] and e.exact_pos(d['public_ruleset_id']),'HOLD_CANDIDATE_AUTH')
+    number_keys=keys-{'public_ruleset_id'}|{'permit_mode','permit_run_number','permit_workflow_id','permit_workflow_path'}
+    e.ok(type(d) is dict and set(d) in (keys,number_keys) and raw==e.encoded(d).decode('ascii') and d['v']==p.VERSION and
+         type(d['old_lifetime']) is list and d['build']==ident['build'],'HOLD_CANDIDATE_AUTH')
+    if set(d)==keys:
+        e.ok(e.exact_pos(d['public_ruleset_id']),'HOLD_CANDIDATE_AUTH');num=0;rid=d['public_ruleset_id']
+    else:
+        e.ok(d['permit_mode']=='RUN_NUMBER_ONCE_V1' and e.exact_pos(d['permit_run_number']) and
+             type(d['permit_workflow_id']) is int and d['permit_workflow_id']==p.PUBLIC_WORKFLOW_ID and
+             d['permit_workflow_path']==p.PUBLIC_WORKFLOW_PATH,'HOLD_CANDIDATE_AUTH')
+        num=d['permit_run_number'];rid=None
     pin=p.Pin(d['old_head'],d['old_control'],d['old_source'],d['old_clock'],tuple(d['old_lifetime']),d['old_seal'],d['build'],ident['run'],d['nonce'],d['expires_unix'],
-              d['repository_id'],d['installation_id'],d['actor_id'])
+              d['repository_id'],d['installation_id'],d['actor_id'],num)
     e.ok(pin.commitment()==d['authorization_sha256'],'HOLD_CANDIDATE_AUTH')
-    return pin,d['authorization_sha256'],d['public_ruleset_id']
+    return pin,d['authorization_sha256'],rid
 def tag_policy(env,rid,fetch=src.once):
     # Independent public immutable reservation must not be removable/rewritable.
     # Missing API fields/permissions/ruleset is HOLD, never infer safety.
@@ -47,6 +55,25 @@ def tag_policy(env,rid,fetch=src.once):
         x.get('bypass_actors')==[] and x.get('conditions')=={'ref_name':{'include':['refs/tags/alfa-v2-once-*'],'exclude':[]}} and
         type(x.get('rules')) is list and len(x['rules'])==2 and all(type(r) is dict and r.get('parameters') in (None,{}) and set(r)<= {'type','parameters'} for r in x['rules']) and
         {r.get('type') for r in x['rules']}=={'update','deletion'},'HOLD_CANDIDATE_PUBLIC_RULESET')
+def permit_policy(env,pin,rid,*,completed=False,fetch=src.once):
+    if not pin.permit_run_number:
+        e.ok(e.exact_pos(rid),'HOLD_CANDIDATE_AUTH')
+        return tag_policy(env,rid)
+    e.ok(rid is None,'HOLD_CANDIDATE_AUTH')
+    if not completed:
+        e.ok(env.get('GITHUB_RUN_NUMBER')==str(pin.permit_run_number) and
+             env.get('GITHUB_RUN_ID')==str(pin.run) and 0<pin.expires_unix-time.time()<=7200,
+             'HOLD_CANDIDATE_NUMBER')
+    r=fetch('https://api.github.com'+h.PUB+'/actions/runs/'+str(pin.run),
+            headers={'Authorization':'Bearer '+env['PUBLIC_SOURCE_READ_TOKEN']})
+    return h.verify_number_run(pin,r,completed=completed)
+def preflight(env=os.environ):
+    ident=src.profile(env)
+    e.ok(lane(env,ident),'HOLD_CANDIDATE_LANE')
+    pin,approved,rid=exact_pin(env['ALFA_CANDIDATE_ONLY_PINS'],ident)
+    e.ok(0<pin.expires_unix-time.time()<=7200,'HOLD_CANDIDATE_AUTH')
+    permit_policy(env,pin,rid)
+    return True
 def old_reader(env,pin):
     # Never use/change old writer approval. This is only a local read-only pin
     # to the current reviewed code exactly as the independent verify-only lane.
@@ -90,7 +117,7 @@ def publish(env=os.environ):
     ep.pin_oidc_wheel(env)
     frame,source=src.read_verified_current()
     # Verify existing independent public tag policy before any private mutation.
-    tag_policy(env,rid)
+    permit_policy(env,pin,rid)
     g,verify=old_reader(env,pin)
     compare=ep.firstgap({'source':pin.old_source,'ordinal':0},source,env)
     e.ok(compare is not None,'HOLD_CANDIDATE_OLD_GAP')
@@ -100,6 +127,10 @@ def publish(env=os.environ):
     return host.execute(pin,frame,source,compare,approved_commitment=approved,explicit_owner_lane=True)
 def cli():
     if sys.argv[1:]==['scan']:return scan()
+    if sys.argv[1:]==['preflight']:
+        try:preflight();print('PRIVATE_CANDIDATE_PREFLIGHT_PASS')
+        except Exception:print('PRIVATE_CANDIDATE_PREFLIGHT_HOLD',file=sys.stderr);raise SystemExit(2)
+        return
     if sys.argv[1:]!=['publish']:raise SystemExit(2)
     try:
         status,ack=publish()

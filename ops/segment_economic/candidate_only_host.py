@@ -35,6 +35,19 @@ def ref_path(base,ref):
     # Callers pass only constants or derived refs below.
     req(type(ref) is str and ref.startswith('refs/'))
     return base+'/git/matching-refs/'+ref.removeprefix('refs/')
+def verify_number_run(pin,r,*,completed=False):
+    """Strict GitHub-owned identity. No private input defines the current run."""
+    req(type(pin) is p.Pin and e.exact_pos(pin.permit_run_number) and type(r) is dict)
+    for k,v in (('id',pin.run),('workflow_id',p.PUBLIC_WORKFLOW_ID),('run_number',pin.permit_run_number),('run_attempt',1)):
+        req(type(r.get(k)) is int and r[k]==v)
+    for k,v in (('repository',p.PUBLIC_REPO_ID),('head_repository',p.PUBLIC_REPO_ID),
+                ('actor',OWNER),('triggering_actor',OWNER)):
+        obj=r.get(k);req(type(obj) is dict and type(obj.get('id')) is int and obj['id']==v)
+    req(r.get('event')=='workflow_dispatch' and r.get('head_branch')=='main'
+        and r.get('path')==p.PUBLIC_WORKFLOW_PATH and r.get('head_sha')==pin.build)
+    req((r.get('status')=='completed' and r.get('conclusion')=='success') if completed
+        else (r.get('status')=='in_progress' and r.get('conclusion') is None))
+    return True
 class Host:
     def __init__(self,*,public_token,writer_token,reader_token,writer_installation_id,reader_installation_id,old_reader,verify_old,wire=sink.wire,clock=time.monotonic,wall=time.time,ttl=65):
         req(all(type(t) is str and 12<=len(t)<=4096 for t in (public_token,writer_token,reader_token)) and
@@ -72,6 +85,7 @@ class Host:
         req(self._ref(PRIVATE,OLD_REF,self.r)==pin.old_head)
     def _owner_run(self,pin,source):
         r=self._get(PUB+'/actions/runs/'+str(pin.run),self.pub)
+        if pin.permit_run_number:verify_number_run(pin,r)
         req(r.get('id')==pin.run==source['run'] and r.get('run_attempt')==1 and r.get('event')=='workflow_dispatch'
             and r.get('head_branch')=='main' and r.get('path')=='.github/workflows/alfa-paper.yml'
             and r.get('head_sha')==pin.build==source['build'] and r.get('status')=='in_progress'
@@ -99,6 +113,7 @@ class Host:
         self._create(PUB,pubtag,pin.build,self.pub,self.pub)
         # Recheck old/read-only authority and public permit before private mutations.
         self._scope(pin);check_old(pin,self.verify_old())
+        if pin.permit_run_number:self._owner_run(pin,source)
         req(self._ref(PUB,pubtag,self.pub)==pin.build and self._ref(PRIVATE,q.ref,self.r) is None and
             all(self._ref(PRIVATE,t,self.r) is None for t in q.tags))
         for tag in q.tags:self._create(PRIVATE,tag,pin.old_head,self.w,self.r)
