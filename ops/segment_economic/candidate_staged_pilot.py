@@ -168,7 +168,7 @@ def writer_digest(scope, delivery_id, previous_ack, stage, tip, writer_job):
 
 
 def _plan(permit, digest, genesis, stages, delivery, delivery_reservation, history, current_job,
-         current_tip, existing_append_refs, observed, now):
+         current_tip, existing_append_refs, observed, now, *, _prepare=False, _pending=None):
     """Check exact 3 immutable source stages and strict ACK-before-next-append.
 
     Source captures can predate prior journal ACK. All source jobs are already
@@ -238,10 +238,15 @@ def _plan(permit, digest, genesis, stages, delivery, delivery_reservation, histo
     p.exact(delivery['trigger_source_number'],permit['first_number']+2)
     # Stage scope is separate. Delivery exclusive reservation must be independently
     # read back; a later host binds it to this exact delivery run in its ref/body.
-    p.obj(delivery_reservation,'key run build')
-    p.exact(delivery_reservation,dict(key=delivery_once(scope,r['id']),run=r['id'],build=r['build']))
-    p.need(type(history) is list and len(history)<3)
-    p.need(type(existing_append_refs) is list and len(existing_append_refs)==len(history))
+    p.need(type(_prepare) is bool and type(history) is list and len(history)<3)
+    if _prepare:
+        # Read-only first proposal checks ALL evidence before create-only
+        # delivery reservation. It can never authorize an append.
+        p.need(not history and _pending is None and delivery_reservation is None)
+    else:
+        p.obj(delivery_reservation,'key run build')
+        p.exact(delivery_reservation,dict(key=delivery_once(scope,r['id']),run=r['id'],build=r['build']))
+    p.need(type(existing_append_refs) is list and len(existing_append_refs)==len(history)+(_pending is not None))
     seen_control={t['control']};seen_receipt={t['receipt']};last_end=r['created']
     for i,row in enumerate(history):
         ordinal=i+2; stage=stages[i]; m=stage['manifest']; src=stage['source']
@@ -266,6 +271,31 @@ def _plan(permit, digest, genesis, stages, delivery, delivery_reservation, histo
         one_marker(row['verifier_log'],ACK,expected.removeprefix(ACK))
         p.exact(existing_append_refs[i],dict(key=append_once(scope,ordinal,src['number']),parent=t['head']))
         prev_ack=ack_value(scope,r['id'],prev_ack,stage,new,v['id']);t=new;last_end=v['completed']
+    if _pending is not None:
+        # Independent verifier checks the just-completed writer before it emits
+        # ACK. No completed verifier history can be invented for the current
+        # ordinal, especially the final ordinal 4.
+        ordinal=len(history)+2;stage=stages[len(history)];m=stage['manifest'];src=stage['source']
+        row=_pending;p.obj(row,'tip parent parent_control parent_receipt writer writer_log writer_marker_ts')
+        for k,v in dict(parent=t['head'],parent_control=t['control'],parent_receipt=t['receipt']).items():p.exact(row[k],v)
+        new=p.tip(row['tip'])
+        for k,v in dict(source=m['source'],source_run=src['id'],source_number=src['number'],
+                        build=permit['build'],ordinal=ordinal).items():p.exact(new[k],v)
+        p.exact(new['receipt'],pointer_digest(stage))
+        p.need(new['head'] not in seen_heads and new['control'] not in seen_control and new['receipt'] not in seen_receipt)
+        w=row['writer'];job_done(w,r,'write'+str(ordinal),APPEND_STEP,now)
+        p.need(w['id'] not in seen_jobs and last_end<=w['started']<=w['completed']<=now)
+        p.need(w['started']<=p.num(row['writer_marker_ts'])<=w['completed'])
+        one_marker(row['writer_log'],WRITER_MARK,writer_digest(scope,r['id'],prev_ack,stage,new,w['id']))
+        p.exact(existing_append_refs[-1],dict(key=append_once(scope,ordinal,src['number']),parent=t['head']))
+        p.exact(p.tip(current_tip),new)
+        p.obj(current_job,'id run_id attempt build name status conclusion started')
+        p.num(current_job['id']);p.num(current_job['started'])
+        for k,v in dict(run_id=r['id'],attempt=1,build=r['build'],name='verify'+str(ordinal),
+                        status='in_progress',conclusion=None).items():p.exact(current_job[k],v)
+        p.need(current_job['id'] not in seen_jobs and current_job['id']!=w['id'] and
+               w['completed']<=current_job['started']<=now)
+        return ack_line(scope,r['id'],prev_ack,stage,new,current_job['id'])
     p.exact(p.tip(current_tip),t)
     # Current writer job metadata must be independently read, not self-asserted
     # workflow outputs. Any attempted reservation without completed ACK is HOLD.
@@ -285,5 +315,25 @@ def _plan(permit, digest, genesis, stages, delivery, delivery_reservation, histo
 
 def plan(*args, **kwargs):
     # No raw malformed data or exception text survives the pure gate boundary.
-    try:return _plan(*args, **kwargs)
+    try:
+        p.need(not any(k.startswith('_') for k in kwargs))
+        return _plan(*args, **kwargs)
     except Exception:raise p.Hold('HOLD_CANDIDATE_STAGED_V1_NO_RETRY') from None
+
+
+def prepare_plan(*args, **kwargs):
+    # This proposal is never a writer permit. Host must subsequently consume
+    # a fresh exclusive delivery reservation and independently call plan().
+    try:
+        p.need(not any(k.startswith('_') for k in kwargs))
+        return _plan(*args, **kwargs, _prepare=True)
+    except Exception:raise p.Hold('HOLD_STAGED_DELIVERY_PREPARE_NO_RETRY') from None
+
+
+def verify_plan(*args, pending, **kwargs):
+    # Only independently acquired completed writer proof and current verifier
+    # runtime identity may yield the canonical opaque ACK; no writes.
+    try:
+        p.need(not any(k.startswith('_') for k in kwargs) and type(pending) is dict)
+        return _plan(*args, **kwargs, _pending=pending)
+    except Exception:raise p.Hold('HOLD_STAGED_DELIVERY_VERIFY_NO_RETRY') from None
