@@ -323,6 +323,96 @@ class ReceiptTests(unittest.TestCase):
                     else:
                         self.assertEqual(rec["status"],"UNKNOWN")
                 self.assertEqual(calls,["https://api.mexc.com/api/v1/contract/ticker"]*2)
+    def test_real_native_v2_capture_adapter_generated_source_once(self):
+        # Integration fixture only: use actual local runtime + native V2 source
+        # builder, with the established generated public fetcher, never network.
+        import contextlib,io,json,os,sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from urllib.parse import parse_qs,urlsplit
+        from unittest.mock import patch
+        import alfa_runtime as rt
+        from test_alfa_runtime import fixture
+        source_path=Path(__file__).resolve().parent/"ops"/"segment_economic"
+        ident=dict(repo_id=1503999681,repo="yule4kamamchur-ai/ALFA",ref="refs/heads/main",
+                   workflow="yule4kamamchur-ai/ALFA/.github/workflows/alfa-paper.yml@refs/heads/main",
+                   build=BUILD,run=RUN,attempt=1)
+        primary_calls=[];fetch_calls=[]
+        def generated(url):
+            fetch_calls.append(url)
+            out=fixture(url)
+            if out.get("success") is True:
+                out["code"]=0
+            # Native existing fixture returns a generous fixed window. For
+            # receipt proof only, respect the requested source window.
+            if "/kline/" in url:
+                q=parse_qs(urlsplit(url).query)
+                data=out["data"]
+                keep=[i for i,ts in enumerate(data["time"]) if int(q["start"][0])<=ts<=int(q["end"][0])]
+                out["data"]={k:[a[i] for i in keep] for k,a in data.items()}
+            return out
+        def runner(*args,**kwargs):
+            primary_calls.append(True)
+            return rt.run_one(*args,**kwargs)
+        with (patch.object(sys,"path",[str(source_path)]+sys.path), TemporaryDirectory() as td,
+              patch.dict(os.environ,{"GITHUB_ACTIONS":"false","GITHUB_RUN_ID":str(RUN),"GITHUB_RUN_ATTEMPT":"1"}),
+              patch.object(sc,"MEXC_BASE",rt.PUBLIC_ORIGIN)):
+            import economic_source as e, economic_archive as arc
+            from native_observer import observe_one_v2
+            # Disabled adapter calls existing V2 interface without activating
+            # the provenance context or invoking a second primary scanner.
+            def off_host(fn,args,kw,identity,**opts):
+                self.assertIsNone(m.current())
+                self.assertIs(opts["observer"],observe_one_v2)
+                self.assertIsNone(opts["market_witness"])
+                self.assertEqual(identity,ident)
+                return "OFF_FIXTURE"
+            with patch.object(e,"capture_one",side_effect=off_host) as off:
+                self.assertEqual(m.capture_native_v2(runner,(),{},ident),"OFF_FIXTURE")
+                off.assert_called_once()
+            root=Path(td)/".alfa-state";root.mkdir()
+            (root/"identity.json").write_text(json.dumps(dict(rt.IDENTITY,instance="87ce9395a35a493788c238a09162ebd1")))
+            with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+                cap=m.capture_native_v2(runner,(root,),dict(bootstrap=True,fetcher=generated),ident,enabled=True)
+            self.assertEqual(primary_calls,[True])
+            self.assertIsNone(m.current())
+            self.assertEqual(fetch_calls.count(rt.PUBLIC_ORIGIN+"/api/v1/contract/ticker"),1)
+            self.assertEqual(cap.status,"PRIVATE_NATIVE_STAGE_ONLY")
+            self.assertIsNotNone(cap.stage)
+            stage=e.only_safely(cap.stage)
+            self.assertEqual(set(stage),{"kind","ident","ts","profile_sha256","public_state_sha256","frame",
+                                          "decisions","d_typed_inputs","market_provenance"})
+            self.assertEqual(stage["ident"],ident)
+            self.assertEqual(stage["decisions"]["version"],"ALFA_SEGMENT_NATIVE_SOURCE_OBSERVATION_V2")
+            source=stage["market_provenance"]["bar_receipts_v1"]
+            self.assertEqual((source["source_build"],source["source_run"],source["native_asof"]),(BUILD,RUN,stage["ts"]))
+            self.assertEqual(set(source["series"]),{r["symbol"] for r in stage["frame"][0]["instruments"]})
+            self.assertEqual(len(source["series"]),7)
+            for sym,series in source["series"].items():
+                self.assertEqual(len(series["Min1"]),120)
+                for r in series["Min1"]:
+                    self.assertIn(r["receipt_id"],source["records"])
+                    record=source["records"][r["receipt_id"]]
+                    self.assertEqual(record["bar_sha256"],r["bar_sha256"])
+                    self.assertLessEqual(record["open_ms"]+60000,source["batches"][record["batch_id"]]["receive"][0])
+                ctx=source["contexts"][sym]
+                self.assertEqual(ctx["status"],"OBSERVED")
+                self.assertEqual(ctx["frame_sha256"],m.sha(source["context_frames"][sym]))
+                quote=source["quotes"][sym]
+                self.assertEqual(quote["status"],"OBSERVED_TICKER_RESPONSE_WITH_TRADE_CLOCK")
+                self.assertIsNone(quote["bbo_event_timestamp_ms"])
+                self.assertIsNone(quote["execution_size"])
+            self.assertEqual(set(source["targets"]),{row["id"] for row in stage["decisions"]["targets"]})
+            # Bounds/round trip are on this generated source stage only, not
+            # evidence of private provider write or full archived receipt.
+            self.assertEqual(e.encoded(stage),cap.stage)
+            self.assertLessEqual(len(cap.stage),e.LIMIT)
+            self.assertEqual(arc.unzip(arc.z(stage,arc.MAX_RECEIPT),arc.MAX_RECEIPT),stage)
+            public=(root/"current"/rt.STATE).read_bytes()
+            self.assertEqual(json.loads(public),cap.primary)
+            self.assertNotIn(b"bar_receipts_v1",public)
+            self.assertNotIn(b"wire_fields",public)
+        self.assertIsNone(m.current())
     def test_stage_adapter_exactly_one_runner_no_retry(self):
         calls=[]
         def runner():calls.append("primary");raise RuntimeError("primary_failure")

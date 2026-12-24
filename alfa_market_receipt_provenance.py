@@ -606,3 +606,19 @@ def capture_stage(capture_one, runner, args, kwargs, ident, *, ticker_witness=No
         return capture_one(runner,args,kwargs,ident,market_witness=PrivateStageWitness(obs,ticker_witness),**capture_options)
     finally:
         ctx.__exit__(None,None,None)
+
+def capture_native_v2(runner, args, kwargs, ident, *, enabled=False,
+                      ticker_witness=None, typed_fetch=None):
+    """Nonproduction integration callable for the existing native V2 host.
+    The audited source host owns permit, profile, private write/readback and
+    archive limits; this callable cannot authorize them. No CLI or scheduler.
+    Disabled by default, with no change to the normal V2 capture.
+    """
+    # The existing private source runner supplies ops/segment_economic on its
+    # import path. Do not import or initialize that host in the public scanner.
+    import economic_source as economic
+    from native_observer import observe_one_v2
+    opts = dict(observer=observe_one_v2,typed_fetch=typed_fetch)
+    if enabled is not True or not economic.legal_identity(ident):
+        return economic.capture_one(runner,args,kwargs,ident,market_witness=ticker_witness,**opts)
+    return capture_stage(economic.capture_one,runner,args,kwargs,ident,ticker_witness=ticker_witness,**opts)
