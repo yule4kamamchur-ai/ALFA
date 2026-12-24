@@ -16,6 +16,28 @@ import economic_source as e
 PREFIX='staged-journal-v1/'
 
 
+# Fixed diagnostics only: no source IDs, private paths, exception text or bytes.
+PHASES=frozenset(('LANE','GENESIS','INITIAL_REOPEN','COLLECT_IDENTITY','STAGE_PRIVATE','STAGE_PUBLIC',
+                  'STAGE_FRESH','COLLECT_ANCESTRY','COLLECT_HISTORY','COLLECT_JOB',
+                  'PLAN','MUTATION_REOPEN','FRESH_PRE_DELIVERY','DELIVERY_RESERVE',
+                  'FRESH_AFTER_DELIVERY','CHECK_ORDINAL_PATH','FRESH_PRE_ORDINAL','ORDINAL_RESERVE',
+                  'FRESH_PRE_CAS','CAS','CAS_READBACK','FRESH_POST_CAS','VERIFY_PLAN','VERIFY_FRESH','WRITER_MARKER','ACK'))
+class DeliveryPhase:
+    def __init__(self):self.phase=None;self.started=None
+    def finish(self,status):
+        if self.phase is not None:
+            p.need(self.phase in PHASES and status in ('DONE','HOLD'))
+            elapsed=max(0,int((time.monotonic()-self.started)*1000))
+            print('STAGED_DELIVERY_PHASE '+self.phase+' '+status+' elapsed_ms='+str(elapsed),flush=True)
+            self.phase=None
+    def begin(self,name):
+        p.need(name in PHASES);self.finish('DONE')
+        self.phase=name;self.started=time.monotonic()
+
+def phase_begin(trace,name):
+    if trace is not None:trace.begin(name)
+
+
 def journal_ref(scope):return 'refs/heads/alfa-staged-journal-'+p.oid(scope)
 def delivery_ref(scope):return 'refs/tags/alfa-staged-delivery-once-'+s.delivery_once(scope,1)
 def append_refs(scope,ordinal,number):
@@ -122,12 +144,8 @@ def complete_job(public,run,name,step,now,*,only=False):
     return job
 
 
-def stage_row(cv,h,env,g,pin,genesis,public,permit,scope,source,sealer,now,*,material):
-    """Reuse already independently sealed immutable memory proof after exact
-    source Git blob recheck. The separate sealer read raw memory SHA-256.
-    Within same protected job, repeated fresh refs/logs/bytes don't redownload
-    identical immutable public material; initial full source proof is required.
-    """
+def stage_private(cv,h,env,g,genesis,permit,scope,source,sealer,now):
+    # Serial access to the private reader and its authenticated immutable memo.
     n=source['number'];ordinal=n-permit['first_number']+2
     pub,priv,ref=st.stage_refs(scope,ordinal,n);pubtok=env['PUBLIC_SOURCE_READ_TOKEN'];rd=env['PRIVATE_WITNESS_TOKEN']
     p.exact(cv.ref(h.PUB,pub,pubtok),permit['build'])
@@ -135,6 +153,12 @@ def stage_row(cv,h,env,g,pin,genesis,public,permit,scope,source,sealer,now,*,mat
     head=p.oid(cv.ref(h.PRIVATE,ref,rd),40)
     m,rec,_=st.read_stage(g,head,genesis['head'],scope,ordinal)
     md=s.manifest_identity(m,scope,source,ordinal,now);seal=s.stage_seal(scope,ordinal,source,head,md)
+    return source,sealer,ordinal,pub,priv,ref,head,m,rec,md,seal
+
+def stage_public(cv,env,public,item,now,*,material):
+    # Independent public-only evidence. No private reader/token/memo or writes.
+    source,sealer,ordinal,pub,priv,ref,head,m,rec,md,seal=item
+    pubtok=env['PUBLIC_SOURCE_READ_TOKEN']
     writer,wl,wt=st.writer_evidence(public,pubtok,source,m,rec,seal,now)
     sr=sealer['run'];job=complete_job(public,sr,'stage_seal',s.SEAL_STEP,now,only=True)
     value,stamp=st.marker_from_log(b.download_log(pubtok,job['id']),s.SEAL_MARK,seal,job)
@@ -142,22 +166,41 @@ def stage_row(cv,h,env,g,pin,genesis,public,permit,scope,source,sealer,now,*,mat
         frame,src=cv.completed_source(SimpleNamespace(run=m['run'],build=m['build']),rec,env)
         p.exact(src,rec['source']);p.exact(frame.source_sha256,e.digest(e.encoded(src)))
         p.exact(e.digest(frame.sealed_bytes),m['stage_sha256']);p.exact(src['bytes_sha256'],m['state_sha256'])
-        # cv.completed_source verifies actual immutable memory Git blob through
-        # raw_state. Its independently sealed SHA-256 is in m (same bytes/head).
-    p.exact(cv.ref(h.PUB,pub,pubtok),permit['build'])
-    p.exact(cv.ref(h.PRIVATE,priv,rd),genesis['head']);p.exact(cv.ref(h.PRIVATE,ref,rd),head)
-    p.exact(public.run(source['id']),source);p.exact(public.run(sr['id']),sr)
-    p.exact(public.job(job['id']),job)
+    return writer,wl,wt,job,value,stamp
+
+def stage_fresh(cv,h,env,genesis,public,permit,scope,item,evidence):
+    source,sealer,ordinal,pub,priv,ref,head,m,rec,md,seal=item
+    writer,wl,wt,job,value,stamp=evidence
+    pubtok=env['PUBLIC_SOURCE_READ_TOKEN'];rd=env['PRIVATE_WITNESS_TOKEN'];sr=sealer['run']
+    # Same six exact fresh GETs, all complete before returning a witness.
+    st.read_barrier((
+        lambda:p.exact(cv.ref(h.PUB,pub,pubtok),permit['build']),
+        lambda:p.exact(cv.ref(h.PRIVATE,priv,rd),genesis['head']),
+        lambda:p.exact(cv.ref(h.PRIVATE,ref,rd),head),
+        lambda:p.exact(public.run(source['id']),source),
+        lambda:p.exact(public.run(sr['id']),sr),
+        lambda:p.exact(public.job(job['id']),job)))
     return dict(source=source,manifest=m,manifest_digest=md,head=head,stage_parent=genesis['head'],stage_ref_head=head,
-        stage_reservation=dict(key=s.stage_once(scope,ordinal,n),target=permit['build']),
+        stage_reservation=dict(key=s.stage_once(scope,ordinal,source['number']),target=permit['build']),
         seal_commitment=seal,writer=writer,writer_log=wl,writer_marker_ts=wt,sealer_run=sealer,
         sealer=job,sealer_log=value,sealer_marker_ts=stamp)
 
+def stage_row(cv,h,env,g,pin,genesis,public,permit,scope,source,sealer,now,*,material):
+    item=stage_private(cv,h,env,g,genesis,permit,scope,source,sealer,now)
+    pubenv={k:v for k,v in env.items() if k!='PRIVATE_WITNESS_TOKEN'}
+    evidence=stage_public(cv,pubenv,public,item,now,material=material)
+    return stage_fresh(cv,h,env,genesis,public,permit,scope,item,evidence)
 
-def all_stages(cv,h,env,g,pin,genesis,public,permit,scope,now,*,material):
-    return [stage_row(cv,h,env,g,pin,genesis,public,permit,scope,source,sealer,now,material=material)
-            for source,sealer in source_sealer_pairs(public,permit)]
-
+def all_stages(cv,h,env,g,pin,genesis,public,permit,scope,now,*,material,trace=None):
+    pairs=source_sealer_pairs(public,permit);p.need(len(pairs)==3)
+    phase_begin(trace,'STAGE_PRIVATE')
+    items=[stage_private(cv,h,env,g,genesis,permit,scope,source,sealer,now) for source,sealer in pairs]
+    phase_begin(trace,'STAGE_PUBLIC')
+    pubenv={k:v for k,v in env.items() if k!='PRIVATE_WITNESS_TOKEN'}
+    evidence=st.read_barrier(lambda item=item:stage_public(cv,pubenv,public,item,now,material=material)
+                             for item in items)
+    phase_begin(trace,'STAGE_FRESH')
+    return [stage_fresh(cv,h,env,genesis,public,permit,scope,item,row) for item,row in zip(items,evidence)]
 
 def paths(scope,ordinal,pointer_hash):
     p.oid(scope);p.oid(pointer_hash);p.need(type(ordinal) is int and 2<=ordinal<=4)
@@ -271,9 +314,11 @@ def read_history(cv,h,env,g,public,permit,scope,genesis,stages,delivery,ordinal,
     return history,pending,tip,refs
 
 
-def collect(cv,h,env,g,pin,genesis,public,permit,scope,rid,number,ordinal,role,*,material,reserved,initialized=False,post_head=None,current_reserved=False):
+def collect(cv,h,env,g,pin,genesis,public,permit,scope,rid,number,ordinal,role,*,material,reserved,initialized=False,post_head=None,current_reserved=False,trace=None):
+    phase_begin(trace,'COLLECT_IDENTITY')
     now=int(time.time());delivery=delivery_identity(env,public,permit,rid,number)
-    stages=all_stages(cv,h,env,g,pin,genesis['tip'],public,permit,scope,now,material=material)
+    stages=all_stages(cv,h,env,g,pin,genesis['tip'],public,permit,scope,now,material=material,trace=trace)
+    phase_begin(trace,'COLLECT_ANCESTRY')
     # Explicit UNKNOWN prior-source gap; direct ancestry is checked by pure gate.
     first=stages[0]['manifest'];cmp=b.ancestry(genesis['tip']['source'],
           dict(parent=first['parent'],commit=first['source'],run=first['run'],build=first['build']),public)
@@ -290,7 +335,9 @@ def collect(cv,h,env,g,pin,genesis,public,permit,scope,rid,number,ordinal,role,*
         nonce=dict(key=s.delivery_once(scope,rid),run=rid,build=permit['build'])
     else:
         p.exact(cv.ref(h.PUB,delivery_ref(scope),token),None);nonce=None
+    phase_begin(trace,'COLLECT_HISTORY')
     history,pending,tip,refs=read_history(cv,h,env,g,public,permit,scope,origin,stages,delivery,ordinal,role,now,initialized=initialized,post_head=post_head,current_reserved=current_reserved)
+    phase_begin(trace,'COLLECT_JOB')
     job=current_job(public,delivery['run'],ordinal,role)
     b.check_original_bytes(g,genesis['tip'],pin,__import__('candidate_only_pilot'))
     p.need(g.clock()<g.deadline and int(time.time())<permit['expiry'])
@@ -311,13 +358,14 @@ def stable_witness(x,y):
     p.exact(a,b0)
 
 
-def append_once(host,h,cv,env,permit,scope,genesis,pin,public,rid,number,ordinal,first_witness):
+def append_once(host,h,cv,env,permit,scope,genesis,pin,public,rid,number,ordinal,first_witness,*,trace=None):
     """One protected source-only journal append. Full original proof supplied
     by independently authenticated caller; fresh stage/history/ACK checks before
     reservation and CAS. First writer consumes exclusive delivery ref itself.
     """
     try:
         p.need(not host.started);host.started=True;host.expires=permit['expiry']
+        phase_begin(trace,'PLAN')
         initial=first_witness;first=ordinal==2
         initial_plan=s.prepare_plan(**initial) if first else s.plan(**initial)
         def fresh(reserved,*,initialized=False,post_head=None,current_reserved=False):
@@ -325,7 +373,7 @@ def append_once(host,h,cv,env,permit,scope,genesis,pin,public,rid,number,ordinal
             h.check_old(pin,host.verify_old())
             p.need(callable(getattr(host,'verify_original',None)));host.verify_original()
             x,pending=collect(cv,h,env,host.reader,pin,genesis,public,permit,scope,rid,number,ordinal,'write',
-                              material=False,reserved=reserved,initialized=initialized,post_head=post_head,current_reserved=current_reserved)
+                              material=False,reserved=reserved,initialized=initialized,post_head=post_head,current_reserved=current_reserved,trace=trace)
             p.exact(pending,None)
             if first and reserved and initial['delivery_reservation'] is None:
                 baseline={**initial,'delivery_reservation':x['delivery_reservation']}
@@ -334,20 +382,26 @@ def append_once(host,h,cv,env,permit,scope,genesis,pin,public,rid,number,ordinal
             plan=s.plan(**x) if reserved else s.prepare_plan(**x)
             p.exact(plan,initial_plan)
             return x,plan
+        phase_begin(trace,'FRESH_PRE_DELIVERY')
         x,plan=fresh(not first)
         if first:
             # Public tag exclusive by scope, not run identity alone. Only this
             # invocation may adopt its successful create/readback; a new run or
             # retry cannot. Exact later writer/ACK logs bind delivery run ID.
+            phase_begin(trace,'DELIVERY_RESERVE')
             host._create(h.PUB,delivery_ref(scope),permit['build'],host.pub,host.pub)
+            phase_begin(trace,'FRESH_AFTER_DELIVERY')
             x,plan=fresh(True)
+        phase_begin(trace,'CHECK_ORDINAL_PATH')
         stage=x['stages'][ordinal-2];files=journal_files(plan,stage,rid)
         ptag,itag=append_refs(scope,ordinal,plan['source_number']);ref=journal_ref(scope);expected=plan['expected_head']
         p.need(host._ref(h.PUB,ptag,host.pub) is None and host._ref(h.PRIVATE,itag,host.r) is None)
         p.exact(host._ref(h.PRIVATE,ref,host.r),None if first else expected)
         for path in files:p.exact(host.reader._read_checked_leaf(expected,path,True),(None,None))
         # Refresh entire witness immediately before ordinal reservation.
+        phase_begin(trace,'FRESH_PRE_ORDINAL')
         fresh(True)
+        phase_begin(trace,'ORDINAL_RESERVE')
         host._create(h.PUB,ptag,permit['build'],host.pub,host.pub)
         host._scope(SimpleNamespace(build=permit['build'],old_head=p.BASELINE));host.verify_original()
         p.exact(host._ref(h.PUB,ptag,host.pub),permit['build'])
@@ -360,6 +414,7 @@ def append_once(host,h,cv,env,permit,scope,genesis,pin,public,rid,number,ordinal
         p.exact(host._ref(h.PRIVATE,itag,host.r),expected);p.exact(host._ref(h.PRIVATE,ref,host.r),expected)
         # Revalidate all prior ACK and stage proofs immediately before CAS;
         # only this same invocation can inspect its newly initialized branch.
+        phase_begin(trace,'FRESH_PRE_CAS')
         fresh(True,initialized=first,current_reserved=True)
         p.exact(host._ref(h.PUB,delivery_ref(scope),host.pub),permit['build'])
         p.exact(host._ref(h.PUB,ptag,host.pub),permit['build'])
@@ -371,17 +426,21 @@ def append_once(host,h,cv,env,permit,scope,genesis,pin,public,rid,number,ordinal
               'message':{'headline':'Verified staged source pointer'},'clientMutationId':mid,
               'fileChanges':{'additions':[{'path':k,'contents':base64.b64encode(files[k]).decode('ascii')}
                                           for k in sorted(files)]}}}}
+        phase_begin(trace,'CAS')
         reply=host._call('POST','/graphql',host.w,body,200)
         p.need(not reply.get('errors'));v=reply['data']['createCommitOnBranch'];rf=v['ref'];head=p.oid(v['commit']['oid'],40)
         p.exact(v['clientMutationId'],mid);p.exact(rf['prefix']+rf['name'],ref);p.exact(rf['target']['oid'],head)
         repo=rf['repository'];p.exact(repo['databaseId'],h.f.OLD_REPO);p.exact(repo['nameWithOwner'],h.f.FULL);p.exact(repo['isPrivate'],True)
+        phase_begin(trace,'CAS_READBACK')
         tip,parent,ctrl,actual=read_journal(host.reader,head,scope,ordinal,stage,rid)
         p.exact(parent,expected);p.exact(actual,files)
         # Same invocation only, prior prefix below our exact just-appended head.
+        phase_begin(trace,'FRESH_POST_CAS')
         fresh(True,initialized=first,post_head=head,current_reserved=True)
         p.exact(host._ref(h.PUB,delivery_ref(scope),host.pub),permit['build'])
         p.exact(host._ref(h.PUB,ptag,host.pub),permit['build'])
         p.exact(host._ref(h.PRIVATE,itag,host.r),expected);p.exact(host._ref(h.PRIVATE,ref,host.r),head)
+        phase_begin(trace,'WRITER_MARKER')
         return s.WRITER_MARK+s.writer_digest(scope,rid,plan['previous_ack'],stage,tip,x['current_job']['id'])
     except Exception:raise p.Hold('HOLD_STAGED_DELIVERY_NO_RETRY') from None
 
@@ -390,34 +449,49 @@ def run_delivery(role,env):
     """Future reviewed workflow entry only; full genesis on all six jobs."""
     import candidate_only_verify as cv,candidate_only_entrypoint as ce,candidate_only_host as h,candidate_only_pilot as old_p
     import ordinary_source as src
+    trace=DeliveryPhase()
     try:
+        phase_begin(trace,'LANE')
         permit,scope,rid,number,ordinal=lane(env,role,int(time.time()))
         rd={k:v for k,v in env.items() if k not in ('PRIVATE_REF_TOKEN','WRITER_INSTALLATION_ID','GH_TOKEN','GITHUB_TOKEN',
                             'ACTIONS_ID_TOKEN_REQUEST_TOKEN','ACTIONS_ID_TOKEN_REQUEST_URL')}
         rd[b.READ_ENV]='true'
         public=b.Public(rd['PUBLIC_SOURCE_READ_TOKEN'],src.once)
         delivery_identity(rd,public,permit,rid,number)
+        phase_begin(trace,'GENESIS')
         genesis,_,pin,reopen=b.read_genesis(rd,public,cv,ce,h,old_p,time.time,retain_reader=True)
         p.exact(p.tip_commitment(genesis['tip']),permit['genesis_tip_commitment'])
+        phase_begin(trace,'INITIAL_REOPEN')
         g,verify_old=reopen()
         first=role=='write' and ordinal==2
         witness,pending=collect(cv,h,rd,g,pin,genesis,public,permit,scope,rid,number,ordinal,role,
-                                 material=True,reserved=not first)
+                                 material=True,reserved=not first,trace=trace)
+        # Only after COMPLETE initial witness, no mutation or retry. Same audited
+        # immutable proof/reopen factory; existing exact fresh witness and all
+        # reserve/CAS barriers remain mandatory in the new bounded transport.
+        p.need(g.clock()<g.deadline and int(time.time())<permit['expiry'])
+        phase_begin(trace,'MUTATION_REOPEN')
+        g,verify_old=reopen()
         if role=='verify':
+            phase_begin(trace,'VERIFY_PLAN')
             ack=s.verify_plan(**witness,pending=pending)
+            phase_begin(trace,'VERIFY_FRESH')
             fresh,pending2=collect(cv,h,rd,g,pin,genesis,public,permit,scope,rid,number,ordinal,role,
-                                   material=False,reserved=True)
+                                   material=False,reserved=True,trace=trace)
             stable_witness(witness,fresh);p.exact(pending2,pending)
             p.exact(s.verify_plan(**fresh,pending=pending2),ack)
             p.need(g.clock()<g.deadline and int(time.time())<permit['expiry'])
+            phase_begin(trace,'ACK');trace.finish('DONE')
             return ack
         p.exact(pending,None);p.exact(env['WRITER_INSTALLATION_ID'],rd['WITNESS_INSTALLATION_ID'])
         host=h.Host(public_token=rd['PUBLIC_SOURCE_READ_TOKEN'],writer_token=env['PRIVATE_REF_TOKEN'],
                     reader_token=rd['PRIVATE_WITNESS_TOKEN'],writer_installation_id=int(env['WRITER_INSTALLATION_ID']),
                     reader_installation_id=int(rd['WITNESS_INSTALLATION_ID']),old_reader=g,verify_old=verify_old)
         host.verify_original=lambda:b.check_original_bytes(g,genesis['tip'],pin,old_p)
-        return append_once(host,h,cv,rd,permit,scope,genesis,pin,public,rid,number,ordinal,witness)
-    except Exception:raise p.Hold('HOLD_STAGED_DELIVERY_NO_RETRY') from None
+        result=append_once(host,h,cv,rd,permit,scope,genesis,pin,public,rid,number,ordinal,witness,trace=trace)
+        trace.finish('DONE');return result
+    except Exception:
+        trace.finish('HOLD');raise p.Hold('HOLD_STAGED_DELIVERY_NO_RETRY') from None
 
 
 def delivery_preflight(role,env):
