@@ -1,0 +1,140 @@
+name: ALFA isolated OKX reference diagnostic (manual only)
+on:
+  workflow_dispatch:
+    inputs:
+      approve_probe:
+        type: boolean
+        required: true
+        default: false
+      reviewed_sha:
+        type: string
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: alfa-okx-reference-manual
+  cancel-in-progress: false
+jobs:
+  probe:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'yule4kamamchur-ai/ALFA' &&
+      github.repository_id == '1503999681' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == 1 && github.actor_id == '286479969' &&
+      github.triggering_actor == github.actor && github.sha == inputs.reviewed_sha &&
+      github.workflow_sha == inputs.reviewed_sha && inputs.approve_probe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify reviewed commit and exact isolated source
+        env:
+          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ && "$REVIEWED_SHA" == "$GITHUB_SHA" ]]
+          [[ "$GITHUB_WORKFLOW_SHA" == "$REVIEWED_SHA" ]]
+          [[ "$(git rev-parse HEAD)" == "$REVIEWED_SHA" ]]
+          printf '%s\n' 'a19f586666ace2e4423c7597037ff40c55f72007aea73ae9609ed8c7c5676ade  ops/okx_reference_probe.py' 'b8efe372a3295c8013323735751eff16faae52a6b3047ad5a0baa05dd585a2b6  test_alfa_okx_reference_probe.py' | sha256sum -c -
+      - name: One bounded public reference read, aggregate evidence only
+        shell: bash
+        run: |
+          set -euo pipefail
+          rc=0
+          result="$(timeout --signal=KILL 12s /usr/bin/python3 -B -m ops.okx_reference_probe --probe)" || rc=$?
+          if [[ "$rc" != 0 && "$rc" != 2 ]]; then
+            printf '%s\n' '{"status":"UNKNOWN","reason":"PROBE_PROCESS_FAILED_OR_TIMED_OUT","accepted":0,"scope":"REFERENCE_ONLY_NOT_MEXC_EXECUTION"}'
+            exit 2
+          fi
+          printf '%s' "$result" | /usr/bin/python3 -I -B -c '
+          import json, re, sys
+          from decimal import Decimal
+          x=json.load(sys.stdin)
+          n=x.get("accepted")
+          s=x.get("samples")
+          status=x.get("status")
+          if (type(n) is not int or not 0<=n<=3 or type(s) is not list or len(s)!=n
+              or status not in ("OKX_REST_REFERENCE_3_OF_3_ONLY","UNKNOWN")
+              or (status=="OKX_REST_REFERENCE_3_OF_3_ONLY")!=(n==3)
+              or (int(sys.argv[1])==0)!=(n==3)
+              or x.get("venue")!="OKX" or x.get("symbol")!="SOL-USDT-SWAP"
+              or x.get("source_clock")!="OKX_REST_BOOK_GENERATION"
+              or x.get("scope")!="REFERENCE_ONLY_NOT_MEXC_EXECUTION"
+              or x.get("size_basis")!="DISPLAYED_CONTRACTS_NOT_FILL"
+              or any(x.get(k)!="UNKNOWN" for k in ("matching_engine_clock","stream_continuity","executions","mark_clock","volume_clock"))):
+              raise SystemExit("INVALID_REFERENCE_OUTPUT")
+          keys=("book_generation_ms","receive_complete_ms","apply_ms")
+          if any(type(r.get(k)) is not int or not 10**12<=r[k]<10**13 for r in s for k in keys):
+              raise SystemExit("INVALID_CLOCK_OUTPUT")
+          ts=[[r[k] for k in keys] for r in s]
+          ages=[a-t for t,_,a in ts]
+          gaps=[b[i]-a[i] for a,b in zip(ts,ts[1:]) for i in range(3)]
+          seq=[r.get("seq_id") for r in s]
+          if (any(not t<=r<=a for t,r,a in ts) or any(not 0<=v<=2000 for v in ages)
+              or any(not 0<v<=2000 for v in gaps)
+              or any(type(v) is not int or v<0 for v in seq)
+              or any(b<=a for a,b in zip(seq,seq[1:]))):
+              raise SystemExit("INVALID_REFERENCE_CLOCKS")
+          def pos(v):
+              if type(v) is not str or not 0<len(v)<=40:
+                  raise SystemExit("INVALID_REFERENCE_NUMBER")
+              d=Decimal(v)
+              if not d.is_finite() or d<=0:
+                  raise SystemExit("INVALID_REFERENCE_NUMBER")
+              return d
+          ct=x.get("ctVal")
+          if ct is not None:
+              cs=pos(ct)
+              if x.get("ctValCcy")!="SOL" or x.get("ctMult")!="1":
+                  raise SystemExit("INVALID_CONTRACT_UNIT")
+          elif n or x.get("ctValCcy") is not None or x.get("ctMult") is not None:
+              raise SystemExit("MISSING_CONTRACT_UNIT")
+          bq,aq=[],[]
+          for r in s:
+              b,a=pos(r["bid"]),pos(r["ask"])
+              bsize,asize=pos(r["bid_displayed_contracts"]),pos(r["ask_displayed_contracts"])
+              if not b<a or pos(r["bid_base_qty"])!=bsize*cs or pos(r["ask_base_qty"])!=asize*cs:
+                  raise SystemExit("INVALID_BBO_OR_SIZE")
+              bq.append(bsize);aq.append(asize)
+          reason=x.get("reason")
+          if reason is not None and (type(reason) is not str or re.fullmatch(r"[A-Za-z0-9_]{1,100}",reason) is None):
+              reason="UNCLASSIFIED"
+          rejected=x.get("rejected_evidence")
+          clock_reasons={"FUTURE_BOOK_GENERATION_CLOCK","APPLY_BEFORE_RECEIVE","STALE_BOOK_GENERATION_CLOCK"}
+          gap_reasons={"DUPLICATE_OR_OBSERVATION_GAP","NONINCREASING_SEQUENCE"}
+          if reason in clock_reasons:
+              if (type(rejected) is not dict or set(rejected)!=set(keys)|{"age_ms"}
+                  or any(type(rejected[k]) is not int for k in (*keys,"age_ms"))):
+                  raise SystemExit("INVALID_REJECTED_CLOCK")
+              t,r,a=(rejected[k] for k in keys)
+              expected=("FUTURE_BOOK_GENERATION_CLOCK" if t>r else "APPLY_BEFORE_RECEIVE" if r>a else
+                        "STALE_BOOK_GENERATION_CLOCK" if a-t>2000 else None)
+              if reason!=expected or rejected["age_ms"]!=a-t or not all(10**12<=v<10**13 for v in (t,r,a)):
+                  raise SystemExit("INVALID_REJECTED_CLOCK")
+          elif reason in gap_reasons:
+              if (type(rejected) is not dict or set(rejected)!={"intervals_ms","seq_delta"}
+                  or type(rejected["intervals_ms"]) is not dict or set(rejected["intervals_ms"])!=set(keys)
+                  or any(type(v) is not int for v in rejected["intervals_ms"].values())
+                  or type(rejected["seq_delta"]) is not int):
+                  raise SystemExit("INVALID_REJECTED_INTERVAL")
+              bad_gap=any(not 0<v<=2000 for v in rejected["intervals_ms"].values())
+              expected="DUPLICATE_OR_OBSERVATION_GAP" if bad_gap else "NONINCREASING_SEQUENCE" if rejected["seq_delta"]<=0 else None
+              if reason!=expected:
+                  raise SystemExit("INVALID_REJECTED_INTERVAL")
+          elif rejected is not None:
+              raise SystemExit("UNEXPECTED_REJECTED_EVIDENCE")
+          print(json.dumps({"status":status,"reason":reason,"venue":"OKX","scope":"REFERENCE_ONLY_NOT_MEXC_EXECUTION",
+                            "accepted":n,"book_generation_receive_apply_ms":ts,
+                            "max_age_ms":max(ages,default=None),"max_observation_gap_ms":max(gaps,default=None),
+                            "displayed_bbo_samples":n,"ctVal":ct,"ctValCcy":x.get("ctValCcy"),"ctMult":x.get("ctMult"),
+                            "min_bid_displayed_contracts":str(min(bq)) if bq else None,
+                            "min_ask_displayed_contracts":str(min(aq)) if aq else None,
+                            "rejected_evidence":rejected,"matching_engine_clock":"UNKNOWN",
+                            "stream_continuity":"UNKNOWN","execution":"UNKNOWN","mark_clock":"UNKNOWN",
+                            "volume_clock":"UNKNOWN"},sort_keys=True,allow_nan=False))
+          sys.exit(0 if n==3 else 2)
+          ' "$rc"
