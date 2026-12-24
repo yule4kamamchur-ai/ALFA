@@ -137,9 +137,29 @@ def validate_optional_target_source(provenance,ident,asof,decisions):
     p.exact(v.get('source_build'),ident['build']);p.exact(v.get('source_run'),ident['run'])
     status=v.get('status');p.need(status in ('UNKNOWN','NO_TARGET_SOURCE_CALLS','OBSERVED_TARGET_SOURCE_OBJECTS'))
     rows=v.get('rows');p.need(type(rows) is dict and len(rows)<=256)
+    if 'missing_fields_status' in v or 'missing_fields_histogram' in v:
+        from alfa_target_pre_ref_receipts import missing_summary
+        summary=missing_summary(status,rows,v.get('calls_by_route'))
+        p.need(all(k in v for k in summary))
+        for k,x in summary.items():p.exact(e.encoded(v[k]),e.encoded(x))
     if status!='OBSERVED_TARGET_SOURCE_OBJECTS':
         p.need(not rows)
+        if 'first_failure' in v:
+            from alfa_target_pre_ref_receipts import FAILURE_PHASES,FAILURE_REASONS
+            f=v['first_failure'];counts=v.get('calls_by_route')
+            p.need(status=='UNKNOWN' and v.get('reason')=='TARGET_SOURCE_CAPTURE_UNKNOWN'
+                 and type(counts) is dict and set(counts)==set(TARGET_SOURCE_ROUTES)
+                 and all(type(n) is int and 0<=n<=10000 for n in counts.values()))
+            p.need(type(f) is dict and set(f)=={'phase','reason','route','call_index','rows_before_failure','charged_bytes_capped','byte_cap_exceeded'})
+            p.need(f['phase'] in FAILURE_PHASES and f['reason'] in FAILURE_REASONS and f['route'] in TARGET_SOURCE_ROUTES
+                 and counts[f['route']]>0 and type(f['call_index']) is int and 1<=f['call_index']<=sum(counts.values())
+                 and type(f['rows_before_failure']) is int and 0<=f['rows_before_failure']<=256 and f['rows_before_failure']<f['call_index']
+                 and type(f['charged_bytes_capped']) is int and 0<=f['charged_bytes_capped']<=TARGET_SOURCE_CAP+1
+                 and type(f['byte_cap_exceeded']) is bool
+                 and f['byte_cap_exceeded']==(f['charged_bytes_capped']==TARGET_SOURCE_CAP+1)
+                 and f['byte_cap_exceeded']==(f['reason']=='BYTE_CAP'))
         return
+    p.need('first_failure' not in v)
     counts=v.get('calls_by_route');p.need(type(counts) is dict and set(counts)==set(TARGET_SOURCE_ROUTES)
          and all(type(n) is int and 0<=n<=10000 for n in counts.values()) and sum(counts.values())==len(rows))
     stores={}

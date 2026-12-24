@@ -18,58 +18,149 @@ FROZEN=("symbol","signal_event_key","signal_id","side","entry","stop","tp","orde
 ANCHOR_FIELDS=("trigger_tf","trigger_ts","signal_known_ts","entry_anchor","entry_anchor_ts",
                "m1_trigger_ts","m5_trigger_ts","structural_stop","structural_stop_ts","reference","structural_anchor",
                "v171_entry","v1686_zone","v1684_entry_optimizer")
-def need(ok): 
-    if not ok:raise ValueError("TARGET_PRE_REF_UNKNOWN")
+FAILURE_PHASES=("START","AUDIT_SCOPE","CANDIDATE_IDENTITY","FROZEN_IDENTITY","RAW_LINEAGE",
+    "PRE_REFERENCE_CLOCK","PREPARED_FRAME","PREPARED_CANDIDATE","PREPARED_INLINE_STORE",
+    "RAW_CANDIDATE","RAW_RECEIPT","TARGET_ORIGIN","BOOK_SOURCE","COST_QUOTE","CAP_SOURCE",
+    "ENV_SOURCE","ROW_MATERIALIZATION","ROW_BYTE_CHARGE")
+FAILURE_REASONS=("ROW_CAP","RAW_INDEX_INVALID","AUDIT_SCOPE_INVALID","AUDIT_CLOCK_INVALID",
+    "SYMBOL_INVALID","SIDE_INVALID","EVENT_ID_INVALID","STATUS_NOT_READY","ORDER_TYPE_INVALID",
+    "TARGET_ORIGIN_INVALID","TARGET_KIND_INVALID","SIGNAL_ID_INVALID","FROZEN_IDENTITY_INVALID",
+    "IDENTITY_SYMBOL_MISSING","IDENTITY_SIGNAL_EVENT_KEY_MISSING","IDENTITY_SIGNAL_ID_MISSING",
+    "IDENTITY_V167_ROUTE_MISSING","IDENTITY_MODEL_SCHEMA_MISSING","IDENTITY_SIDE_MISSING",
+    "IDENTITY_ORDER_TYPE_MISSING","IDENTITY_ENTRY_MISSING","IDENTITY_STOP_MISSING","IDENTITY_TP_MISSING",
+    "IDENTITY_FIELDS_MISSING","RAW_ID_INVALID","RAW_SYMBOL_INVALID","RAW_ROUTE_INVALID",
+    "TARGET_ORDINAL_INVALID","RAW_OBJECT_INVALID","CLOCK_INVALID",
+    "RAW_SOURCE_CAP","BYTE_CAP","SHARED_VALUE_HASH_CONFLICT","JSON_SHAPE_CAP","NONFINITE_SOURCE",
+    "STRING_CAP","NONJSON_SOURCE","SENSITIVE_OR_INVALID_SOURCE_KEY","SOURCE_BYTE_CAP",
+    "FRAME_ROSTER_UNKNOWN","FRAME_IDENTITY_UNKNOWN","PREPARED_SOURCE_CAP","TARGET_PRE_REF_UNKNOWN",
+    "VALUE_ERROR","TYPE_ERROR","KEY_ERROR","OVERFLOW_ERROR","ATTRIBUTE_ERROR","UNCLASSIFIED_EXCEPTION")
+def need(ok,reason="TARGET_PRE_REF_UNKNOWN"):
+    if not ok:raise ValueError(reason)
+def _phase(s,phase):
+    s["phase"]=phase
+def _failure_reason(exc):
+    # Only exact reviewed internal codes; never arbitrary exception text,
+    # traceback, symbols, candidate values, keys or provider payload.
+    if type(exc) is ValueError and len(exc.args)==1 and type(exc.args[0]) is str and exc.args[0] in FAILURE_REASONS:
+        return exc.args[0]
+    return {ValueError:"VALUE_ERROR",TypeError:"TYPE_ERROR",KeyError:"KEY_ERROR",OverflowError:"OVERFLOW_ERROR",
+            AttributeError:"ATTRIBUTE_ERROR"}.get(type(exc),"UNCLASSIFIED_EXCEPTION")
+MISSING_SOURCE_CODES=("EXACT_NATIVE_BOOK_UNKNOWN","NATIVE_COST_QUOTE_UNKNOWN","NATIVE_CAP_UNKNOWN",
+    "NATIVE_ENV_UNKNOWN","REPLACEMENT_TRIAL_NOT_ACTUAL_FUNDS","RAW_SIGNAL_RECEIPT_UNKNOWN",
+    "PRE_REFERENCE_FRAME_HASH_UNKNOWN","ACTUAL_TARGET_OR_CLOCK_UNKNOWN","TARGET_LEVEL_RECEIPT_UNKNOWN",
+    "contract_spec","liquidation_metadata","liquidation_mark","entry_fee_rate","exit_fee_rate",
+    "entry_slip_rate","exit_slip_rate","spread_cost_rate","funding_rate","tick","bid","ask",
+    "quote_ts","signal_known_ts","quote_validity","cost_domain","causal_quote_order",
+    "contract_spec_fields","liquidation_mark_clock","liquidation_metadata_clock")
+ALWAYS_UNOBSERVED=("BBO_EVENT_CLOCK_UNKNOWN","EXECUTABLE_SIZE_UNKNOWN","SETTLED_FUNDING_UNKNOWN",
+    "DETECTOR_TRIGGER_RECEIPT_UNKNOWN","ENTRY_ANCHOR_RECEIPT_UNKNOWN","RECOGNITION_CLOCK_UNKNOWN")
+def missing_summary(status,rows,counts):
+    # Counts describe source coverage per retained pre-reference target row, not
+    # distinct events, actual executions or missed opportunities. On capture
+    # failure every source row is discarded; no per-field result is inferred.
+    if status=="OBSERVED_TARGET_SOURCE_OBJECTS":
+        hist={}
+        need(type(rows) is dict and len(rows)<=MAX_ROWS)
+        for row in rows.values():
+            missing=row.get("missing_source_fields")
+            need(type(missing) is list and len(missing)<=64 and all(type(x) is str for x in missing))
+            codes=set(ALWAYS_UNOBSERVED)
+            codes.update(x if x in MISSING_SOURCE_CODES else "OTHER_MISSING_SOURCE_FIELD_UNKNOWN" for x in missing)
+            for code in codes:hist[code]=hist.get(code,0)+1
+        return {"missing_fields_status":"RETAINED_SOURCE_ROWS_ONLY","missing_fields_histogram":dict(sorted(hist.items()))}
+    valid=(type(counts) is dict and set(counts)==set(ROUTES) and all(type(n) is int and 0<=n<=10000 for n in counts.values()))
+    if status=="NO_TARGET_SOURCE_CALLS":
+        need(valid and sum(counts.values())==0 and not rows)
+        return {"missing_fields_status":"NO_TARGET_SOURCE_CALLS","missing_fields_histogram":{}}
+    need(status=="UNKNOWN" and not rows)
+    if not valid or sum(counts.values())==0:
+        return {"missing_fields_status":"UNKNOWN_CALL_COVERAGE","missing_fields_histogram":None}
+    return {"missing_fields_status":"SOURCE_ENVELOPE_UNOBSERVED",
+            "missing_fields_histogram":{"PRE_REFERENCE_SOURCE_UNOBSERVED":sum(counts.values())}}
+
 def _scope(obs):
     s=getattr(obs,"_alfa_target_pre_ref",None)
     if s is None:
-        s=dict(calls=dict.fromkeys(ROUTES,0),rows={},values={},books={},costs={},caps={},envs={},origins={},pending={},failed=False,bytes_used=4096)
+        s=dict(calls=dict.fromkeys(ROUTES,0),rows={},values={},books={},costs={},caps={},envs={},origins={},pending={},failed=False,bytes_used=4096,phase="START",first_failure=None,first_charge_overrun=None)
         obs._alfa_target_pre_ref=s
     return s
-def _fail(s):
+def _fail(s,route,exc):
+    if not s["failed"]:
+        reason=_failure_reason(exc);phase=s["phase"];charged=s["bytes_used"]
+        # An optional source read-set may catch a budget error as UNKNOWN.
+        # Keep the earliest proven cap breach rather than the later row charge.
+        if s["first_charge_overrun"] is not None:
+            phase,charged=s["first_charge_overrun"];reason="BYTE_CAP"
+        s["first_failure"]={"phase":phase,"reason":reason,"route":route,
+            "call_index":sum(s["calls"].values()),"rows_before_failure":len(s["rows"]),
+            "charged_bytes_capped":min(charged,MAX_BYTES+1),
+            "byte_cap_exceeded":charged>MAX_BYTES}
     for k in ("rows","values","books","costs","caps","envs","origins","pending"):s[k].clear()
     s["failed"]=True
 def _charge(s,k,v,reserve=0):
     # Conservative linear accounting for each new content-addressed entry.
     # Never repeatedly serialize the full bag in a hot native candidate loop.
     s["bytes_used"]+=len(market.encoded(k))+len(market.encoded(v))+32+reserve
-    need(s["bytes_used"]<=MAX_BYTES)
+    if s["bytes_used"]>MAX_BYTES and s["first_charge_overrun"] is None:
+        s["first_charge_overrun"]=(s["phase"],s["bytes_used"])
+    need(s["bytes_used"]<=MAX_BYTES,"BYTE_CAP")
 def _share(s,name,value):
     # Reuse source values without recalculation or duplicate book snapshots.
     v=dna._clone(value,MAX_BYTES);d=market.sha(v);bag=s[name]
-    if d in bag:need(market.encoded(bag[d])==market.encoded(v))
+    if d in bag:need(market.encoded(bag[d])==market.encoded(v),"SHARED_VALUE_HASH_CONFLICT")
     else:
         _charge(s,d,v);bag[d]=v
     return d
 def _before(obs,audit,raw_id,raw,c,book,candidate_book,cap,replaceable,frame_rows,now):
     s=_scope(obs);route=c["v167_route"];s["calls"][route]+=1
     if s["failed"]:return None
-    need(len(s["rows"])<MAX_ROWS and type(raw_id) is int and raw_id>0
-         and type(audit.raw) is list and raw_id<=len(audit.raw) and audit.private is not None
-         and type(audit.now) is int and audit.now==now and type(audit.targets) is list)
+    _phase(s,"AUDIT_SCOPE")
+    need(len(s["rows"])<MAX_ROWS,"ROW_CAP")
+    need(type(audit.raw) is list and audit.private is not None and type(audit.targets) is list,"AUDIT_SCOPE_INVALID")
+    need(type(raw_id) is int and 0<raw_id<=len(audit.raw),"RAW_INDEX_INVALID")
+    need(type(audit.now) is int and audit.now==now,"AUDIT_CLOCK_INVALID")
+    _phase(s,"CANDIDATE_IDENTITY")
     sym=c.get("symbol");side=c.get("side");event=c.get("signal_event_key")
-    need(type(sym) is str and re.fullmatch("[A-Z0-9]+_USDT",sym) and type(side) is int and side in (-1,1)
-         and type(event) is str and re.fullmatch(re.escape(sym)+":"+str(side)+r":EVENT:[0-9]+",event)
-         and c.get("status")=="READY" and c.get("order_type") in ("MARKET","LIMIT")
-         and c.get("primary_target_origin") in ORIGINS and type(c.get("target_kind")) is str
-         and type(c.get("signal_id")) is str and c["signal_id"])
+    need(type(sym) is str and re.fullmatch("[A-Z0-9]+_USDT",sym),"SYMBOL_INVALID")
+    need(type(side) is int and side in (-1,1),"SIDE_INVALID")
+    need(type(event) is str and re.fullmatch(re.escape(sym)+":"+str(side)+r":EVENT:[0-9]+",event),"EVENT_ID_INVALID")
+    need(c.get("status")=="READY","STATUS_NOT_READY")
+    need(c.get("order_type") in ("MARKET","LIMIT"),"ORDER_TYPE_INVALID")
+    need(c.get("primary_target_origin") in ORIGINS,"TARGET_ORIGIN_INVALID")
+    need(type(c.get("target_kind")) is str,"TARGET_KIND_INVALID")
+    need(type(c.get("signal_id")) is str and c["signal_id"],"SIGNAL_ID_INVALID")
+    _phase(s,"FROZEN_IDENTITY")
     frozen=c.get("primary_target_frozen")
-    need(type(frozen) is list and market.encoded(frozen)==market.encoded([c.get(k) for k in FROZEN]))
+    need(type(frozen) is list and market.encoded(frozen)==market.encoded([c.get(k) for k in FROZEN]),"FROZEN_IDENTITY_INVALID")
     identity={k:c.get(k) for k in v2.ID}
-    need(all(x is not None for x in identity.values()))
+    for k,x in identity.items():
+        if x is None:
+            reason="IDENTITY_"+k.upper()+"_MISSING"
+            need(False,reason if reason in FAILURE_REASONS else "IDENTITY_FIELDS_MISSING")
+    _phase(s,"RAW_LINEAGE")
     raw_key=f"{now}:{sym}:raw:{raw_id}"
     a=audit.raw[raw_id-1]
-    need(a.get("id")==raw_key and a.get("symbol")==sym and a.get("route")==route)
+    need(a.get("id")==raw_key,"RAW_ID_INVALID")
+    need(a.get("symbol")==sym,"RAW_SYMBOL_INVALID")
+    need(a.get("route")==route,"RAW_ROUTE_INVALID")
     ordinal=len(audit.targets)+1;target_key=f"{now}:{sym}:target:{ordinal}"
-    need(target_key not in s["rows"] and type(raw) is dict)
+    need(target_key not in s["rows"],"TARGET_ORDINAL_INVALID")
+    need(type(raw) is dict,"RAW_OBJECT_INVALID")
+    _phase(s,"PRE_REFERENCE_CLOCK")
     clock=market._clock(obs.clock())
-    need(type(now) is int and 10**12<=now<=clock[0] and market._ordered(obs.capture_started,clock))
+    need(type(now) is int and 10**12<=now<=clock[0] and market._ordered(obs.capture_started,clock),"CLOCK_INVALID")
     # Exact canonical pre-reference candidate with value/frame references, not
     # a duplicate full chart or a candidate reconstructed after rejection.
-    frame=dna._frame(frame_rows,sym);parts=dna._candidate_parts(c,frame)
+    _phase(s,"PREPARED_FRAME")
+    frame=dna._frame(frame_rows,sym)
+    _phase(s,"PREPARED_CANDIDATE")
+    parts=dna._candidate_parts(c,frame)
     inline=parts.pop("prepared_inline")
+    _phase(s,"PREPARED_INLINE_STORE")
     value_refs={k:_share(s,"values",value) for k,value in inline.items()}
-    dna._plain(raw);need(len(market.encoded(raw))<=dna.MAX_CANDIDATE_BYTES)
+    _phase(s,"RAW_CANDIDATE")
+    dna._plain(raw);need(len(market.encoded(raw))<=dna.MAX_CANDIDATE_BYTES,"RAW_SOURCE_CAP")
+    _phase(s,"RAW_RECEIPT")
     raw_source=(getattr(obs,"_alfa_alt_receipts",None) or {}).get("raw",{}).get((sym,raw_id))
     if type(raw_source) is not dict or not raw_source.get("actual_raw_observed"):
         raw_source=None
@@ -80,6 +171,7 @@ def _before(obs,audit,raw_id,raw,c,book,candidate_book,cap,replaceable,frame_row
             or not market._ordered(market._clock(raw_source["actual_raw_observed"]),clock)):raw_source=None
     # Reuse the original passive native ALT target-source witness when
     # available (also applicable to its actual native BASE representative).
+    _phase(s,"TARGET_ORIGIN")
     origin=(getattr(obs,"_alfa_alt_receipts",None) or {}).get("origins",{}).get(alt._key(c))
     origin_id=None
     if type(origin) is dict and origin.get("symbol")==sym and market.sha({k:v for k,v in origin.items() if k!="source_id"})==origin.get("source_id") and market._ordered(market._clock(origin["observed_clock"]),clock):
@@ -89,17 +181,21 @@ def _before(obs,audit,raw_id,raw,c,book,candidate_book,cap,replaceable,frame_row
     # replacement trial book as actual funds.
     direct=candidate_book is book and replaceable is None
     book_id=cost_id=cap_id=env_id=None;missing=[]
+    _phase(s,"BOOK_SOURCE")
     try:book_id=_share(s,"books",funded.project_native_book(book,now))
     except Exception:missing.append("EXACT_NATIVE_BOOK_UNKNOWN")
+    _phase(s,"COST_QUOTE")
     try:
         q,m=funded._cost_quote(c,now);missing.extend(m)
         cost_id=_share(s,"costs",q)
     except Exception:missing.append("NATIVE_COST_QUOTE_UNKNOWN")
+    _phase(s,"CAP_SOURCE")
     try:
         cp=funded._cap(cap)
         if cp is None or not all(funded._num(cp[k]) for k in funded.CAP_FIELDS):missing.append("NATIVE_CAP_UNKNOWN")
         cap_id=_share(s,"caps",cp)
     except Exception:missing.append("NATIVE_CAP_UNKNOWN")
+    _phase(s,"ENV_SOURCE")
     try:
         prefix=sym.replace("_USDT","")
         env_id=_share(s,"envs",{"native_env":{k:os.getenv(k) for k in funded.ENV_KEYS},
@@ -108,6 +204,7 @@ def _before(obs,audit,raw_id,raw,c,book,candidate_book,cap,replaceable,frame_row
     except Exception:missing.append("NATIVE_ENV_UNKNOWN")
     if not direct:missing.append("REPLACEMENT_TRIAL_NOT_ACTUAL_FUNDS")
     if not raw_source:missing.append("RAW_SIGNAL_RECEIPT_UNKNOWN")
+    _phase(s,"ROW_MATERIALIZATION")
     row=dict(raw_id=raw_key,raw_index=raw_id,predicted_ordinal=ordinal,predicted_target_id=target_key,
         route=route,symbol=sym,side=side,event_id=event,signal_id=c["signal_id"],signal_known_ts=c.get("signal_known_ts"),
         native_asof=now,pre_reference_clock=clock,clock_semantics="NATIVE_PRE_REFERENCE_TARGET_OBSERVATION_NOT_DECISION",
@@ -126,6 +223,7 @@ def _before(obs,audit,raw_id,raw,c,book,candidate_book,cap,replaceable,frame_row
         actual_binding_status="NOT_BOUND",actual_final_quantity=None,economic_result=None,admission=None,execution=None,pnl=None)
     # Keep source identity object only in memory until actual native audit.target;
     # no synthetic UID or target count is asserted from the predicted ordinal.
+    _phase(s,"ROW_BYTE_CHARGE")
     _charge(s,target_key,row,reserve=2048) # actual binding/seal fields still added
     s["rows"][target_key]=row;s["pending"][target_key]=c
     return target_key
@@ -134,8 +232,8 @@ def record_before(audit,raw_id,raw,c,book,candidate_book,cap,replaceable,frame_r
     obs=market.current()
     if obs is None or getattr(obs,"target_source_enabled",False) is not True or type(c) is not dict or c.get("v167_route") not in ROUTES:return None
     try:return _before(obs,audit,raw_id,raw,c,book,candidate_book,cap,replaceable,frame_rows,now)
-    except Exception:
-        try:_fail(_scope(obs))
+    except Exception as exc:
+        try:_fail(_scope(obs),c["v167_route"],exc)
         except Exception:pass
         return None
 
@@ -180,8 +278,10 @@ def seal(obs,bar_receipt,frame_state):
     basis=dict(version=VERSION,source_build=obs.build,source_run=obs.run,status="UNKNOWN",rows={})
     try:
         s=_scope(obs);basis["calls_by_route"]=dict(s["calls"])
-        if s["failed"]:return {**basis,"reason":"TARGET_SOURCE_CAPTURE_UNKNOWN"}
-        if not s["rows"]:return {**basis,"status":"NO_TARGET_SOURCE_CALLS"}
+        if s["failed"]:return {**basis,"reason":"TARGET_SOURCE_CAPTURE_UNKNOWN","first_failure":s["first_failure"],
+            **missing_summary("UNKNOWN",{},basis["calls_by_route"])}
+        if not s["rows"]:return {**basis,"status":"NO_TARGET_SOURCE_CALLS",
+            **missing_summary("NO_TARGET_SOURCE_CALLS",{},basis["calls_by_route"])}
         need(type(frame_state) is dict and frame_state.get("health",{}).get("run_id")==str(obs.run)
              and frame_state.get("health",{}).get("run_attempt")=="1"
              and frame_state.get("alfa_runtime",{}).get("mode")=="PAPER"
@@ -207,7 +307,9 @@ def seal(obs,bar_receipt,frame_state):
             ready[key]={**q,"row_sha256":market.sha(q)}
         out={**basis,"status":"OBSERVED_TARGET_SOURCE_OBJECTS","rows":ready,
              **{k:s[k] for k in ("values","books","costs","caps","envs","origins")},
-             "bound_source_fields_count":sum(r["status"]=="BOUND_PRE_REFERENCE_SOURCE_FIELDS_ONLY" for r in ready.values())}
+             "bound_source_fields_count":sum(r["status"]=="BOUND_PRE_REFERENCE_SOURCE_FIELDS_ONLY" for r in ready.values()),
+             **missing_summary("OBSERVED_TARGET_SOURCE_OBJECTS",ready,basis["calls_by_route"])}
         need(len(market.encoded(out))<=MAX_BYTES)
         return out
-    except Exception:return {**basis,"reason":"TARGET_SOURCE_SEAL_UNKNOWN"}
+    except Exception:return {**basis,"reason":"TARGET_SOURCE_SEAL_UNKNOWN",
+        **missing_summary("UNKNOWN",{},basis.get("calls_by_route"))}
