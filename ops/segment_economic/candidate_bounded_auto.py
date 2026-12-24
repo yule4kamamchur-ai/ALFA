@@ -70,11 +70,12 @@ def preflight_evidence(env,public,now):
     p.run(current,run_id=rid,number=n,build=permit['build'],workflow=p.WORKFLOW,path=p.PATH,completed=False)
     p.need(current['created']<=current['updated']<=now and now-current['created']<=600)
     # If another eligible source was already created, don't admit private work.
-    p.need(all(x['number']<=n for x in ss))
+    if not all(x['number']<=n for x in ss):raise p.AutoHold('AUTO_FUTURE_SOURCE_CREATED')
     past=[public.checked_number(ss,i)[0] for i in range(first,n)]
     for i,row in enumerate(past):
         p.run(row,run_id=row['id'],number=first+i,build=permit['build'],workflow=p.WORKFLOW,path=p.PATH,completed=True)
-    prior=r.select_verifiers(public,permit,vv,past,current)
+    try:prior=r.select_verifiers(public,permit,vv,past,current)
+    except Exception as exc:p.stage_error(True,'AUTO_PRIOR_ACK_CHECK',exc)
     previous=permit['genesis_ack'];p.oid(previous)
     for i,row in enumerate(past):
         verifier,job,line=prior[row['id']]
@@ -90,10 +91,12 @@ def preflight_evidence(env,public,now):
     return dict(scope=scope,run=rid,number=n,build=permit['build'])
 
 def preflight(env=os.environ):
-    import ordinary_source as src
-    mark=preflight_evidence(env,r.Public(env['PUBLIC_SOURCE_READ_TOKEN'],src.once),int(time.time()))
-    marker_write(env,mark);fixed_output(env,'eligible')
-    return 'AUTO_PRIVATE_PREFLIGHT_ELIGIBLE'
+    try:
+        import ordinary_source as src
+        mark=preflight_evidence(env,r.Public(env['PUBLIC_SOURCE_READ_TOKEN'],src.once),int(time.time()))
+        marker_write(env,mark);fixed_output(env,'eligible')
+        return 'AUTO_PRIVATE_PREFLIGHT_ELIGIBLE'
+    except Exception as exc:p.stage_error(True,'AUTO_PREFLIGHT_CHECK',exc)
 
 def capture_once(state_root,runner,observer,identify,save,ready,env):
     """Exactly one primary invocation. Preparation failure falls back before
@@ -149,11 +152,13 @@ def scan(env=os.environ):
                         lambda:src.profile(),src.save_once,ready,env)
 
 def publish(env=os.environ):
-    import candidate_bounded_write as writer
-    env={**env,'ALFA_CANDIDATE_ONLY_PINS':env['ALFA_CANDIDATE_AUTO_ORIGINAL_PINS']}
-    permit,scope,rid,n=r.load_lane(writer.readonly_env(env),int(time.time()))
-    p.need(p.is_auto(permit))
-    p.exact(marker_read(env),dict(scope=scope,run=rid,number=n,build=permit['build']))
+    try:
+        import candidate_bounded_write as writer
+        env={**env,'ALFA_CANDIDATE_ONLY_PINS':env['ALFA_CANDIDATE_AUTO_ORIGINAL_PINS']}
+        permit,scope,rid,n=r.load_lane(writer.readonly_env(env),int(time.time()))
+        p.need(p.is_auto(permit))
+        p.exact(marker_read(env),dict(scope=scope,run=rid,number=n,build=permit['build']))
+    except Exception as exc:p.stage_error(True,'AUTO_LOCAL_MARKER_CHECK',exc)
     return writer.publish(env)
 
 def outcome(env=os.environ):
@@ -168,5 +173,10 @@ if __name__=='__main__':
         op=sys.argv[1]
         if op!='scan':private_deps()
         print({'preflight':preflight,'scan':scan,'publish':publish,'outcome':outcome}[op]())
-    except Exception:
+    except Exception as exc:
+        # Public fixed enum ONLY. Never print exception text/traceback,
+        # provider response, protected permit, IDs, paths or private bytes.
+        if p is not None and isinstance(exc,p.AutoHold):
+            code=exc.code if type(exc.code) is str and exc.code in p.AUTO_DIAGNOSTICS else 'AUTO_UNKNOWN'
+            print('AUTO_HOLD_REASON='+code,file=sys.stderr)
         print('HOLD_CANDIDATE_AUTO_NO_RETRY',file=sys.stderr);raise SystemExit(2)

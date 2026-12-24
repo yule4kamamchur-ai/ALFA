@@ -30,6 +30,38 @@ ACK_PREFIX = VERSION + ' ACK '
 class Hold(ValueError):
     pass
 
+# Fixed public labels only. Never include exception text, payload, IDs, paths,
+# tokens or private hashes. A label describes the last guard/stage, not a
+# reconstructed explanation when a provider result is ambiguous.
+AUTO_DIAGNOSTICS=frozenset({
+    'AUTO_PREFLIGHT_CHECK','AUTO_PRIOR_ACK_CHECK','AUTO_FUTURE_SOURCE_CREATED',
+    'AUTO_LOCAL_MARKER_CHECK','AUTO_WRITER_LANE_CHECK','AUTO_SOURCE_ATTESTATION_CHECK',
+    'AUTO_READER_LANE_CHECK','AUTO_READER_GENESIS_CHECK','AUTO_READER_SOURCE_LIST_CHECK',
+    'AUTO_READER_PRIOR_ACK_CHECK','AUTO_READER_PRIVATE_CHAIN_CHECK','AUTO_READER_PRIOR_RECEIPT_CHECK',
+    'AUTO_READER_CURRENT_SOURCE_CHECK','AUTO_READER_ANCESTRY_CHECK','AUTO_READER_FINAL_REFS_CHECK',
+    'AUTO_READER_FINAL_LISTING_CHECK','AUTO_READER_PLAN_CHECK','AUTO_STAGE_BUILD_CHECK',
+    'AUTO_ORIGINAL_SCOPE_CHECK','AUTO_PRE_RESERVATION_CHECK','AUTO_PUBLIC_RESERVATION_ATTEMPT_UNKNOWN',
+    'AUTO_AFTER_PUBLIC_RESERVATION_CHECK','AUTO_PRIVATE_RESERVATION_ATTEMPT_UNKNOWN',
+    'AUTO_BEFORE_CAS_CHECK','AUTO_CAS_ATTEMPT_UNKNOWN','AUTO_POST_CAS_READBACK_CHECK',
+    'AUTO_BEFORE_RESERVE_WITNESS_CHECK','AUTO_BEFORE_RESERVE_SOURCE_LIST_DRIFT',
+    'AUTO_BEFORE_RESERVE_VERIFIER_LIST_DRIFT','AUTO_BEFORE_RESERVE_ACK_DRIFT',
+    'AUTO_BEFORE_CAS_WITNESS_CHECK','AUTO_BEFORE_CAS_SOURCE_LIST_DRIFT',
+    'AUTO_BEFORE_CAS_VERIFIER_LIST_DRIFT','AUTO_BEFORE_CAS_ACK_DRIFT',
+    'AUTO_SOURCE_LIST_DRIFT','AUTO_VERIFIER_LIST_DRIFT','AUTO_UNKNOWN'
+})
+class AutoHold(Hold):
+    def __init__(self,code):
+        self.code=code if type(code) is str and code in AUTO_DIAGNOSTICS else 'AUTO_UNKNOWN'
+        super().__init__('HOLD_CANDIDATE_AUTO_NO_RETRY')
+
+def stage_error(enabled,code,exc):
+    # Preserve an already validated specific enum, never the raw exception.
+    # Manual behavior stays exactly the same.
+    if enabled:
+        if isinstance(exc,AutoHold):raise exc from None
+        raise AutoHold(code) from None
+    raise exc
+
 def need(condition):
     if not condition:
         raise Hold('HOLD_CANDIDATE_BOUNDED_SUCCESSOR')
