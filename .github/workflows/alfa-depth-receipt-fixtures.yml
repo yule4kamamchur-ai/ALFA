@@ -1,0 +1,26 @@
+name: ALFA private depth receipt fixtures
+on:
+  push:
+    branches:
+      - 'research/private-depth-receipts-20261224'
+    paths:
+      - '*.py'
+      - 'ops/alfa_*.py'
+      - 'ops/segment_checkpoint/**'
+      - 'ops/segment_economic/**'
+      - '.github/workflows/alfa-paper.yml'
+      - '.github/workflows/alfa-depth-receipt-fixtures.yml'
+permissions:
+  contents: read
+jobs:
+  private-depth-receipt-fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Offline depth receipt and custody fixtures only
+        run: PYTHONPATH="$GITHUB_WORKSPACE:$GITHUB_WORKSPACE/ops/segment_economic" python3 -B -m unittest -v test_alfa_depth_receipt_provenance

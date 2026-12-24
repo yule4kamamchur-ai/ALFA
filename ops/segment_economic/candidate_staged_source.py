@@ -192,6 +192,15 @@ def validate_optional_target_source(provenance,ident,asof,decisions):
     p.exact(v.get('bound_source_fields_count'),bound);p.exact(by_route,counts)
 
 
+def validate_optional_depth(stage,run):
+    provenance=stage['market_provenance']
+    if type(provenance) is not dict or 'depth_receipts_v1' not in provenance:
+        return
+    from alfa_depth_receipt_provenance import verify_stage_depth
+    result=verify_stage_depth(stage,run['build'],run['id'])
+    p.need(type(result) is dict and result.get('status') in ('VERIFIED_DISPLAYED_SOURCE_ONLY','UNKNOWN'))
+
+
 def source_identity(source,run,stage):
     p.obj(source,'repo_id ref run run_attempt build commit parent git_blob bytes_sha256 memory_blob lifetime run_completed_success persisted_exact_commit job')
     for k,v in dict(repo_id=p.REPO,ref=e.SOURCE,run=run['id'],run_attempt=1,build=run['build'],
@@ -206,6 +215,7 @@ def source_identity(source,run,stage):
     native_seconds(stage['ts']);validate_stage_v2(stage['decisions'])
     validate_optional_dna_siblings(stage['market_provenance'],stage['ident'],stage['ts'])
     validate_optional_target_source(stage['market_provenance'],stage['ident'],stage['ts'],stage['decisions'])
+    validate_optional_depth(stage,run)
 
 
 def build_stage(permit,scope,run,frame,source,state_bytes,memory_bytes,captured):

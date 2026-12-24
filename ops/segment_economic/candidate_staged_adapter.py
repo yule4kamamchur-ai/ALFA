@@ -20,6 +20,8 @@ DNA_CAPTURE='ALFA_STAGED_DNA_PRE_CAP_CAPTURE'
 DNA_BUILD='ALFA_STAGED_DNA_PRE_CAP_APPROVED_BUILD'
 TARGET_CAPTURE='ALFA_STAGED_TARGET_SOURCE_CAPTURE'
 TARGET_BUILD='ALFA_STAGED_TARGET_SOURCE_APPROVED_BUILD'
+DEPTH_CAPTURE='ALFA_STAGED_DEPTH_RECEIPTS_CAPTURE'
+DEPTH_BUILD='ALFA_STAGED_DEPTH_RECEIPTS_APPROVED_BUILD'
 MARKER='alfa-staged-v1-private-permit.json'
 
 
@@ -144,6 +146,7 @@ def capture_market_or_native(runner,args,kw,ident,env,*,native_capture,native_ob
     flags={}
     if env.get(DNA_CAPTURE)=='true' and env.get(DNA_BUILD)==build:flags['dna_pre_cap_enabled']=True
     if env.get(TARGET_CAPTURE)=='true' and env.get(TARGET_BUILD)==build:flags['target_source_enabled']=True
+    if env.get(DEPTH_CAPTURE)=='true' and env.get(DEPTH_BUILD)==build:flags['depth_receipts_enabled']=True
     return capture_native_v2(runner,args,kw,ident,enabled=True,**flags)
 
 
