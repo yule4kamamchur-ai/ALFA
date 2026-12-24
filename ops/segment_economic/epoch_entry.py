@@ -10,6 +10,56 @@ def connect(env,mode):
     e.ok(inst==str(cfg['installation_id']) and (mode=='readonly' or inst==env['WRITER_INSTALLATION_ID']),'HOLD_PRIVATE_SCOPE')
     rd=env['PRIVATE_WITNESS_TOKEN'];wr=rd if mode=='readonly' else env['PRIVATE_REF_TOKEN']
     return S.Epoch(cfg,seed,wr,rd,int(inst),mode=mode).initialize().configure(pin)
+
+def _open_staged_readonly(env,seed):
+    # No mode/writer parameter: this path cannot construct an economic
+    # transport even if mistakenly called by a future live writer.
+    e.ok(env.get('ALFA_SHADOW_ECONOMIC_MODE')=='CONTINUOUS' and e.oid(seed,40) and
+         not any(env.get(k) for k in ('PRIVATE_REF_TOKEN','WRITER_INSTALLATION_ID')),
+         'HOLD_STAGED_OLD_READONLY_SCOPE')
+    raw=env.get('ALFA_ECONOMIC_CUTOVER');e.ok(type(raw) is str and 0<len(raw)<=1500,'HOLD_SUCCESSOR_PIN_MISSING')
+    pin=gate.exact_pin(raw);cfg=S.S.f.exact_config(env['ALFA_SEGMENT_EPOCH_PINS']);inst=env['WITNESS_INSTALLATION_ID']
+    e.ok(inst==str(cfg['installation_id']),'HOLD_PRIVATE_SCOPE')
+    rd=env['PRIVATE_WITNESS_TOKEN']
+    return S.Epoch(cfg,seed,rd,rd,int(inst),mode='readonly').initialize().configure(pin)
+
+def connect_staged_reader(env,reviewed_build):
+    # Separate non-mutating old-epoch reader authority for protected STAGED_V1
+    # workflow_run jobs only. Authenticate the original environment and actual
+    # provider event BEFORE applying a local old-reader build/mode pin. Never
+    # rewrite GITHUB_EVENT_NAME or widen the existing dispatch writer gate.
+    import time
+    import candidate_staged_pilot as policy
+    import candidate_staged_adapter as ad
+    import candidate_bounded_reader as br
+    e.ok(env.get('GITHUB_EVENT_NAME')=='workflow_run' and env.get(ad.MODE)=='true' and
+         env.get(br.READ_ENV)=='true' and e.oid(reviewed_build,40) and
+         reviewed_build==env.get('GITHUB_SHA')==env.get('GITHUB_WORKFLOW_SHA') and
+         not any(env.get(k) for k in ('PRIVATE_REF_TOKEN','WRITER_INSTALLATION_ID','GH_TOKEN','GITHUB_TOKEN',
+                    'ACTIONS_ID_TOKEN_REQUEST_TOKEN','ACTIONS_ID_TOKEN_REQUEST_URL')),
+         'HOLD_STAGED_OLD_READONLY_LANE')
+    seed=env.get('ALFA_ECONOMIC_GENESIS');pub=env.get('PUBLIC_SOURCE_READ_TOKEN');witness=env.get('PRIVATE_WITNESS_TOKEN')
+    e.ok(e.oid(seed,40) and all(type(t) is str and 12<=len(t)<=4096 for t in (pub,witness)) and pub!=witness,
+         'HOLD_STAGED_OLD_READONLY_SCOPE')
+    now=int(time.time());public=br.Public(pub,src.once)
+    if env.get('GITHUB_WORKFLOW_REF')==e.REPO+'/'+policy.SEAL_PATH+'@refs/heads/main':
+        e.ok(env.get('GITHUB_JOB')=='stage_seal','HOLD_STAGED_OLD_READONLY_JOB')
+        permit,scope,rid,number=ad.lane(env,'sealer',now)
+        ad.sealer_source(env,permit,public,rid,number)
+    elif env.get('GITHUB_WORKFLOW_REF')==e.REPO+'/'+policy.DELIVERY_PATH+'@refs/heads/main':
+        import candidate_staged_delivery as delivery
+        job=env.get('GITHUB_JOB')
+        e.ok(type(job) is str and re.fullmatch(r'(write|verify)[234]',job) is not None,'HOLD_STAGED_OLD_READONLY_JOB')
+        role='write' if job.startswith('write') else 'verify'
+        permit,scope,rid,number,ordinal=delivery.lane(env,role,now)
+        delivery.delivery_identity(env,public,permit,rid,number)
+        delivery.current_job(public,public.run(rid),ordinal,role)
+    else:raise e.Hold('HOLD_STAGED_OLD_READONLY_WORKFLOW')
+    e.ok(permit['build']==reviewed_build,'HOLD_STAGED_OLD_READONLY_BUILD')
+    # Mode pin is private to this read-only transport, never changes protected
+    # variables, writer approval or the actual provider event.
+    rd={**env,'ALFA_ECONOMIC_APPROVED_BUILD':reviewed_build,'ALFA_SHADOW_ECONOMIC_MODE':'CONTINUOUS'}
+    return _open_staged_readonly(rd,seed)
 def cap_state(cap,commit,env):
     # Pull only the ALFA public PAPER state for the immutable, owner-pinned first missed tick.
     prefix='/repos/'+e.REPO;oid=commit['tree']['sha']

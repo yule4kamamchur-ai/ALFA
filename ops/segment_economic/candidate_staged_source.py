@@ -1,0 +1,413 @@
+"""OFF-only STAGED_V1 source custody primitives; NOT a CLI or deployment.
+The caller MUST be the later reviewed protected source/sealer host. No scanner,
+model execution, journal append, public market-data publication or retries.
+Private data is returned only in-process. All refs are new create-only scoped
+stage reservations. Any ambiguous mutation is terminal for this stage/permit.
+"""
+import base64
+import re,time
+from types import SimpleNamespace
+from urllib.request import Request, build_opener
+
+import candidate_bounded_pilot as p
+import candidate_bounded_reader as r
+import candidate_staged_pilot as s
+import economic_source as e
+import economic_archive as a
+import ordinary_source as src
+from native_observer import validate_stage_v2
+
+PREFIX='staged-source-v1/'
+MAX_MEMORY=112*1024*1024
+
+
+def stage_refs(scope,ordinal,number):
+    key=s.stage_once(scope,ordinal,number)
+    return ('refs/tags/alfa-staged-source-once-'+key,
+            'refs/tags/alfa-staged-private-once-'+key,
+            'refs/heads/alfa-staged-source-'+key)
+
+
+def paths(scope,ordinal,receipt_digest):
+    p.oid(scope);p.oid(receipt_digest)
+    p.need(type(ordinal) is int and 2<=ordinal<=4)
+    base=PREFIX+scope+'/ordinal-'+str(ordinal)+'/'
+    return base+'manifest.json',base+'receipt-'+receipt_digest+'.json.gz'
+
+
+def native_seconds(timestamp_ms):
+    # Scanner updated_ts is epoch milliseconds; provider/permit clocks are UTC seconds.
+    # Raw exact millis stay in the sealed native frame, never relabelled.
+    ms=p.num(timestamp_ms);return p.num(ms//1000)
+
+
+def source_identity(source,run,stage):
+    p.obj(source,'repo_id ref run run_attempt build commit parent git_blob bytes_sha256 memory_blob lifetime run_completed_success persisted_exact_commit job')
+    for k,v in dict(repo_id=p.REPO,ref=e.SOURCE,run=run['id'],run_attempt=1,build=run['build'],
+                    run_completed_success=False,persisted_exact_commit=True).items():p.exact(source[k],v)
+    for k in ('commit','parent','git_blob','memory_blob'):p.oid(source[k],40)
+    p.oid(source['bytes_sha256']);p.num(source['job']);p.need(source['commit']!=source['parent'])
+    p.need(type(source['lifetime']) is list and len(source['lifetime'])==2)
+    for x in source['lifetime']:p.num(x)
+    p.obj(stage,'kind ident ts profile_sha256 public_state_sha256 frame decisions d_typed_inputs market_provenance')
+    p.exact(stage['kind'],e.KIND);p.need(e.legal_identity(stage['ident']))
+    p.exact(stage['ident']['run'],run['id']);p.exact(stage['ident']['build'],run['build'])
+    native_seconds(stage['ts']);validate_stage_v2(stage['decisions'])
+
+
+def build_stage(permit,scope,run,frame,source,state_bytes,memory_bytes,captured):
+    """Freeze existing attested native source; never invoke scanner/attestation."""
+    s.permit_scope(permit,scope,captured)
+    number=p.num(run['number']);ordinal=number-permit['first_number']+2
+    p.need(2<=ordinal<=4)
+    p.run(run,run_id=p.num(run['id']),number=number,build=permit['build'],
+          workflow=p.WORKFLOW,path=p.PATH,completed=False)
+    p.need(type(frame) is e.VerifiedFrame and frame.complete is False and
+           frame.source_sha256==e.digest(e.encoded(source)))
+    native=e.only_safely(frame.sealed_bytes);source_identity(source,run,native)
+    known=native_seconds(native['ts'])
+    p.need(permit['issued']<=run['created']<=known<=captured<permit['expiry'] and captured-run['created']<=600)
+    p.need(type(state_bytes) is bytes and 0<len(state_bytes)<=e.LIMIT and
+           a.git_blob(state_bytes)==source['git_blob'] and e.digest(state_bytes)==source['bytes_sha256'])
+    p.need(type(memory_bytes) is bytes and 0<len(memory_bytes)<=MAX_MEMORY and
+           a.git_blob(memory_bytes)==source['memory_blob'])
+    stage_sha=e.digest(frame.sealed_bytes)
+    # Exact old source-only receipt vocabulary, no economic account mutation.
+    receipt=dict(version=s.VERSION,scope=scope,ordinal=ordinal,source=source,
+                 stage_sha256=stage_sha,ordinary_native_stage=native,
+                 model_executions=None,financial_results=None)
+    rb=a.z(receipt,a.MAX_RECEIPT)
+    manifest=dict(version=s.VERSION,scope=scope,ordinal=ordinal,run=run['id'],
+                  number=number,build=run['build'],source=source['commit'],parent=source['parent'],
+                  state_sha256=e.digest(state_bytes),memory_sha256=e.digest(memory_bytes),
+                  stage_sha256=stage_sha,receipt_sha256=r.digest(rb),known=known,captured=captured)
+    mp,rp=paths(scope,ordinal,manifest['receipt_sha256'])
+    return manifest,{mp:p.enc(manifest).encode(),rp:rb}
+
+
+def read_stage(g,head,genesis_head,scope,ordinal):
+    """Private immutable Git commit readback: exact parent, two additions, bytes."""
+    p.need(g.clock()<g.deadline)
+    p.oid(head,40);p.oid(genesis_head,40);p.need(head!=genesis_head)
+    parent,diff=g.commit_info(head);p.exact(parent,genesis_head)
+    p.need(type(diff) is list and len(diff)==2 and
+           all(type(d) is dict and d.get('status')=='added' for d in diff))
+    mp,_=paths(scope,ordinal,'0'*64)
+    mo,mb=g._read_checked_leaf(head,mp,False);p.exact(mo,r.blob(mb))
+    manifest=r.parse_json(mb)
+    p.obj(manifest,'version scope ordinal run number build source parent state_sha256 memory_sha256 stage_sha256 receipt_sha256 known captured')
+    p.exact(mb,p.enc(manifest).encode())
+    for k,v in dict(version=s.VERSION,scope=scope,ordinal=ordinal).items():p.exact(manifest[k],v)
+    for k in ('state_sha256','memory_sha256','stage_sha256','receipt_sha256'):p.oid(manifest[k])
+    mp,rp=paths(scope,ordinal,manifest['receipt_sha256'])
+    ro,rb=g._read_checked_leaf(head,rp,False)
+    p.exact(ro,r.blob(rb));p.exact(r.digest(rb),manifest['receipt_sha256'])
+    p.exact({d['filename']:d['sha'] for d in diff},{mp:mo,rp:ro})
+    rec=a.unzip(rb,a.MAX_RECEIPT);p.exact(a.z(rec,a.MAX_RECEIPT),rb)
+    p.obj(rec,'version scope ordinal source stage_sha256 ordinary_native_stage model_executions financial_results')
+    for k,v in dict(version=s.VERSION,scope=scope,ordinal=ordinal,stage_sha256=manifest['stage_sha256'],
+                    model_executions=None,financial_results=None).items():p.exact(rec[k],v)
+    native=rec['ordinary_native_stage'];source=rec['source']
+    source_identity(source,dict(id=manifest['run'],build=manifest['build']),native)
+    for k,v in dict(source=source['commit'],parent=source['parent'],state_sha256=source['bytes_sha256'],
+                    known=native_seconds(native['ts']),stage_sha256=e.digest(e.encoded(native))).items():p.exact(manifest[k],v)
+    p.need(g.clock()<g.deadline)
+    return manifest,rec,{mp:mb,rp:rb}
+
+
+def marker_shape(log,prefix,job):
+    """Cheap pre-mint guard: canonical single timestamped opaque marker only."""
+    p.need(type(log) is str and len(log)<=r.MAX_LOG)
+    rows=[x for x in log.splitlines() if prefix in x];p.need(len(rows)==1)
+    match=re.fullmatch('('+r.STAMP+') '+re.escape(prefix)+'([0-9a-f]{64})',rows[0])
+    p.need(match is not None)
+    stamp=r.utc(match.group(1));p.need(job['started']<=stamp<=job['completed'])
+    return p.oid(match.group(2)),stamp
+
+
+def marker_from_log(log,prefix,expected,job):
+    """Match exact independently derived private-byte commitment after readback."""
+    value,stamp=marker_shape(log,prefix,job);p.exact(value,expected)
+    return prefix+expected,stamp
+
+
+def writer_evidence(public,token,run,manifest,receipt,seal,now):
+    # Obtain exact source paper job by persisted source job id, never select
+    # whichever successful job happens to contain an echoed marker.
+    job=public.job(p.num(receipt['source']['job']))
+    s.job_done(job,run,'paper',s.STAGE_STEP,now)
+    persist='Persist only after a successful, explicitly requested cycle'
+    names=[step['name'] for step in job['steps']]
+    p.exact([step for step in job['steps'] if step['name']==persist],
+            [dict(name=persist,status='completed',conclusion='success')])
+    p.need(names.index(persist)<names.index(s.STAGE_STEP) and
+           job['started']<=manifest['captured']<=job['completed']<=run['updated'])
+    listing=public.get('/actions/runs/'+str(run['id'])+'/attempts/1/jobs?per_page=100')
+    p.need(type(listing['total_count']) is int and 0<listing['total_count']==len(listing['jobs'])<=100)
+    candidates=[r.normalize_job(x) for x in listing['jobs'] if x.get('name')=='paper']
+    p.exact(candidates,[job])
+    marker,stamp=marker_from_log(r.download_log(token,job['id']),s.STAGE_MARK,seal,job)
+    p.exact(public.job(job['id']),job)
+    return job,marker,stamp
+
+
+def read_memory(source):
+    # Source is public by immutable audited commit; never send credentials to raw host.
+    p.oid(source['commit'],40);p.oid(source['memory_blob'],40)
+    url='https://raw.githubusercontent.com/'+e.REPO+'/'+source['commit']+'/state/'+src.MEMORY
+    with build_opener(src.NoRedirect()).open(Request(url,headers={'User-Agent':'ALFA-staged-memory-verification'}),timeout=7) as response:
+        p.exact(response.status,200);data=response.read(MAX_MEMORY+1)
+    p.need(type(data) is bytes and 0<len(data)<=MAX_MEMORY and a.git_blob(data)==source['memory_blob'])
+    return data
+
+
+def completed_material(cv,env,run,manifest,receipt,*,memory_reader=read_memory):
+    """Independent immutable source readback, using original strict completed_source.
+    Called by separate after-completion sealer only, never by live primary scanner.
+    """
+    frame,source=cv.completed_source(SimpleNamespace(run=manifest['run'],build=manifest['build']),receipt,env)
+    p.exact(source,receipt['source']);p.exact(frame.source_sha256,e.digest(e.encoded(source)))
+    p.exact(e.digest(frame.sealed_bytes),manifest['stage_sha256'])
+    p.exact(source['bytes_sha256'],manifest['state_sha256'])
+    p.exact(run['id'],manifest['run']);p.exact(run['build'],manifest['build'])
+    memory=memory_reader(source)
+    p.need(type(memory) is bytes and 0<len(memory)<=MAX_MEMORY and a.git_blob(memory)==source['memory_blob'])
+    p.exact(e.digest(memory),manifest['memory_sha256'])
+
+
+def verify_stage_refs(host,h,permit,scope,run,old_pin,genesis,now):
+    """Fresh existing narrow transport checks, no scoped mutation."""
+    s.permit_scope(permit,scope,now)
+    p.exact(p.tip_commitment(genesis),permit['genesis_tip_commitment'])
+    host._scope(SimpleNamespace(build=permit['build'],old_head=p.BASELINE))
+    # Staging-only: exact existing immutable anchor, not an old archive proof.
+    # The separate sealer and all journal appends still require full proof.
+    p.exact(host._ref(h.PRIVATE,old_pin.ref(),host.r),genesis['head'])
+    p.exact(host._ref(h.PUB,h.public_tag(old_pin),host.pub),p.GEN_BUILD)
+    for tag in old_pin.tags(p.GEN_SOURCE):p.exact(host._ref(h.PRIVATE,tag,host.r),p.BASELINE)
+    p.need(callable(getattr(host,'verify_original',None)));host.verify_original()
+    actual=r.normalize_run(host._get(h.PUB+'/actions/runs/'+str(run['id']),host.pub))
+    p.run(actual,run_id=run['id'],number=run['number'],build=permit['build'],
+          workflow=p.WORKFLOW,path=p.PATH,completed=False)
+
+
+def eligible_source(public,permit,run_id,run_number):
+    # Only this exact source number, no repeated run/rerun selection. Future
+    # source creation is NOT a HOLD: captures do not mutate the journal.
+    rows=public.listing(p.WORKFLOW,permit['issued'])
+    run=public.checked_number(rows,run_number)[0]
+    p.exact(run['id'],run_id)
+    p.run(run,run_id=run_id,number=run_number,build=permit['build'],
+          workflow=p.WORKFLOW,path=p.PATH,completed=False)
+    return run,rows
+
+
+def current_source_job(public,run,job_id,now):
+    """Strict in-progress paper job reader, NOT the completed-job normalizer.
+    The provider completion clock MUST be null only in this active branch.
+    Reconcile exact detail with exact run/attempt jobs listing and persist
+    success before the stage writer may inspect/consume a new reservation.
+    """
+    p.num(job_id)
+    p.run(run,run_id=run['id'],number=run['number'],build=run['build'],
+          workflow=p.WORKFLOW,path=p.PATH,completed=False)
+    persist='Persist only after a successful, explicitly requested cycle'
+    def normalize(raw):
+        p.need(type(raw) is dict and type(raw.get('steps')) is list)
+        for k,v in dict(id=job_id,run_id=run['id'],run_attempt=1,head_sha=run['build'],
+                        name='paper',status='in_progress',conclusion=None,completed_at=None).items():
+            p.need(k in raw);p.exact(raw[k],v)
+        started=r.utc(raw['started_at']);p.need(run['created']<=started<=now)
+        steps=[dict(name=x['name'],status=x['status'],conclusion=x['conclusion']) for x in raw['steps']]
+        names=[x['name'] for x in steps];p.need(all(type(x) is str for x in names) and len(set(names))==len(names))
+        p.exact([x for x in steps if x['name']==persist],
+                [dict(name=persist,status='completed',conclusion='success')])
+        p.exact([x for x in steps if x['name']==s.STAGE_STEP],
+                [dict(name=s.STAGE_STEP,status='in_progress',conclusion=None)])
+        p.need(names.index(persist)<names.index(s.STAGE_STEP))
+        return dict(id=job_id,run_id=run['id'],attempt=1,build=run['build'],name='paper',
+                    status='in_progress',conclusion=None,started=started,
+                    persist_step=steps[names.index(persist)],stage_step=steps[names.index(s.STAGE_STEP)])
+    listing=public.get('/actions/runs/'+str(run['id'])+'/attempts/1/jobs?per_page=100')
+    p.need(type(listing['total_count']) is int and 0<listing['total_count']==len(listing['jobs'])<=100)
+    rows=[j for j in listing['jobs'] if j.get('name')=='paper'];p.need(len(rows)==1)
+    listed=normalize(rows[0]);actual=normalize(public.get('/actions/jobs/'+str(job_id)))
+    p.exact(listed,actual);return actual
+
+
+def stage_commit_once(host,h,permit,scope,frame,source,state_bytes,memory_bytes,old_pin,
+                      genesis,public,run_number):
+    """One stage-only create reservation + CAS on virgin private branch.
+    Does not mutate existing journal/head/books or create a public seal.
+    The trusted caller binds protected env, actual native source and original
+    genesis proof before entering; any exception is terminal, no retry.
+    """
+    try:
+        p.need(not host.started);host.started=True;host.expires=permit['expiry']
+        now=int(host.wall());run,listing=eligible_source(public,permit,source['run'],run_number)
+        ordinal=run_number-permit['first_number']+2;p.need(2<=ordinal<=4)
+        manifest,files=build_stage(permit,scope,run,frame,source,state_bytes,memory_bytes,now)
+        expected=genesis['head'];pubtag,privtag,ref=stage_refs(scope,ordinal,run_number)
+        verify_stage_refs(host,h,permit,scope,run,old_pin,genesis,now)
+        p.exact(host._ref(h.PUB,'refs/heads/alfa-runtime',host.pub),source['commit'])
+        prev_source=genesis['source'];prior_refs=[];prior_manifest=None;prior_job=None
+        # If an earlier source stage was incomplete/ambiguous/missing, no new
+        # stage mutations. A later sealer ACK may still be pending: not needed
+        # to capture; no journal appends occur here.
+        for i in range(2,ordinal):
+            number=permit['first_number']+i-2
+            prior=public.checked_number(listing,number)[0]
+            p.run(prior,run_id=prior['id'],number=number,build=permit['build'],
+                  workflow=p.WORKFLOW,path=p.PATH,completed=True)
+            pub0,priv0,ref0=stage_refs(scope,i,number)
+            p.exact(host._ref(h.PUB,pub0,host.pub),permit['build'])
+            p.exact(host._ref(h.PRIVATE,priv0,host.r),expected)
+            head0=p.oid(host._ref(h.PRIVATE,ref0,host.r),40)
+            m0,c0,_=read_stage(host.reader,head0,expected,scope,i)
+            md0=s.manifest_identity(m0,scope,prior,i,now)
+            seal0=s.stage_seal(scope,i,prior,head0,md0)
+            j0,_,_=writer_evidence(public,host.pub,prior,m0,c0,seal0,now)
+            if i>2:
+                p.exact(m0['parent'],prev_source)
+                p.need(prior_manifest['known']<m0['known'] and prior_manifest['captured']<m0['captured'] and
+                       prior_job['completed']<=j0['started'])
+            prev_source=m0['source'];prior_manifest=m0;prior_job=j0
+            prior_refs.append((pub0,priv0,ref0,head0))
+        if ordinal>2:
+            p.exact(source['parent'],prev_source)
+            current_job=current_source_job(public,run,source['job'],now)
+            p.need(prior_manifest['known']<manifest['known'] and prior_manifest['captured']<manifest['captured'] and
+                   prior_job['completed']<=current_job['started'])
+        else:
+            # Explicit UNKNOWN historical gap, not a simulated continuous segment.
+            r.ancestry(genesis['source'],source,public)
+        def check_prior_refs():
+            for pub0,priv0,ref0,head0 in prior_refs:
+                p.exact(host._ref(h.PUB,pub0,host.pub),permit['build'])
+                p.exact(host._ref(h.PRIVATE,priv0,host.r),expected)
+                p.exact(host._ref(h.PRIVATE,ref0,host.r),head0)
+        p.need(host._ref(h.PUB,pubtag,host.pub) is None and
+               host._ref(h.PRIVATE,privtag,host.r) is None and host._ref(h.PRIVATE,ref,host.r) is None)
+        for path in files:p.exact(host.reader._read_checked_leaf(expected,path,True),(None,None))
+        # Exclusive public once reservation BEFORE first private mutation.
+        check_prior_refs()
+        host._create(h.PUB,pubtag,permit['build'],host.pub,host.pub)
+        verify_stage_refs(host,h,permit,scope,run,old_pin,genesis,int(host.wall()))
+        p.exact(host._ref(h.PUB,pubtag,host.pub),permit['build'])
+        p.need(host._ref(h.PRIVATE,privtag,host.r) is None and host._ref(h.PRIVATE,ref,host.r) is None)
+        host._create(h.PRIVATE,privtag,expected,host.w,host.r)
+        host._create(h.PRIVATE,ref,expected,host.w,host.r)
+        # Fresh scope/source/parent proof just before CAS; never overwrite.
+        verify_stage_refs(host,h,permit,scope,run,old_pin,genesis,int(host.wall()))
+        p.exact(host._ref(h.PUB,'refs/heads/alfa-runtime',host.pub),source['commit'])
+        p.exact(host._ref(h.PUB,pubtag,host.pub),permit['build'])
+        p.exact(host._ref(h.PRIVATE,privtag,host.r),expected);p.exact(host._ref(h.PRIVATE,ref,host.r),expected)
+        check_prior_refs()
+        mid=p.h([s.VERSION,'STAGE_CAS',scope,ordinal,source['run'],source['commit'],expected,
+                 [r.digest(files[k]) for k in sorted(files)]])
+        body={'query':h.Q,'variables':{'input':{'branch':{'repositoryNameWithOwner':h.f.FULL,
+              'branchName':ref.removeprefix('refs/heads/')},'expectedHeadOid':expected,
+              'message':{'headline':'Immutable staged source-only receipt'},'clientMutationId':mid,
+              'fileChanges':{'additions':[{'path':k,'contents':base64.b64encode(files[k]).decode('ascii')}
+                                          for k in sorted(files)]}}}}
+        reply=host._call('POST','/graphql',host.w,body,200)
+        p.need(not reply.get('errors'));v=reply['data']['createCommitOnBranch'];rf=v['ref'];head=p.oid(v['commit']['oid'],40)
+        p.exact(v['clientMutationId'],mid);p.exact(rf['prefix']+rf['name'],ref);p.exact(rf['target']['oid'],head)
+        repo=rf['repository'];p.exact(repo['databaseId'],h.f.OLD_REPO);p.exact(repo['nameWithOwner'],h.f.FULL);p.exact(repo['isPrivate'],True)
+        m,_,actual=read_stage(host.reader,head,expected,scope,ordinal)
+        p.exact(actual,files);p.exact(m,manifest)
+        verify_stage_refs(host,h,permit,scope,run,old_pin,genesis,int(host.wall()))
+        p.exact(host._ref(h.PUB,pubtag,host.pub),permit['build'])
+        p.exact(host._ref(h.PRIVATE,privtag,host.r),expected);p.exact(host._ref(h.PRIVATE,ref,host.r),head)
+        check_prior_refs()
+        md=p.h([s.VERSION,'manifest',manifest]);seal=s.stage_seal(scope,ordinal,run,head,md)
+        # Only opaque public marker, never raw source/private head or receipt.
+        return s.STAGE_MARK+seal
+    except Exception:raise p.Hold('HOLD_CANDIDATE_STAGED_SOURCE_NO_RETRY') from None
+
+
+def independent_stage_readback(cv,h,env,g,pin,genesis,public,permit,scope,source_run,now):
+    """Read-only independent source sealer. No App writer/public write token.
+    This function is also reusable by final delivery after authoritative
+    completed sealer workflow/job marker; no retry or source reconstruction.
+    """
+    p.need(not any(env.get(k) for k in ('PRIVATE_REF_TOKEN','WRITER_INSTALLATION_ID',
+          'GH_TOKEN','GITHUB_TOKEN','ACTIONS_ID_TOKEN_REQUEST_TOKEN','ACTIONS_ID_TOKEN_REQUEST_URL')))
+    s.permit_scope(permit,scope,now)
+    p.exact(p.tip_commitment(genesis),permit['genesis_tip_commitment'])
+    n=p.num(source_run['number']);ordinal=n-permit['first_number']+2;p.need(2<=ordinal<=4)
+    p.run(source_run,run_id=source_run['id'],number=n,build=permit['build'],
+          workflow=p.WORKFLOW,path=p.PATH,completed=True)
+    pub,priv,ref=stage_refs(scope,ordinal,n)
+    pubtok=env['PUBLIC_SOURCE_READ_TOKEN'];rd=env['PRIVATE_WITNESS_TOKEN']
+    p.need(type(pubtok) is str and type(rd) is str and pubtok!=rd)
+    def fresh(head):
+        p.need(g.clock()<g.deadline and int(time.time())<permit['expiry'])
+        p.exact(cv.ref(h.PUB,'refs/heads/main',pubtok),permit['build'])
+        p.exact(cv.ref(h.PRIVATE,h.OLD_REF,rd),p.BASELINE)
+        p.exact(cv.ref(h.PRIVATE,pin.ref(),rd),genesis['head'])
+        p.exact(cv.ref(h.PUB,h.public_tag(pin),pubtok),p.GEN_BUILD)
+        for t in pin.tags(p.GEN_SOURCE):p.exact(cv.ref(h.PRIVATE,t,rd),p.BASELINE)
+        p.exact(cv.ref(h.PUB,pub,pubtok),permit['build'])
+        p.exact(cv.ref(h.PRIVATE,priv,rd),genesis['head'])
+        p.exact(cv.ref(h.PRIVATE,ref,rd),head)
+        p.exact(public.run(source_run['id']),source_run)
+    head=p.oid(cv.ref(h.PRIVATE,ref,rd),40);fresh(head)
+    manifest,receipt,_=read_stage(g,head,genesis['head'],scope,ordinal)
+    md=s.manifest_identity(manifest,scope,source_run,ordinal,now)
+    seal=s.stage_seal(scope,ordinal,source_run,head,md)
+    job,marker,stamp=writer_evidence(public,pubtok,source_run,manifest,receipt,seal,now)
+    completed_material(cv,env,source_run,manifest,receipt)
+    fresh(head)
+    # Private handoff object; caller never prints raw metadata/bytes.
+    return dict(source=source_run,manifest=manifest,manifest_digest=md,head=head,
+                stage_parent=genesis['head'],stage_ref_head=head,
+                stage_reservation=dict(key=s.stage_once(scope,ordinal,n),target=permit['build']),
+                seal_commitment=seal,writer=job,writer_log=marker,writer_marker_ts=stamp)
+
+
+def fast_stage_anchor(env,public,cv,ce,h,old_p,permit,now):
+    """STAGING ONLY original immutable anchor read, no archive walk.
+    Never used by the read-only sealer or any journal append authorization.
+    Independently verified protected original 1/1 tip and ACK are the authority
+    for this virgin staging branch parent; full old archive proof remains a
+    mandatory separate sealer and delivery prerequisite.
+    """
+    ident=dict(repo_id=p.REPO,repo=r.REPO,ref='refs/heads/main',workflow=r.REPO+'/'+p.PATH+'@refs/heads/main',
+               build=p.GEN_BUILD,run=p.GEN_RUN,attempt=1)
+    pin,_,rid=ce.exact_pin(env['ALFA_CANDIDATE_ONLY_PINS'],ident)
+    ce.permit_policy(env,pin,rid,completed=True)
+    g,verify_old=ce.old_reader(env,pin,reviewed_reader_build=permit['build'])
+    pub,rd=env['PUBLIC_SOURCE_READ_TOKEN'],env['PRIVATE_WITNESS_TOKEN']
+    p.exact(cv.ref(h.PUB,'refs/heads/main',pub),permit['build'])
+    p.exact(cv.ref(h.PRIVATE,h.OLD_REF,rd),p.BASELINE)
+    p.exact(cv.ref(h.PUB,h.public_tag(pin),pub),p.GEN_BUILD)
+    for tag in pin.tags(p.GEN_SOURCE):p.exact(cv.ref(h.PRIVATE,tag,rd),p.BASELINE)
+    head=p.oid(cv.ref(h.PRIVATE,pin.ref(),rd),40)
+    parent,diff=g.commit_info(head);p.exact(parent,p.BASELINE)
+    p.need(type(diff) is list and len(diff)==2 and all(x.get('status')=='added' for x in diff))
+    prefix=old_p.PREFIX+pin.commitment()+'/'
+    cp=prefix+'control.json';co,cb=g._read_checked_leaf(head,cp,False)
+    p.exact(co,r.blob(cb));ctrl=r.parse_json(cb);p.exact(cb,p.enc(ctrl).encode())
+    p.obj(ctrl,'version scope_commitment ordinal expected_parent record record_sha256 record_git_blob source_commit stage_sha256 run_binding_sha256 reservation_tags')
+    for k,v in dict(version=old_p.VERSION,scope_commitment=pin.commitment(),ordinal=1,expected_parent=p.BASELINE,
+                    source_commit=p.GEN_SOURCE,run_binding_sha256=pin.run_commitment(p.GEN_SOURCE),
+                    reservation_tags=list(pin.tags(p.GEN_SOURCE))).items():p.exact(ctrl[k],v)
+    rh=p.oid(ctrl['record_sha256']);rp=prefix+'receipt-'+rh+'.json.gz';p.exact(ctrl['record'],rp)
+    ro,rb=g._read_checked_leaf(head,rp,False)
+    p.exact(ro,r.blob(rb));p.exact(ro,ctrl['record_git_blob']);p.exact(r.digest(rb),rh)
+    p.exact({d['filename']:d['sha'] for d in diff},{cp:co,rp:ro})
+    tip=p.tip(dict(head=head,control=r.digest(cb),receipt=rh,source=p.GEN_SOURCE,ordinal=1,
+                   source_run=p.GEN_RUN,source_number=p.GEN_NUMBER,build=p.GEN_BUILD,anchor=p.BASELINE))
+    p.exact(p.tip_commitment(tip),permit['genesis_tip_commitment'])
+    p.exact(p.h([old_p.VERSION,pin.commitment(),head,tip['control']]),permit['genesis_ack'])
+    p.exact(env['ALFA_CANDIDATE_ONLY_ACK'],permit['genesis_ack'])
+    source=public.run(p.GEN_RUN);reader=public.run(p.GEN_READER);job=public.job(p.GEN_READER_JOB)
+    p.run(source,run_id=p.GEN_RUN,number=p.GEN_NUMBER,build=p.GEN_BUILD,workflow=p.WORKFLOW,path=p.PATH,completed=True)
+    p.run(reader,run_id=p.GEN_READER,number=p.num(reader['number']),build=p.GEN_BUILD,
+          workflow=p.GEN_READER_WF,path=p.GEN_READER_PATH,completed=True)
+    p.check_job(job,reader,step=p.GEN_STEP,job_id=p.GEN_READER_JOB)
+    p.need(source['updated']<=reader['created']<=reader['updated']<=now)
+    p.exact(cv.ref(h.PRIVATE,pin.ref(),rd),head);p.exact(cv.ref(h.PRIVATE,h.OLD_REF,rd),p.BASELINE)
+    r.check_original_bytes(g,tip,pin,old_p)
+    return tip,g,pin,verify_old
