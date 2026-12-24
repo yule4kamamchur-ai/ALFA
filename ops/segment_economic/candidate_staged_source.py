@@ -6,6 +6,7 @@ stage reservations. Any ambiguous mutation is terminal for this stage/permit.
 """
 import base64
 import re,time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from urllib.request import Request, build_opener
 
@@ -16,9 +17,56 @@ import economic_source as e
 import economic_archive as a
 import ordinary_source as src
 from native_observer import validate_stage_v2
+import candidate_only_host as _stage_host_base
 
 PREFIX='staged-source-v1/'
 MAX_MEMORY=112*1024*1024
+
+
+# Parallelize only independent read-only provider GETs inside a single
+# existing freshness barrier. No writes, cache, retries or work across barriers.
+READ_WORKERS=4
+
+def read_barrier(checks):
+    checks=tuple(checks)
+    if not checks:return ()
+    with ThreadPoolExecutor(max_workers=min(READ_WORKERS,len(checks))) as pool:
+        pending=[pool.submit(check) for check in checks]
+        # Context manager awaits ALL running/queued reads even on failure.
+        # Exceptions propagate; the caller cannot enter the next mutation.
+        return tuple(f.result() for f in pending)
+
+def checked_refs(host,checks):
+    return read_barrier(lambda base=base,ref=ref,token=token,want=want:
+                        p.exact(host._ref(base,ref,token),want)
+                        for base,ref,token,want in checks)
+
+class StageHost(_stage_host_base.Host):
+    """Staging-only host; preserve legacy Host and its sequential scope checks.
+
+    All seven scope reads are independent authenticated GETs using the same
+    per-call token, immutable path, no transport cache and unchanged deadline.
+    Only data validation is parallelized; reservations/CAS remain serial.
+    """
+    def _scope(self,pin):
+        h=_stage_host_base
+        def repo_public():
+            x=self._get(h.PUB,self.pub)
+            h.req(x.get('id')==1503999681 and x.get('full_name')=='yule4kamamchur-ai/ALFA' and x.get('private') is False and x.get('archived') is False)
+        def repo_private(tok):
+            x=self._get(h.PRIVATE,tok)
+            # Match the existing Host._scope identity/privacy/archived checks.
+            h.req(type(x) is dict and x.get('id')==h.f.OLD_REPO and x.get('full_name')==h.f.FULL and x.get('private') is True and x.get('archived') is False)
+        def install(tok):
+            x=self._get('/installation/repositories?per_page=100',tok)
+            h.req(type(x) is dict and x.get('total_count')==1 and type(x.get('repositories')) is list and len(x['repositories'])==1 and
+                x['repositories'][0].get('id')==h.f.OLD_REPO and x['repositories'][0].get('private') is True and x['repositories'][0].get('full_name')==h.f.FULL)
+        read_barrier((repo_public,
+            lambda:h.req(self._ref(h.PUB,'refs/heads/main',self.pub)==pin.build),
+            lambda:repo_private(self.w),lambda:install(self.w),
+            lambda:repo_private(self.r),lambda:install(self.r),
+            lambda:h.req(self._ref(h.PRIVATE,h.OLD_REF,self.r)==pin.old_head)))
+        h.req(self.clock()<self.deadline and (self.expires is None or self.wall()<self.expires))
 
 
 def stage_refs(scope,ordinal,number):
@@ -182,9 +230,9 @@ def verify_stage_refs(host,h,permit,scope,run,old_pin,genesis,now):
     host._scope(SimpleNamespace(build=permit['build'],old_head=p.BASELINE))
     # Staging-only: exact existing immutable anchor, not an old archive proof.
     # The separate sealer and all journal appends still require full proof.
-    p.exact(host._ref(h.PRIVATE,old_pin.ref(),host.r),genesis['head'])
-    p.exact(host._ref(h.PUB,h.public_tag(old_pin),host.pub),p.GEN_BUILD)
-    for tag in old_pin.tags(p.GEN_SOURCE):p.exact(host._ref(h.PRIVATE,tag,host.r),p.BASELINE)
+    checked_refs(host,[(h.PRIVATE,old_pin.ref(),host.r,genesis['head']),
+                       (h.PUB,h.public_tag(old_pin),host.pub,p.GEN_BUILD)]+
+                      [(h.PRIVATE,tag,host.r,p.BASELINE) for tag in old_pin.tags(p.GEN_SOURCE)])
     p.need(callable(getattr(host,'verify_original',None)));host.verify_original()
     actual=r.normalize_run(host._get(h.PUB+'/actions/runs/'+str(run['id']),host.pub))
     p.run(actual,run_id=run['id'],number=run['number'],build=permit['build'],
@@ -282,26 +330,28 @@ def stage_commit_once(host,h,permit,scope,frame,source,state_bytes,memory_bytes,
             # Explicit UNKNOWN historical gap, not a simulated continuous segment.
             r.ancestry(genesis['source'],source,public)
         def check_prior_refs():
+            checks=[]
             for pub0,priv0,ref0,head0 in prior_refs:
-                p.exact(host._ref(h.PUB,pub0,host.pub),permit['build'])
-                p.exact(host._ref(h.PRIVATE,priv0,host.r),expected)
-                p.exact(host._ref(h.PRIVATE,ref0,host.r),head0)
-        p.need(host._ref(h.PUB,pubtag,host.pub) is None and
-               host._ref(h.PRIVATE,privtag,host.r) is None and host._ref(h.PRIVATE,ref,host.r) is None)
+                checks.extend(((h.PUB,pub0,host.pub,permit['build']),
+                               (h.PRIVATE,priv0,host.r,expected),
+                               (h.PRIVATE,ref0,host.r,head0)))
+            checked_refs(host,checks)
+        checked_refs(host,((h.PUB,pubtag,host.pub,None),
+                           (h.PRIVATE,privtag,host.r,None),(h.PRIVATE,ref,host.r,None)))
         for path in files:p.exact(host.reader._read_checked_leaf(expected,path,True),(None,None))
         # Exclusive public once reservation BEFORE first private mutation.
         check_prior_refs()
         host._create(h.PUB,pubtag,permit['build'],host.pub,host.pub)
         verify_stage_refs(host,h,permit,scope,run,old_pin,genesis,int(host.wall()))
-        p.exact(host._ref(h.PUB,pubtag,host.pub),permit['build'])
-        p.need(host._ref(h.PRIVATE,privtag,host.r) is None and host._ref(h.PRIVATE,ref,host.r) is None)
+        checked_refs(host,((h.PUB,pubtag,host.pub,permit['build']),
+                           (h.PRIVATE,privtag,host.r,None),(h.PRIVATE,ref,host.r,None)))
         host._create(h.PRIVATE,privtag,expected,host.w,host.r)
         host._create(h.PRIVATE,ref,expected,host.w,host.r)
         # Fresh scope/source/parent proof just before CAS; never overwrite.
         verify_stage_refs(host,h,permit,scope,run,old_pin,genesis,int(host.wall()))
-        p.exact(host._ref(h.PUB,'refs/heads/alfa-runtime',host.pub),source['commit'])
-        p.exact(host._ref(h.PUB,pubtag,host.pub),permit['build'])
-        p.exact(host._ref(h.PRIVATE,privtag,host.r),expected);p.exact(host._ref(h.PRIVATE,ref,host.r),expected)
+        checked_refs(host,((h.PUB,'refs/heads/alfa-runtime',host.pub,source['commit']),
+                           (h.PUB,pubtag,host.pub,permit['build']),
+                           (h.PRIVATE,privtag,host.r,expected),(h.PRIVATE,ref,host.r,expected)))
         check_prior_refs()
         mid=p.h([s.VERSION,'STAGE_CAS',scope,ordinal,source['run'],source['commit'],expected,
                  [r.digest(files[k]) for k in sorted(files)]])
@@ -317,8 +367,8 @@ def stage_commit_once(host,h,permit,scope,frame,source,state_bytes,memory_bytes,
         m,_,actual=read_stage(host.reader,head,expected,scope,ordinal)
         p.exact(actual,files);p.exact(m,manifest)
         verify_stage_refs(host,h,permit,scope,run,old_pin,genesis,int(host.wall()))
-        p.exact(host._ref(h.PUB,pubtag,host.pub),permit['build'])
-        p.exact(host._ref(h.PRIVATE,privtag,host.r),expected);p.exact(host._ref(h.PRIVATE,ref,host.r),head)
+        checked_refs(host,((h.PUB,pubtag,host.pub,permit['build']),
+                           (h.PRIVATE,privtag,host.r,expected),(h.PRIVATE,ref,host.r,head)))
         check_prior_refs()
         md=p.h([s.VERSION,'manifest',manifest]);seal=s.stage_seal(scope,ordinal,run,head,md)
         # Only opaque public marker, never raw source/private head or receipt.

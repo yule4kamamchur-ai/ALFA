@@ -183,7 +183,7 @@ def publish_stage(env=os.environ):
         rd[r.READ_ENV]='true'
         public=r.Public(rd['PUBLIC_SOURCE_READ_TOKEN'],src.once)
         tip,g,pin,verify_old=stage.fast_stage_anchor(rd,public,cv,ce,h,old_p,permit,int(time.time()))
-        host=h.Host(public_token=env['PUBLIC_SOURCE_READ_TOKEN'],writer_token=env['PRIVATE_REF_TOKEN'],
+        host=stage.StageHost(public_token=env['PUBLIC_SOURCE_READ_TOKEN'],writer_token=env['PRIVATE_REF_TOKEN'],
               reader_token=rd['PRIVATE_WITNESS_TOKEN'],writer_installation_id=int(env['WRITER_INSTALLATION_ID']),
               reader_installation_id=int(rd['WITNESS_INSTALLATION_ID']),old_reader=g,verify_old=verify_old)
         host.verify_original=lambda:r.check_original_bytes(g,tip,pin,old_p)
