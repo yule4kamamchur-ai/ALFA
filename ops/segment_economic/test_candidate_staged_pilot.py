@@ -34,7 +34,7 @@ def fixture(done=0, issued=None):
                                                behind=0,ahead=5,gap='UNKNOWN'))
     permit=dict(version=s.VERSION,repo=p.REPO,workflow=p.WORKFLOW,path=p.PATH,build=build,owner=p.OWNER,
                 attempt=1,first_number=4000,issued=base+50 if issued is None else issued,expiry=now+1000,genesis_tip_commitment=p.tip_commitment(t),
-                genesis_ack=oid(23),delivery_workflow=9999,delivery_path=s.DELIVERY_PATH)
+                genesis_ack=oid(23),sealer_workflow=9998,sealer_path=s.SEAL_PATH,delivery_workflow=9999,delivery_path=s.DELIVERY_PATH)
     scope=p.h([s.VERSION,'permit',permit])
     stages=[]
     for i in range(3):
@@ -42,15 +42,17 @@ def fixture(done=0, issued=None):
         m=dict(version=s.VERSION,scope=scope,ordinal=o,run=r['id'],number=n,build=build,
                source=oid(31+i,40),parent=oid(30+i,40),state_sha256=oid(40+i),memory_sha256=oid(50+i),
                stage_sha256=oid(60+i),receipt_sha256=oid(70+i),known=c+10,captured=c+30)
+        sr=run(110+i,20+i,build,permit['sealer_workflow'],s.SEAL_PATH,c+81,c+100,True,'workflow_run')
         head=oid(90+i,40); md=s.manifest_identity(m,scope,r,o,now); seal=s.stage_seal(scope,o,r,head,md)
         stages.append(dict(source=r,manifest=m,manifest_digest=md,head=head,stage_parent=t['head'],stage_ref_head=head,
-                           stage_reservation=dict(key=s.stage_once(scope,o,n),target=build),public_seal=seal,seal_ref_target=build,
+                           stage_reservation=dict(key=s.stage_once(scope,o,n),target=build),seal_commitment=seal,
                            writer=job(200+2*i,r,'paper',s.STAGE_STEP,c+1,c+40,
                                       ('Persist only after a successful, explicitly requested cycle',)),
-                           writer_log=s.STAGE_MARK+seal,sealer=job(201+2*i,r,'stage_seal',s.SEAL_STEP,c+41,c+75),
-                           sealer_log=s.SEAL_MARK+seal))
+                           writer_log=s.STAGE_MARK+seal,writer_marker_ts=c+39,sealer_run=dict(run=sr,trigger_source_id=r['id'],trigger_source_number=n),
+                           sealer=job(201+2*i,sr,'stage_seal',s.SEAL_STEP,c+82,c+95),
+                           sealer_log=s.SEAL_MARK+seal,sealer_marker_ts=c+94))
     dr=run(999,15,build,permit['delivery_workflow'],s.DELIVERY_PATH,base+500,now-1,False,'workflow_run')
-    d=dict(run=dr,trigger_source_id=102,trigger_source_number=4002)
+    d=dict(run=dr,trigger_sealer_id=112,trigger_source_id=102,trigger_source_number=4002)
     reserve=dict(key=s.delivery_once(scope,999),run=999,build=build)
     history=[]; a=permit['genesis_ack']; refs=[]; t=deepcopy(t)
     for i in range(done):
@@ -60,8 +62,8 @@ def fixture(done=0, issued=None):
         w=job(300+2*i,dr,'write'+str(o),s.APPEND_STEP,start,start+15)
         v=job(301+2*i,dr,'verify'+str(o),s.VERIFY_STEP,start+20,start+40)
         history.append(dict(tip=nxt,parent=t['head'],parent_control=t['control'],parent_receipt=t['receipt'],
-                            writer=w,writer_log=s.WRITER_MARK+s.writer_digest(scope,999,a,row,nxt,w['id']),
-                            verifier=v,verifier_log=s.ack_line(scope,999,a,row,nxt,v['id'])))
+                            writer=w,writer_log=s.WRITER_MARK+s.writer_digest(scope,999,a,row,nxt,w['id']),writer_marker_ts=start+14,
+                            verifier=v,verifier_log=s.ack_line(scope,999,a,row,nxt,v['id']),verifier_marker_ts=start+39))
         refs.append(dict(key=s.append_once(scope,o,row['source']['number']),parent=t['head']))
         a=s.ack_value(scope,999,a,row,nxt,v['id']);t=nxt
     cur=dict(id=300+2*done,run_id=999,attempt=1,build=build,name='write'+str(done+2),status='in_progress',
@@ -87,7 +89,7 @@ class Test(unittest.TestCase):
             with self.subTest(mutation=mutation):
                 f=fixture();r=f['stages'][1]
                 if mutation=='pending':r['source']['status']='in_progress'
-                elif mutation=='wrong_seal':r['public_seal']=oid(9)
+                elif mutation=='wrong_seal':r['seal_commitment']=oid(9)
                 elif mutation=='wrong_head':r['stage_ref_head']=oid(9,40)
                 elif mutation=='writer_not_persisted':r['writer']['steps']=r['writer']['steps'][1:]
                 elif mutation=='wrong_step_order':r['writer']['steps'].reverse()
@@ -128,8 +130,8 @@ class Test(unittest.TestCase):
         f=fixture();r=f['stages'][2];r['manifest']['parent']=oid(999,40)
         # Even consistently recomputed hashes must not hide a source parent gap.
         r['manifest_digest']=s.manifest_identity(r['manifest'],f['digest'],r['source'],4,f['now'])
-        r['public_seal']=s.stage_seal(f['digest'],4,r['source'],r['head'],r['manifest_digest'])
-        r['writer_log']=s.STAGE_MARK+r['public_seal'];r['sealer_log']=s.SEAL_MARK+r['public_seal']
+        r['seal_commitment']=s.stage_seal(f['digest'],4,r['source'],r['head'],r['manifest_digest'])
+        r['writer_log']=s.STAGE_MARK+r['seal_commitment'];r['sealer_log']=s.SEAL_MARK+r['seal_commitment']
         self.reject(f)
 
     def test_stage_receipt_link_parent_reserve_age_and_genesis_reuse(self):
@@ -154,9 +156,43 @@ class Test(unittest.TestCase):
                 else:
                     r['manifest']['receipt_sha256']=f['genesis']['tip']['receipt']
                     r['manifest_digest']=s.manifest_identity(r['manifest'],f['digest'],r['source'],2,f['now'])
-                    r['public_seal']=s.stage_seal(f['digest'],2,r['source'],r['head'],r['manifest_digest'])
-                    r['writer_log']=s.STAGE_MARK+r['public_seal'];r['sealer_log']=s.SEAL_MARK+r['public_seal']
+                    r['seal_commitment']=s.stage_seal(f['digest'],2,r['source'],r['head'],r['manifest_digest'])
+                    r['writer_log']=s.STAGE_MARK+r['seal_commitment'];r['sealer_log']=s.SEAL_MARK+r['seal_commitment']
                 self.reject(f)
+
+    def test_job_only_seal_timestamps_and_no_mutable_tag_authority(self):
+        f=fixture(1);self.assertEqual(s.plan(**f)['ordinal'],3)
+        f['stages'][0]['seal_ref_target']=f['permit']['build'];self.reject(f)
+        f=fixture();f['stages'][0]['sealer_marker_ts']=f['stages'][0]['sealer']['completed']+1;self.reject(f)
+        f=fixture(1);f['history'][0]['verifier_marker_ts']=f['history'][0]['verifier']['started']-1;self.reject(f)
+        f=fixture();f['stages'][0]['sealer_run']['run']['status']='in_progress';self.reject(f)
+        f=fixture();f['delivery']['trigger_sealer_id']=111;self.reject(f)
+        f=fixture();f['stages'][0]['sealer_run']['trigger_source_id']=101;self.reject(f)
+
+    def test_ordinary_source_clock_and_job_overlap_are_fail_closed(self):
+        f=fixture();previous=f['stages'][0];current=f['stages'][1]
+        # Both jobs are individually valid, but contradiction to source lock.
+        previous['writer']['completed']=current['writer']['started']+1
+        previous['source']['updated']=previous['writer']['completed']+2
+        previous['sealer_run']['run']['created']=previous['source']['updated']
+        previous['sealer_run']['run']['updated']=previous['source']['updated']+10
+        previous['sealer']['started']=previous['source']['updated']
+        previous['sealer']['completed']=previous['source']['updated']+5
+        previous['sealer_marker_ts']=previous['sealer']['completed']
+        self.reject(f)
+        # Equal source known/capture times must not be counted as separate native cycles,
+        # even when each receipt commitment and opaque log is recomputed consistently.
+        f=fixture();prev=f['stages'][0];row=f['stages'][1]
+        prev['manifest']['known']=row['manifest']['known'];prev['manifest']['captured']=row['manifest']['captured']
+        prev['writer']['completed']=prev['manifest']['captured']
+        prev['source']['updated']=prev['writer']['completed']+1
+        prev['sealer_run']['run']['created']=prev['source']['updated'];prev['sealer_run']['run']['updated']=prev['source']['updated']+10
+        prev['sealer']['started']=prev['source']['updated'];prev['sealer']['completed']=prev['source']['updated']+5
+        prev['sealer_marker_ts']=prev['sealer']['completed']
+        prev['manifest_digest']=s.manifest_identity(prev['manifest'],f['digest'],prev['source'],2,f['now'])
+        prev['seal_commitment']=s.stage_seal(f['digest'],2,prev['source'],prev['head'],prev['manifest_digest'])
+        prev['writer_log']=s.STAGE_MARK+prev['seal_commitment'];prev['sealer_log']=s.SEAL_MARK+prev['seal_commitment']
+        self.reject(f)
 
     def test_source_stage_capture_precedes_delivery_ack_valid(self):
         f=fixture(2)

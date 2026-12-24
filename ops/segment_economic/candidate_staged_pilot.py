@@ -10,6 +10,7 @@ fresh CAS. Actual completed-job log availability is an external prerequisite.
 import candidate_bounded_pilot as p
 
 VERSION = 'ALFA_STAGED_SOURCE_V1'
+SEAL_PATH = '.github/workflows/alfa-candidate-staged-seal.yml'
 DELIVERY_PATH = '.github/workflows/alfa-candidate-staged-delivery.yml'
 STAGE_STEP = 'Seal immutable private native source stage'
 SEAL_STEP = 'Independently read staged bytes and create opaque public seal'
@@ -23,15 +24,15 @@ WRITER_MARK = VERSION + ' APPENDED '
 
 
 def permit_scope(permit, digest, now):
-    p.obj(permit, 'version repo workflow path build owner attempt first_number issued expiry genesis_tip_commitment genesis_ack delivery_workflow delivery_path')
+    p.obj(permit, 'version repo workflow path build owner attempt first_number issued expiry genesis_tip_commitment genesis_ack sealer_workflow sealer_path delivery_workflow delivery_path')
     for k, v in dict(version=VERSION, repo=p.REPO, workflow=p.WORKFLOW,
                      path=p.PATH, owner=p.OWNER, attempt=1,
-                     delivery_path=DELIVERY_PATH).items():
+                     sealer_path=SEAL_PATH,delivery_path=DELIVERY_PATH).items():
         p.exact(permit[k], v)
     n=p.num(permit['first_number']); expiry=p.num(permit['expiry']);issued=p.num(permit['issued'])
     p.need(n>p.GEN_NUMBER and issued<=p.num(now)<expiry and 0<expiry-issued<=7200)
     p.oid(permit['build'],40); p.oid(permit['genesis_tip_commitment']); p.oid(permit['genesis_ack'])
-    p.need(p.num(permit['delivery_workflow']) not in (p.WORKFLOW,p.GEN_READER_WF))
+    p.need(len({p.WORKFLOW,p.GEN_READER_WF,p.num(permit['sealer_workflow']),p.num(permit['delivery_workflow'])})==4)
     scope=p.h([VERSION,'permit',permit]);p.exact(scope,p.oid(digest))
     return scope
 
@@ -92,7 +93,7 @@ def stage_seal(scope, ordinal, source, head, manifest_digest):
 
 
 def validate_stage(row, permit, scope, number, ordinal, genesis_head, now):
-    p.obj(row,'source manifest manifest_digest head stage_parent stage_ref_head stage_reservation public_seal seal_ref_target writer writer_log sealer sealer_log')
+    p.obj(row,'source manifest manifest_digest head stage_parent stage_ref_head stage_reservation seal_commitment writer writer_log writer_marker_ts sealer_run sealer sealer_log sealer_marker_ts')
     source=row['source']
     p.run(source,run_id=p.num(source['id']),number=number,build=permit['build'],
           workflow=p.WORKFLOW,path=p.PATH,completed=True)
@@ -105,7 +106,10 @@ def validate_stage(row, permit, scope, number, ordinal, genesis_head, now):
     p.need(row['stage_parent']!=row['head'])
     p.exact(row['stage_reservation'],dict(key=stage_once(scope,ordinal,number),target=permit['build']))
     seal=stage_seal(scope,ordinal,source,row['head'],md)
-    p.exact(row['public_seal'],seal); p.exact(row['seal_ref_target'],permit['build'])
+    # The completed separate read-only job's exact canonical log is the
+    # external seal, never a mutable repository tag. The public reservation
+    # remains a distinct exclusive ref, not a seal authority.
+    p.exact(row['seal_commitment'],seal)
     writer=row['writer']; sealer=row['sealer']
     job_done(writer,source,'paper',STAGE_STEP,now)
     persist='Persist only after a successful, explicitly requested cycle'
@@ -113,9 +117,16 @@ def validate_stage(row, permit, scope, number, ordinal, genesis_head, now):
             [dict(name=persist,status='completed',conclusion='success')])
     names=[step['name'] for step in writer['steps']]
     p.need(names.index(persist)<names.index(STAGE_STEP))
-    job_done(sealer,source,'stage_seal',SEAL_STEP,now)
-    p.need(writer['id']!=sealer['id'] and writer['started']<=manifest['captured']<=writer['completed']
-           <=sealer['started']<=sealer['completed']<=source['updated'])
+    seal_run=row['sealer_run'];p.obj(seal_run,'run trigger_source_id trigger_source_number')
+    sr=seal_run['run'];p.run(sr,run_id=p.num(sr['id']),number=p.num(sr['number']),build=permit['build'],
+          workflow=permit['sealer_workflow'],path=SEAL_PATH,completed=True,event='workflow_run')
+    p.exact(seal_run['trigger_source_id'],source['id']);p.exact(seal_run['trigger_source_number'],source['number'])
+    job_done(sealer,sr,'stage_seal',SEAL_STEP,now)
+    p.need(source['id']!=sr['id'] and writer['id']!=sealer['id'] and
+           writer['started']<=manifest['captured']<=writer['completed']<=source['updated']
+           <=sr['created']<=sealer['started']<=sealer['completed']<=sr['updated']<=now)
+    p.need(writer['started']<=p.num(row['writer_marker_ts'])<=writer['completed'] and
+           sealer['started']<=p.num(row['sealer_marker_ts'])<=sealer['completed'])
     one_marker(row['writer_log'],STAGE_MARK,seal)
     one_marker(row['sealer_log'],SEAL_MARK,seal)
     return seal
@@ -130,7 +141,7 @@ def stage_pointer(stage):
                 source_number=m['number'],source_build=m['build'],source_commit=m['source'],
                 stage_head=stage['head'],stage_parent=stage['stage_parent'],
                 stage_manifest_sha256=stage['manifest_digest'],stage_sha256=m['stage_sha256'],
-                stage_receipt_sha256=m['receipt_sha256'],stage_seal=stage['public_seal'])
+                stage_receipt_sha256=m['receipt_sha256'],stage_seal=stage['seal_commitment'])
 
 
 def pointer_digest(stage):
@@ -140,20 +151,20 @@ def pointer_digest(stage):
 
 def ack_value(scope, delivery_id, previous_ack, stage, tip, verifier_job):
     return p.h([VERSION,'ack',scope,p.num(delivery_id),p.oid(previous_ack),
-                stage['public_seal'],p.tip_commitment(tip),p.num(verifier_job)])
+                stage['seal_commitment'],p.tip_commitment(tip),p.num(verifier_job)])
 
 
 def ack_line(scope, delivery_id, previous_ack, stage, tip, verifier_job):
     return ACK+p.enc(dict(scope=scope,delivery=delivery_id,previous=previous_ack,
                     current=ack_value(scope,delivery_id,previous_ack,stage,tip,verifier_job),
                     ordinal=tip['ordinal'],source_run=tip['source_run'],source_number=tip['source_number'],
-                    source_build=tip['build'],stage_commitment=stage['public_seal'],
+                    source_build=tip['build'],stage_commitment=stage['seal_commitment'],
                     head_commitment=p.tip_commitment(tip),verifier_job=verifier_job))
 
 
 def writer_digest(scope, delivery_id, previous_ack, stage, tip, writer_job):
     return p.h([VERSION,'append',scope,p.num(delivery_id),p.oid(previous_ack),
-                stage['public_seal'],p.tip_commitment(tip),p.num(writer_job)])
+                stage['seal_commitment'],p.tip_commitment(tip),p.num(writer_job)])
 
 
 def _plan(permit, digest, genesis, stages, delivery, delivery_reservation, history, current_job,
@@ -163,7 +174,8 @@ def _plan(permit, digest, genesis, stages, delivery, delivery_reservation, histo
     Source captures can predate prior journal ACK. All source jobs are already
     completed before this single delivery run. A previous verifier is a distinct
     completed read-only job whose actual log was independently retrieved; a
-    workflow 'needs' or output alone is never acceptable. A future host must
+    workflow 'needs' or output alone is never acceptable. Source seals are completed separate
+    workflow_run jobs outside the ordinary source concurrency group. A future host must
     additionally enforce complete provider listings and the fixed six-job DAG.
     """
     scope=permit_scope(permit,digest,now)
@@ -185,11 +197,13 @@ def _plan(permit, digest, genesis, stages, delivery, delivery_reservation, histo
     p.need(type(stages) is list and len(stages)==3)
     seen_runs={p.GEN_RUN,p.GEN_READER}; seen_jobs={p.GEN_READER_JOB}
     seen_heads={t['head']};seen_sources={t['source']};seen_seals=set();seen_stage_digests=set();seen_receipt_digests={t['receipt']}
-    last_source=t['source'];last_end=rd['updated']
+    last_source=t['source'];last_end=rd['updated'];seal_end=0;seen_sealer_numbers=set()
     for i,row in enumerate(stages):
         ordinal=i+2; number=permit['first_number']+i
         seal=validate_stage(row,permit,scope,number,ordinal,t['head'],now)
-        s=row['source']; m=row['manifest']
+        s=row['source']; m=row['manifest']; sr=row['sealer_run']['run']
+        p.need(sr['id'] not in seen_runs and sr['id']!=s['id'] and sr['number'] not in seen_sealer_numbers)
+        seen_sealer_numbers.add(sr['number']);seen_runs.add(sr['id']);seal_end=max(seal_end,sr['updated'])
         p.need(s['id'] not in seen_runs and row['head'] not in seen_heads and
                m['source'] not in seen_sources and seal not in seen_seals and
                m['stage_sha256'] not in seen_stage_digests and m['receipt_sha256'] not in seen_receipt_digests)
@@ -199,7 +213,10 @@ def _plan(permit, digest, genesis, stages, delivery, delivery_reservation, histo
         seen_runs.add(s['id']); seen_heads.add(row['head']);seen_sources.add(m['source']);seen_seals.add(seal)
         if i:
             p.exact(m['parent'],last_source)
-            p.need(s['created']>stages[i-1]['source']['created'] and s['updated']>=last_end)
+            previous_stage=stages[i-1];previous_manifest=previous_stage['manifest']
+            p.need(s['created']>previous_stage['source']['created'] and s['updated']>=last_end and
+                   previous_manifest['known']<m['known'] and previous_manifest['captured']<m['captured'] and
+                   previous_stage['writer']['completed']<=row['writer']['started'])
         else:
             # First source may have an explicitly UNKNOWN historical gap.
             a=genesis['ancestry'];p.obj(a,'base head merge_base behind ahead gap')
@@ -211,11 +228,12 @@ def _plan(permit, digest, genesis, stages, delivery, delivery_reservation, histo
             p.need(rd['updated']<=s['created'])
         last_source=m['source'];last_end=s['updated']
     # Provider-authenticated workflow_run identity + exact terminal trigger source.
-    p.obj(delivery,'run trigger_source_id trigger_source_number')
+    p.obj(delivery,'run trigger_sealer_id trigger_source_id trigger_source_number')
     r=delivery['run']
     p.run(r,run_id=p.num(r['id']),number=p.num(r['number']),build=permit['build'],
           workflow=permit['delivery_workflow'],path=DELIVERY_PATH,completed=False,event='workflow_run')
-    p.need(r['id'] not in seen_runs and last_end<=r['created']<=r['updated']<=now)
+    p.need(r['id'] not in seen_runs and max(last_end,seal_end)<=r['created']<=r['updated']<=now)
+    p.exact(delivery['trigger_sealer_id'],stages[-1]['sealer_run']['run']['id'])
     p.exact(delivery['trigger_source_id'],stages[-1]['source']['id'])
     p.exact(delivery['trigger_source_number'],permit['first_number']+2)
     # Stage scope is separate. Delivery exclusive reservation must be independently
@@ -227,7 +245,7 @@ def _plan(permit, digest, genesis, stages, delivery, delivery_reservation, histo
     seen_control={t['control']};seen_receipt={t['receipt']};last_end=r['created']
     for i,row in enumerate(history):
         ordinal=i+2; stage=stages[i]; m=stage['manifest']; src=stage['source']
-        p.obj(row,'tip parent parent_control parent_receipt writer writer_log verifier verifier_log')
+        p.obj(row,'tip parent parent_control parent_receipt writer writer_log writer_marker_ts verifier verifier_log verifier_marker_ts')
         for k,v in dict(parent=t['head'],parent_control=t['control'],parent_receipt=t['receipt']).items():p.exact(row[k],v)
         new=p.tip(row['tip'])
         for k,v in dict(source=m['source'],source_run=src['id'],source_number=src['number'],
@@ -241,6 +259,8 @@ def _plan(permit, digest, genesis, stages, delivery, delivery_reservation, histo
         p.need(last_end<=w['started']<=w['completed']<=v['started']<=v['completed']<=now)
         for j in (w,v):
             p.need(j['id'] not in seen_jobs);seen_jobs.add(j['id'])
+        p.need(w['started']<=p.num(row['writer_marker_ts'])<=w['completed'] and
+               v['started']<=p.num(row['verifier_marker_ts'])<=v['completed'])
         one_marker(row['writer_log'],WRITER_MARK,writer_digest(scope,r['id'],prev_ack,stage,new,w['id']))
         expected=ack_line(scope,r['id'],prev_ack,stage,new,v['id'])
         one_marker(row['verifier_log'],ACK,expected.removeprefix(ACK))
@@ -257,7 +277,7 @@ def _plan(permit, digest, genesis, stages, delivery, delivery_reservation, histo
     p.need(current_job['id'] not in seen_jobs and last_end<=current_job['started']<=now)
     return dict(scope=scope,ordinal=ordinal,source_run=stage['source']['id'],
                 source_number=stage['source']['number'],source=stage['manifest']['source'],
-                stage_head=stage['head'],stage_seal=stage['public_seal'],receipt_sha256=pointer_digest(stage),
+                stage_head=stage['head'],stage_seal=stage['seal_commitment'],receipt_sha256=pointer_digest(stage),
                 expected_head=t['head'],expected_control=t['control'],expected_receipt=t['receipt'],
                 previous_ack=prev_ack,reservation=append_once(scope,ordinal,stage['source']['number']),
                 expiry=permit['expiry'])
