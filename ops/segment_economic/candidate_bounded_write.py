@@ -68,63 +68,74 @@ def commit_once(host,h,permit,plan,source,files,old_pin,original_tip,observed,pu
     Existing Host._create uses create-only POST refs plus readback, and _call
     does not retry. Mutation failure leaves consumed reservation, never repair.
     """
-    p.need(not host.started)
-    host.started=True;host.expires=permit['expiry']
-    now=int(host.wall())
-    p.need(0<=now-observed<=60)
-    p.exact(plan['scope'],p.h([p.VERSION,'permit',permit]))
-    p.exact(plan['run_number'],permit['first_number']+plan['ordinal']-2)
-    p.need(type(plan['ordinal']) is int and 2<=plan['ordinal']<=4)
-    ref=r.scope_ref(plan['scope']);pubtag,privtag=reservation(plan['scope'],plan['ordinal'],plan['run_number'])
-    expected=plan['expected_head'];first=plan['ordinal']==2
-    verify_source_refs(host,h,plan,permit,source,old_pin,original_tip,now)
-    p.exact(host._ref(h.PRIVATE,ref,host.r),None if first else expected)
-    # Prior reservation refs stay bound to immutable predecessor heads.
-    prior=expected
-    for ordinal in reversed(range(2,plan['ordinal'])):
-        parent,_=host.reader.commit_info(prior)
-        pub0,priv0=reservation(plan['scope'],ordinal,permit['first_number']+ordinal-2)
-        p.exact(host._ref(h.PUB,pub0,host.pub),plan['build'])
-        p.exact(host._ref(h.PRIVATE,priv0,host.r),parent)
-        prior=parent
-    p.exact(prior,original_tip)
-    p.need(host._ref(h.PUB,pubtag,host.pub) is None and host._ref(h.PRIVATE,privtag,host.r) is None)
-    for path in files:p.exact(host.reader._read_checked_leaf(expected,path,True),(None,None))
-    # First external reservation is an atomic exclusive public ref. Any HTTP
-    # ambiguity stops; no retry even when the response was lost.
-    r.revalidate_witness(public,permit,plan,witness)
-    host._create(h.PUB,pubtag,plan['build'],host.pub,host.pub)
-    verify_source_refs(host,h,plan,permit,source,old_pin,original_tip,int(host.wall()))
-    p.exact(host._ref(h.PUB,pubtag,host.pub),plan['build'])
-    p.exact(host._ref(h.PRIVATE,ref,host.r),None if first else expected)
-    p.exact(host._ref(h.PRIVATE,privtag,host.r),None)
-    host._create(h.PRIVATE,privtag,expected,host.w,host.r)
-    if first:host._create(h.PRIVATE,ref,expected,host.w,host.r)
-    p.exact(host._ref(h.PRIVATE,ref,host.r),expected)
-    p.exact(host._ref(h.PRIVATE,privtag,host.r),expected)
-    # Existing protected GitHub GraphQL CAS mutation; exactly 2 additions, no
-    # deletion or mutable file replacement. Provider expectedHeadOid is binding.
-    client=p.h([p.VERSION,'CAS',plan['scope'],plan['ordinal'],plan['run'],plan['source'],
-                expected,[r.digest(files[k]) for k in sorted(files)]])
-    body={'query':h.Q,'variables':{'input':{
-        'branch':{'repositoryNameWithOwner':h.f.FULL,'branchName':ref.removeprefix('refs/heads/')},
-        'expectedHeadOid':expected,'message':{'headline':'Bounded private source-only receipt'},
-        'clientMutationId':client,'fileChanges':{'additions':[
-          {'path':k,'contents':base64.b64encode(files[k]).decode('ascii')} for k in sorted(files)]}}}}
-    r.revalidate_witness(public,permit,plan,witness)
-    x=host._call('POST','/graphql',host.w,body,200)
-    p.need(not x.get('errors'));v=x['data']['createCommitOnBranch'];rf=v['ref'];head=p.oid(v['commit']['oid'],40)
-    p.exact(v['clientMutationId'],client);p.need(head!=expected)
-    p.exact(rf['prefix']+rf['name'],ref);p.exact(rf['target']['oid'],head)
-    repo=rf['repository'];p.exact(repo['databaseId'],h.f.OLD_REPO);p.exact(repo['nameWithOwner'],h.f.FULL);p.exact(repo['isPrivate'],True)
-    parent,ctrl,cb,rb=r.read_successor(host.reader,head,plan['scope'],plan['ordinal'])
-    p.exact(parent,expected);p.exact(cb,files[r.path_prefix(plan['scope'],plan['ordinal'])+'control.json'])
-    p.exact(rb,files[ctrl['record']])
-    verify_source_refs(host,h,plan,permit,source,old_pin,original_tip,int(host.wall()))
-    p.exact(host._ref(h.PUB,pubtag,host.pub),plan['build'])
-    p.exact(host._ref(h.PRIVATE,privtag,host.r),expected);p.exact(host._ref(h.PRIVATE,ref,host.r),head)
-    # Never a public ACK. Only a separate completed verifier may emit ACK.
-    return r.WRITER_MARKER
+    auto=p.is_auto(permit);stage='AUTO_PRE_RESERVATION_CHECK'
+    try:
+        p.need(not host.started)
+        host.started=True;host.expires=permit['expiry']
+        now=int(host.wall())
+        p.need(0<=now-observed<=60)
+        p.exact(plan['scope'],p.h([p.VERSION,'permit',permit]))
+        p.exact(plan['run_number'],permit['first_number']+plan['ordinal']-2)
+        p.need(type(plan['ordinal']) is int and 2<=plan['ordinal']<=4)
+        ref=r.scope_ref(plan['scope']);pubtag,privtag=reservation(plan['scope'],plan['ordinal'],plan['run_number'])
+        expected=plan['expected_head'];first=plan['ordinal']==2
+        verify_source_refs(host,h,plan,permit,source,old_pin,original_tip,now)
+        p.exact(host._ref(h.PRIVATE,ref,host.r),None if first else expected)
+        # Prior reservation refs stay bound to immutable predecessor heads.
+        prior=expected
+        for ordinal in reversed(range(2,plan['ordinal'])):
+            parent,_=host.reader.commit_info(prior)
+            pub0,priv0=reservation(plan['scope'],ordinal,permit['first_number']+ordinal-2)
+            p.exact(host._ref(h.PUB,pub0,host.pub),plan['build'])
+            p.exact(host._ref(h.PRIVATE,priv0,host.r),parent)
+            prior=parent
+        p.exact(prior,original_tip)
+        p.need(host._ref(h.PUB,pubtag,host.pub) is None and host._ref(h.PRIVATE,privtag,host.r) is None)
+        for path in files:p.exact(host.reader._read_checked_leaf(expected,path,True),(None,None))
+        # First external reservation is an atomic exclusive public ref. Any HTTP
+        # ambiguity stops; no retry even when the response was lost.
+        if auto:r.revalidate_witness(public,permit,plan,witness,phase='BEFORE_RESERVE')
+        else:r.revalidate_witness(public,permit,plan,witness)
+        stage='AUTO_PUBLIC_RESERVATION_ATTEMPT_UNKNOWN'
+        host._create(h.PUB,pubtag,plan['build'],host.pub,host.pub)
+        stage='AUTO_AFTER_PUBLIC_RESERVATION_CHECK'
+        verify_source_refs(host,h,plan,permit,source,old_pin,original_tip,int(host.wall()))
+        p.exact(host._ref(h.PUB,pubtag,host.pub),plan['build'])
+        p.exact(host._ref(h.PRIVATE,ref,host.r),None if first else expected)
+        p.exact(host._ref(h.PRIVATE,privtag,host.r),None)
+        stage='AUTO_PRIVATE_RESERVATION_ATTEMPT_UNKNOWN'
+        host._create(h.PRIVATE,privtag,expected,host.w,host.r)
+        if first:host._create(h.PRIVATE,ref,expected,host.w,host.r)
+        stage='AUTO_BEFORE_CAS_CHECK'
+        p.exact(host._ref(h.PRIVATE,ref,host.r),expected)
+        p.exact(host._ref(h.PRIVATE,privtag,host.r),expected)
+        # Existing protected GitHub GraphQL CAS mutation; exactly 2 additions, no
+        # deletion or mutable file replacement. Provider expectedHeadOid is binding.
+        client=p.h([p.VERSION,'CAS',plan['scope'],plan['ordinal'],plan['run'],plan['source'],
+                    expected,[r.digest(files[k]) for k in sorted(files)]])
+        body={'query':h.Q,'variables':{'input':{
+            'branch':{'repositoryNameWithOwner':h.f.FULL,'branchName':ref.removeprefix('refs/heads/')},
+            'expectedHeadOid':expected,'message':{'headline':'Bounded private source-only receipt'},
+            'clientMutationId':client,'fileChanges':{'additions':[
+              {'path':k,'contents':base64.b64encode(files[k]).decode('ascii')} for k in sorted(files)]}}}}
+        if auto:r.revalidate_witness(public,permit,plan,witness,phase='BEFORE_CAS')
+        else:r.revalidate_witness(public,permit,plan,witness)
+        stage='AUTO_CAS_ATTEMPT_UNKNOWN'
+        x=host._call('POST','/graphql',host.w,body,200)
+        stage='AUTO_POST_CAS_READBACK_CHECK'
+        p.need(not x.get('errors'));v=x['data']['createCommitOnBranch'];rf=v['ref'];head=p.oid(v['commit']['oid'],40)
+        p.exact(v['clientMutationId'],client);p.need(head!=expected)
+        p.exact(rf['prefix']+rf['name'],ref);p.exact(rf['target']['oid'],head)
+        repo=rf['repository'];p.exact(repo['databaseId'],h.f.OLD_REPO);p.exact(repo['nameWithOwner'],h.f.FULL);p.exact(repo['isPrivate'],True)
+        parent,ctrl,cb,rb=r.read_successor(host.reader,head,plan['scope'],plan['ordinal'])
+        p.exact(parent,expected);p.exact(cb,files[r.path_prefix(plan['scope'],plan['ordinal'])+'control.json'])
+        p.exact(rb,files[ctrl['record']])
+        verify_source_refs(host,h,plan,permit,source,old_pin,original_tip,int(host.wall()))
+        p.exact(host._ref(h.PUB,pubtag,host.pub),plan['build'])
+        p.exact(host._ref(h.PRIVATE,privtag,host.r),expected);p.exact(host._ref(h.PRIVATE,ref,host.r),head)
+        # Never a public ACK. Only a separate completed verifier may emit ACK.
+        return r.WRITER_MARKER
+    except Exception as exc:p.stage_error(auto,stage,exc)
 
 def preflight(env=os.environ):
     import ordinary_source as src
@@ -135,40 +146,47 @@ def preflight(env=os.environ):
     return 'BOUNDED_SOURCE_PERMIT_PREFLIGHT_OK'
 
 def publish(env=os.environ):
-    import ordinary_source as src,economic_source as e,economic_archive as a
-    import candidate_only_entrypoint as ce,candidate_only_host as h,candidate_only_verify as cv
-    import entrypoint as ep
-    from native_observer import validate_stage_v2
-    rd=readonly_env(env);permit,scope,rid,n=r.load_lane(rd,int(time.time()))
-    p.exact(env['ALFA_ECONOMIC_APPROVED_BUILD'],permit['build'])
-    p.exact(env['ACTUAL_PUBLIC_PERSIST_OUTCOME'],'success')
-    if p.is_auto(permit):
-        p.exact(env.get('ALFA_CANDIDATE_AUTO_MODE'),'true')
-        p.exact(env.get('ALFA_CANDIDATE_AUTO_CAPTURE'),'true')
-    else:
-        p.need(env.get('ALFA_CANDIDATE_BOUNDED_MODE')=='true' and env.get('ALFA_CANDIDATE_ONLY_CAPTURE')=='true')
-    p.need(env.get('WRITER_INSTALLATION_ID')==env.get('WITNESS_INSTALLATION_ID'))
-    ep.pin_oidc_wheel(env)
-    frame,source=src.read_verified_current()
-    # Old protected pin is not repinned. The reader validates existing genesis
-    # and external ACKs fresh; its result is kept in-process only.
-    plan,witness=r.read(rd,include_evidence=True);observed=int(time.time())
-    p.exact(plan['scope'],scope);p.exact(plan['run'],rid);p.exact(plan['run_number'],n)
-    files=make_files(plan,frame,source,e,a,validate_stage_v2)
-    ident=dict(repo_id=p.REPO,repo=r.REPO,ref='refs/heads/main',workflow=r.REPO+'/'+p.PATH+'@refs/heads/main',
-               build=p.GEN_BUILD,run=p.GEN_RUN,attempt=1)
-    pin,_,_=ce.exact_pin(rd['ALFA_CANDIDATE_ONLY_PINS'],ident)
-    g,verify_old=ce.old_reader(rd,pin,reviewed_reader_build=permit['build'])
-    original=cv.ref(h.PRIVATE,pin.ref(),rd['PRIVATE_WITNESS_TOKEN'])
-    # The genesis branch proof still binds actual original head and old control.
-    cb=g._read_checked_leaf(original,__import__('candidate_only_pilot').PREFIX+pin.commitment()+'/control.json',False)[1]
-    oldver=__import__('candidate_only_pilot').VERSION
-    p.exact(p.h([oldver,pin.commitment(),original,r.digest(cb)]),permit['genesis_ack'])
-    host=h.Host(public_token=env['PUBLIC_SOURCE_READ_TOKEN'],writer_token=env['PRIVATE_REF_TOKEN'],
-        reader_token=env['PRIVATE_WITNESS_TOKEN'],writer_installation_id=int(env['WRITER_INSTALLATION_ID']),
-        reader_installation_id=int(env['WITNESS_INSTALLATION_ID']),old_reader=g,verify_old=verify_old)
-    public=r.Public(rd['PUBLIC_SOURCE_READ_TOKEN'],src.once)
-    return commit_once(host,h,permit,plan,source,files,pin,original,observed,public,witness)
+    auto=env.get('ALFA_CANDIDATE_AUTO_MODE')=='true';stage='AUTO_WRITER_LANE_CHECK'
+    try:
+        import ordinary_source as src,economic_source as e,economic_archive as a
+        import candidate_only_entrypoint as ce,candidate_only_host as h,candidate_only_verify as cv
+        import entrypoint as ep
+        from native_observer import validate_stage_v2
+        rd=readonly_env(env);permit,scope,rid,n=r.load_lane(rd,int(time.time()))
+        p.exact(env['ALFA_ECONOMIC_APPROVED_BUILD'],permit['build'])
+        p.exact(env['ACTUAL_PUBLIC_PERSIST_OUTCOME'],'success')
+        if p.is_auto(permit):
+            p.exact(env.get('ALFA_CANDIDATE_AUTO_MODE'),'true')
+            p.exact(env.get('ALFA_CANDIDATE_AUTO_CAPTURE'),'true')
+        else:
+            p.need(env.get('ALFA_CANDIDATE_BOUNDED_MODE')=='true' and env.get('ALFA_CANDIDATE_ONLY_CAPTURE')=='true')
+        p.need(env.get('WRITER_INSTALLATION_ID')==env.get('WITNESS_INSTALLATION_ID'))
+        stage='AUTO_SOURCE_ATTESTATION_CHECK'
+        ep.pin_oidc_wheel(env)
+        frame,source=src.read_verified_current()
+        # Old protected pin is not repinned. The reader validates existing genesis
+        # and external ACKs fresh; its result is kept in-process only.
+        stage='AUTO_READER_LANE_CHECK'
+        plan,witness=r.read(rd,include_evidence=True);observed=int(time.time())
+        p.exact(plan['scope'],scope);p.exact(plan['run'],rid);p.exact(plan['run_number'],n)
+        stage='AUTO_STAGE_BUILD_CHECK'
+        files=make_files(plan,frame,source,e,a,validate_stage_v2)
+        stage='AUTO_ORIGINAL_SCOPE_CHECK'
+        ident=dict(repo_id=p.REPO,repo=r.REPO,ref='refs/heads/main',workflow=r.REPO+'/'+p.PATH+'@refs/heads/main',
+                   build=p.GEN_BUILD,run=p.GEN_RUN,attempt=1)
+        pin,_,_=ce.exact_pin(rd['ALFA_CANDIDATE_ONLY_PINS'],ident)
+        g,verify_old=ce.old_reader(rd,pin,reviewed_reader_build=permit['build'])
+        original=cv.ref(h.PRIVATE,pin.ref(),rd['PRIVATE_WITNESS_TOKEN'])
+        # The genesis branch proof still binds actual original head and old control.
+        cb=g._read_checked_leaf(original,__import__('candidate_only_pilot').PREFIX+pin.commitment()+'/control.json',False)[1]
+        oldver=__import__('candidate_only_pilot').VERSION
+        p.exact(p.h([oldver,pin.commitment(),original,r.digest(cb)]),permit['genesis_ack'])
+        host=h.Host(public_token=env['PUBLIC_SOURCE_READ_TOKEN'],writer_token=env['PRIVATE_REF_TOKEN'],
+            reader_token=env['PRIVATE_WITNESS_TOKEN'],writer_installation_id=int(env['WRITER_INSTALLATION_ID']),
+            reader_installation_id=int(env['WITNESS_INSTALLATION_ID']),old_reader=g,verify_old=verify_old)
+        public=r.Public(rd['PUBLIC_SOURCE_READ_TOKEN'],src.once)
+        return commit_once(host,h,permit,plan,source,files,pin,original,observed,public,witness)
+    except Exception as exc:p.stage_error(auto,stage,exc)
 
 if __name__=='__main__':
     try:

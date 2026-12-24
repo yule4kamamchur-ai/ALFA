@@ -417,40 +417,53 @@ def scoped_listings(public,permit,start):
 
 def compare_scoped(public,permit,start,sources,verifiers):
     ss,vv=scoped_listings(public,permit,start)
-    p.exact(sorted(ss,key=lambda x:x['id']),sorted(sources,key=lambda x:x['id']))
-    p.exact(sorted(vv,key=lambda x:x['id']),sorted(verifiers,key=lambda x:x['id']))
+    expected_s=sorted(sources,key=lambda x:x['id']);actual_s=sorted(ss,key=lambda x:x['id'])
+    expected_v=sorted(verifiers,key=lambda x:x['id']);actual_v=sorted(vv,key=lambda x:x['id'])
+    if p.is_auto(permit):
+        if not p.same(actual_s,expected_s):raise p.AutoHold('AUTO_SOURCE_LIST_DRIFT')
+        if not p.same(actual_v,expected_v):raise p.AutoHold('AUTO_VERIFIER_LIST_DRIFT')
+    p.exact(actual_s,expected_s);p.exact(actual_v,expected_v)
 
 def compare_listing(public,expected,workflow,start):
     fresh=public.listing(workflow,start)
     p.exact(sorted(fresh,key=lambda x:x['id']),sorted(expected,key=lambda x:x['id']))
 
-def revalidate_witness(public,permit,plan,witness):
-    """Independent fresh authoritative listings AND prior verifier job/log/ACK.
-    Used immediately before create-only reservation and immediately before CAS.
-    No private mutation or authorization is supplied by a caller boolean.
-    """
-    p.obj(witness,'start source_listing verifier_listing sources current verified')
-    start=p.num(witness['start'])
-    current=witness['current']
-    p.exact(current['id'],plan['run']);p.exact(current['number'],plan['run_number'])
-    p.exact(plan['run_number'],permit['first_number']+plan['ordinal']-2)
-    source_listing,verifier_listing=scoped_listings(public,permit,start)
-    p.exact(sorted(source_listing,key=lambda x:x['id']),sorted(witness['source_listing'],key=lambda x:x['id']))
-    p.exact(sorted(verifier_listing,key=lambda x:x['id']),sorted(witness['verifier_listing'],key=lambda x:x['id']))
-    fresh_current=public.checked_number(source_listing,plan['run_number'])
-    p.exact(fresh_current,[current])
-    sources=[public.checked_number(source_listing,n)[0] for n in range(permit['first_number'],plan['run_number'])]
-    p.exact(sources,witness['sources'])
-    fresh=select_verifiers(public,permit,verifier_listing,sources,current)
-    # Includes exact normalized job metadata and canonical timestamp-stripped
-    # ACK line; any omission, job/log replacement or new run is HOLD.
-    p.exact(fresh,witness['verified'])
+def revalidate_witness(public,permit,plan,witness,*,phase='BEFORE_RESERVE'):
+    """Same authoritative checks, with fixed AUTO diagnostics before each
+    reservation/CAS boundary. No authorization or retry changes."""
+    auto=p.is_auto(permit);stage='AUTO_BEFORE_RESERVE_WITNESS_CHECK'
+    try:
+        if auto:
+            p.need(phase in ('BEFORE_RESERVE','BEFORE_CAS'))
+            stage='AUTO_'+phase+'_WITNESS_CHECK'
+        p.obj(witness,'start source_listing verifier_listing sources current verified')
+        start=p.num(witness['start'])
+        current=witness['current']
+        p.exact(current['id'],plan['run']);p.exact(current['number'],plan['run_number'])
+        p.exact(plan['run_number'],permit['first_number']+plan['ordinal']-2)
+        source_listing,verifier_listing=scoped_listings(public,permit,start)
+        actual_s=sorted(source_listing,key=lambda x:x['id']);expected_s=sorted(witness['source_listing'],key=lambda x:x['id'])
+        actual_v=sorted(verifier_listing,key=lambda x:x['id']);expected_v=sorted(witness['verifier_listing'],key=lambda x:x['id'])
+        if auto:
+            if not p.same(actual_s,expected_s):raise p.AutoHold('AUTO_'+phase+'_SOURCE_LIST_DRIFT')
+            if not p.same(actual_v,expected_v):raise p.AutoHold('AUTO_'+phase+'_VERIFIER_LIST_DRIFT')
+        p.exact(actual_s,expected_s);p.exact(actual_v,expected_v)
+        fresh_current=public.checked_number(source_listing,plan['run_number'])
+        p.exact(fresh_current,[current])
+        sources=[public.checked_number(source_listing,n)[0] for n in range(permit['first_number'],plan['run_number'])]
+        p.exact(sources,witness['sources'])
+        fresh=select_verifiers(public,permit,verifier_listing,sources,current)
+        # Exact normalized job metadata and canonical timestamp-stripped ACK.
+        if auto and not p.same(fresh,witness['verified']):raise p.AutoHold('AUTO_'+phase+'_ACK_DRIFT')
+        p.exact(fresh,witness['verified'])
+    except Exception as exc:p.stage_error(auto,stage,exc)
 
 def read(env=os.environ,*,include_evidence=False):
     """Only staged read adapter; no workflow/CLI wiring and no private output.
     Actual protected environment prerequisites are still unverified. The writer
     must independently revalidate and reserve; result is not a write permit.
     """
+    stage='AUTO_READER_LANE_CHECK'
     try:
         # Imports are existing audited code; no standalone execution.
         import ordinary_source as src
@@ -461,18 +474,23 @@ def read(env=os.environ,*,include_evidence=False):
         import economic_archive as archive
         permit,scope,rid,n=load_lane(env,int(time.time()))
         public=Public(env['PUBLIC_SOURCE_READ_TOKEN'],src.once)
+        stage='AUTO_READER_GENESIS_CHECK'
         genesis,g,pin=read_genesis(env,public,cv,ce,h,old_p,time.time)
         p.exact(p.tip_commitment(genesis['tip']),permit['genesis_tip_commitment'])
+        stage='AUTO_READER_SOURCE_LIST_CHECK'
         listing,vlist=scoped_listings(public,permit,genesis['reader']['updated'])
         current=public.checked_number(listing,n)
         p.exact(current[0]['id'],rid)
-        if p.is_auto(permit):need(all(x['number']<=n for x in listing))
+        if p.is_auto(permit) and not all(x['number']<=n for x in listing):raise p.AutoHold('AUTO_FUTURE_SOURCE_CREATED')
+        stage='AUTO_READER_PRIOR_ACK_CHECK'
         nprev=n-permit['first_number']
         past=[public.checked_number(listing,i)[0] for i in range(permit['first_number'],n)]
         verified=select_verifiers(public,permit,vlist,past,current[0])
+        stage='AUTO_READER_PRIVATE_CHAIN_CHECK'
         ref=scope_ref(scope);head=branch_head(env,h,src.once,ref)
         records=walk(g,head,scope,nprev,genesis['tip'])
         previous=genesis['tip'];previous_ack=permit['genesis_ack'];history=[]
+        stage='AUTO_READER_PRIOR_RECEIPT_CHECK'
         for row,source_run in zip(records,past):
             t=verify_receipt(row,previous,scope,previous_ack,env,cv,archive,public)
             p.exact(t['source_run'],source_run['id'])
@@ -484,11 +502,14 @@ def read(env=os.environ,*,include_evidence=False):
             previous_ack=p.ack_value(scope,previous_ack,t);previous=t
         # Existing source reader only: local/public persisted pair and actual
         # post-persist ordinary job. It does NOT invoke ordinary_source.scan.
+        stage='AUTO_READER_CURRENT_SOURCE_CHECK'
         _,source=src.current_source(env,get=lambda path:src.get_public(path,env))
         p.exact(source['run'],rid);p.exact(source['build'],permit['build'])
+        stage='AUTO_READER_ANCESTRY_CHECK'
         compared=ancestry(previous['source'],source,public)
         if nprev:p.exact(compared['ahead'],0)
         # Snapshot re-read refs before returning; no claim of atomic reservation.
+        stage='AUTO_READER_FINAL_REFS_CHECK'
         p.exact(branch_head(env,h,src.once,ref),head)
         p.exact(cv.ref(h.PRIVATE,pin.ref(),env['PRIVATE_WITNESS_TOKEN']),genesis['tip']['head'])
         p.exact(cv.ref(h.PRIVATE,h.OLD_REF,env['PRIVATE_WITNESS_TOKEN']),p.BASELINE)
@@ -498,12 +519,14 @@ def read(env=os.environ,*,include_evidence=False):
         p.exact(public.run(rid),current[0])
         # Recheck complete run lists just before returning. Any new/changed
         # verifier or source metadata invalidates this pre-reservation snapshot.
+        stage='AUTO_READER_FINAL_LISTING_CHECK'
         compare_scoped(public,permit,genesis['reader']['updated'],listing,vlist)
+        stage='AUTO_READER_PLAN_CHECK'
         plan=p.plan(permit,scope,current,genesis,history,previous,compared,int(time.time()))
         if include_evidence:
             return plan,dict(start=genesis['reader']['updated'],source_listing=listing,
                              verifier_listing=vlist,sources=past,current=current[0],verified=verified)
         return plan
-    except Exception:
-        # No error details with raw provider logs, tokens or private content.
+    except Exception as exc:
+        if env.get('ALFA_CANDIDATE_AUTO_MODE')=='true':p.stage_error(True,stage,exc)
         raise p.Hold('HOLD_CANDIDATE_BOUNDED_READ_ONLY_NO_RETRY') from None
