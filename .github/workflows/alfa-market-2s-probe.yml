@@ -40,7 +40,7 @@ jobs:
           [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ && "$REVIEWED_SHA" == "$GITHUB_SHA" ]]
           [[ "$GITHUB_WORKFLOW_SHA" == "$REVIEWED_SHA" ]]
           [[ "$(git rev-parse HEAD)" == "$REVIEWED_SHA" ]]
-          printf '%s\n' '0c5614e2aa68b94ce083c52053bc2030dac7ffe4fc2d27e9270edbf3a05e9025  ops/market_probe_2s.py' 'ea6735d8767f841d0b66b49dc1c2a9694a24200fd8b78ea24dc518b2b73ffe76  test_alfa_market_probe_2s.py' | sha256sum -c -
+          printf '%s\n' '34a15c011267940165f0e24390a669b20e222984a26afa682c1c190264cdfd24  ops/market_probe_2s.py' '710d650fd247274b48a9ee999a069f0778ab4236aaa3cc2560a15f84403ee28c  test_alfa_market_probe_2s.py' | sha256sum -c -
       - name: One bounded public read, aggregate clock evidence only
         shell: bash
         run: |
@@ -76,7 +76,27 @@ jobs:
           reason=x.get("reason")
           if reason is not None and (type(reason) is not str or re.fullmatch(r"[A-Za-z0-9_]{1,100}",reason) is None):
               reason="UNCLASSIFIED"
+          rejected=x.get("rejected_clock")
+          clock_reasons={"FUTURE_DEPTH_SYSTEM_CLOCK","DEPTH_APPLY_BEFORE_RECEIVE",
+                         "STALE_DEPTH_SYSTEM_CLOCK","STALE_DEPTH_AT_APPLY"}
+          if reason in clock_reasons:
+              if (x["status"]!="UNKNOWN" or type(rejected) is not dict
+                  or set(rejected)!=set(keys)|{"age_ms"}
+                  or any(type(rejected[k]) is not int for k in (*keys,"age_ms"))):
+                  raise SystemExit("INVALID_REJECTED_DEPTH_CLOCK")
+              t,r,a=(rejected[k] for k in keys)
+              if not (all(10**12<=v<10**13 for v in (t,r,a)) and rejected["age_ms"]==a-t):
+                  raise SystemExit("INVALID_REJECTED_DEPTH_CLOCK")
+              expected=("FUTURE_DEPTH_SYSTEM_CLOCK" if t>r else
+                        "DEPTH_APPLY_BEFORE_RECEIVE" if r>a else
+                        "STALE_DEPTH_SYSTEM_CLOCK" if a-t>2000 and r==a else
+                        "STALE_DEPTH_AT_APPLY" if a-t>2000 else None)
+              if reason!=expected:
+                  raise SystemExit("INVALID_REJECTED_DEPTH_REASON")
+          elif rejected is not None:
+              raise SystemExit("UNEXPECTED_REJECTED_DEPTH_CLOCK")
           print(json.dumps({"status":x["status"],"reason":reason,"accepted":n,
+                            "rejected_clock":rejected,
                             "rest_system_receive_apply_ms":ts,"max_age_ms":max(ages,default=None),
                             "max_observation_gap_ms":max(gaps,default=None),"ticker_clock_counts":dict(kinds),
                             "displayed_bbo_samples":n,"stream_continuity":"UNKNOWN","execution":"UNKNOWN",
