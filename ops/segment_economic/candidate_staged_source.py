@@ -89,6 +89,42 @@ def native_seconds(timestamp_ms):
     ms=p.num(timestamp_ms);return p.num(ms//1000)
 
 
+DNA_CAPS={'dna_pre_cap_v1':1024*1024,'dna_funded_pre_cap_v1':524288,'dna_pre_cap_join_v1':4096}
+DNA_UNKNOWN_LINK={'version':'ALFA_PRIVATE_DNA_PRE_CAP_LINKAGE_V1','status':'UNKNOWN','reason':'FUNDED_LINKAGE_UNKNOWN'}
+
+
+def validate_optional_dna_siblings(provenance,ident,asof):
+    """Private source-only receiver bound; legacy provenance unchanged.
+    A missing/failed optional sibling is not a completed source or trade.
+    Do not apply a new whitelist to the older market/ALT payloads.
+    """
+    if type(provenance) is not dict or not any(k in provenance for k in DNA_CAPS):return
+    p.need('dna_funded_pre_cap_v1' in provenance and 'dna_pre_cap_join_v1' in provenance)
+    dna=provenance.get('dna_pre_cap_v1');funded=provenance['dna_funded_pre_cap_v1'];join=provenance['dna_pre_cap_join_v1']
+    for k,obj in (('dna_pre_cap_v1',dna),('dna_funded_pre_cap_v1',funded),('dna_pre_cap_join_v1',join)):
+        if obj is not None:p.need(type(obj) is dict and len(e.encoded(obj))<=DNA_CAPS[k])
+    if dna is not None:
+        p.exact(dna.get('version'),'ALFA_PRIVATE_DNA_PRE_CAP_V1')
+        p.exact(dna.get('source_build'),ident['build']);p.exact(dna.get('source_run'),ident['run'])
+        p.need(dna.get('status') in ('UNKNOWN','NO_PRE_CAP_CALLS','OBSERVED_PRE_CAP_OBJECTS'))
+        rows=dna.get('rows');p.need(type(rows) is dict and len(rows)<=32)
+        p.need(all(type(r) is dict and type(r.get('native_asof')) is int and r['native_asof']==asof for r in rows.values()))
+        for k in ('series','zones','unfilled'):
+            if k in dna:p.need(type(dna[k]) is dict and len(dna[k])<=32)
+    if funded is not None:
+        p.exact(funded.get('version'),'ALFA_PRIVATE_DNA_PRECAP_FUNDED_V2')
+        p.need(funded.get('status') in ('INCOMPLETE','OBSERVED_SOURCE_ONLY'))
+        rows=funded.get('rows');books=funded.get('books')
+        p.need(type(rows) is list and len(rows)<=8 and type(books) is dict and len(books)<=8)
+        p.need(all(type(r) is dict and type(r.get('asof')) is int and r['asof']==asof for r in rows))
+    p.need(type(join) is dict)
+    # Host failures are explicitly UNKNOWN; any claimed complete linkage must
+    # be reproduced with the exact existing source-only join implementation.
+    if join==DNA_UNKNOWN_LINK:return
+    from alfa_dna_pre_cap_join import link
+    p.exact(e.encoded(join),e.encoded(link(dna,funded)))
+
+
 def source_identity(source,run,stage):
     p.obj(source,'repo_id ref run run_attempt build commit parent git_blob bytes_sha256 memory_blob lifetime run_completed_success persisted_exact_commit job')
     for k,v in dict(repo_id=p.REPO,ref=e.SOURCE,run=run['id'],run_attempt=1,build=run['build'],
@@ -101,6 +137,7 @@ def source_identity(source,run,stage):
     p.exact(stage['kind'],e.KIND);p.need(e.legal_identity(stage['ident']))
     p.exact(stage['ident']['run'],run['id']);p.exact(stage['ident']['build'],run['build'])
     native_seconds(stage['ts']);validate_stage_v2(stage['decisions'])
+    validate_optional_dna_siblings(stage['market_provenance'],stage['ident'],stage['ts'])
 
 
 def build_stage(permit,scope,run,frame,source,state_bytes,memory_bytes,captured):

@@ -16,6 +16,8 @@ BUILD='ALFA_STAGED_APPROVED_BUILD'
 CAPTURE='ALFA_STAGED_CAPTURE'
 MARKET_CAPTURE='ALFA_STAGED_MARKET_RECEIPTS_CAPTURE'
 MARKET_BUILD='ALFA_STAGED_MARKET_RECEIPTS_APPROVED_BUILD'
+DNA_CAPTURE='ALFA_STAGED_DNA_PRE_CAP_CAPTURE'
+DNA_BUILD='ALFA_STAGED_DNA_PRE_CAP_APPROVED_BUILD'
 MARKER='alfa-staged-v1-private-permit.json'
 
 
@@ -134,7 +136,11 @@ def capture_market_or_native(runner,args,kw,ident,env,*,native_capture,native_ob
         from alfa_market_receipt_provenance import capture_native_v2
     except Exception:
         return native_capture(runner,args,kw,ident,observer=native_observer)
-    # Never catch/retry the actual capture or underlying primary here.
+    # DNA source-only is a distinct explicit exact-build opt-in, inside the
+    # already authenticated bounded market capture. Preserve the legacy OFF
+    # call signature and never catch/retry the underlying single primary.
+    if env.get(DNA_CAPTURE)=='true' and env.get(DNA_BUILD)==build:
+        return capture_native_v2(runner,args,kw,ident,enabled=True,dna_pre_cap_enabled=True)
     return capture_native_v2(runner,args,kw,ident,enabled=True)
 
 
