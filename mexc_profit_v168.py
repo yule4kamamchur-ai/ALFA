@@ -31,6 +31,7 @@ import mexc_setup_optimizer_v179 as optimizer
 import mexc_rehabilitation_v180 as rehab
 from alfa_decision_audit import CycleAudit
 import alfa_candidate_receipts_v2 as candidate_v2
+import alfa_market_receipt_provenance as market_receipts
 import alfa_relative_research as relative_research
 import alfa_alt_trend_research as alt_trend
 import alfa_alt_trend_pilot as alt_trend_pilot
@@ -1609,6 +1610,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
                 and base.get('analysis_fresh') and base.get('quote_valid')
                 and base.get('trend_tick_valid') and 0<=now-base.get('quote_ts',0)<=60000):
                 alt_trend_frames[sym]=alt_trend.market_frame(m15,now)
+                if private_policy is None:market_receipts.context_frame(sym,m15,now,alt_trend_frames[sym])
         except Exception:
             pass
         if base.get('retired_symbol') or sym in universe.RETIRED_SYMBOLS or not allow_new or not (base.get('analysis_fresh') and base.get('quote_valid') and base.get('trend_tick_valid') and base.get('contract_spec') and 0<=now-base.get('quote_ts',0)<=60000):
@@ -1698,6 +1700,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
                 if PRIMARY_TARGET_ORIGIN in c:option[PRIMARY_TARGET_ORIGIN]=c[PRIMARY_TARGET_ORIGIN]
                 d['target_options'].append(option)
                 audit.target(audit_id,c,option)
+                if private_policy is None:market_receipts.target(audit,c)
                 # Learn on economically rejected, but structurally and contract-valid, ideas.
                 c['v1685_features']=potential.features(c,series,now)
                 if use_dna:
