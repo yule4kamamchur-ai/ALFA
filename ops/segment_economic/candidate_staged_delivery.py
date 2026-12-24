@@ -77,11 +77,11 @@ def delivery_identity(env,public,permit,rid,number):
     own=public.run(rid);p.run(own,run_id=rid,number=number,build=permit['build'],
           workflow=permit['delivery_workflow'],path=s.DELIVERY_PATH,completed=False,event='workflow_run')
     raw=public.get('/actions/runs/'+str(rid));p.exact(b.normalize_run(raw),own)
-    p.exact(raw['display_title'],'ALFA_STAGED_DELIVERY_'+str(final['id'])+'_'+str(n))
+    p.exact(raw['display_title'],'ALFA_STAGED_DELIVERY_'+str(final['id'])+'_ALFA_STAGED_SOURCE_'+str(sid)+'_'+str(n))
     p.need(final['updated']<=own['created']<=own['updated'])
     # A duplicate matching delivery trigger (queued/failed/completed alike) is
     # terminal, never select the preferred successful run.
-    title='ALFA_STAGED_DELIVERY_'+str(final['id'])+'_'+str(n);matches=[]
+    title='ALFA_STAGED_DELIVERY_'+str(final['id'])+'_ALFA_STAGED_SOURCE_'+str(sid)+'_'+str(n);matches=[]
     for row in public.listing(permit['delivery_workflow'],permit['issued']):
         details=public.get('/actions/runs/'+str(row['id']));p.exact(b.normalize_run(details),row)
         if details['display_title']==title:matches.append(row)
@@ -418,3 +418,36 @@ def run_delivery(role,env):
         host.verify_original=lambda:b.check_original_bytes(g,genesis['tip'],pin,old_p)
         return append_once(host,h,cv,rd,permit,scope,genesis,pin,public,rid,number,ordinal,witness)
     except Exception:raise p.Hold('HOLD_STAGED_DELIVERY_NO_RETRY') from None
+
+
+def delivery_preflight(role,env):
+    """Public read-only pre-mint proof, no App credentials in this invocation."""
+    import ordinary_source as src
+    try:
+        p.need(not any(env.get(k) for k in ('PRIVATE_REF_TOKEN','PRIVATE_WITNESS_TOKEN','WRITER_INSTALLATION_ID',
+                    'GH_TOKEN','GITHUB_TOKEN','ACTIONS_ID_TOKEN_REQUEST_TOKEN','ACTIONS_ID_TOKEN_REQUEST_URL')))
+        permit,scope,rid,n,ordinal=lane(env,role,int(time.time()))
+        public=b.Public(env['PUBLIC_SOURCE_READ_TOKEN'],src.once);run=delivery_identity(env,public,permit,rid,n)['run']
+        now=int(time.time());pairs=source_sealer_pairs(public,permit)
+        for source,sealer in pairs:
+            job=complete_job(public,sealer['run'],'stage_seal',s.SEAL_STEP,now,only=True)
+            st.marker_shape(b.download_log(env['PUBLIC_SOURCE_READ_TOKEN'],job['id']),s.SEAL_MARK,job)
+        current_job(public,run,ordinal,role)
+        if role=='verify':
+            w=complete_job(public,run,'write'+str(ordinal),s.APPEND_STEP,now)
+            st.marker_shape(b.download_log(env['PUBLIC_SOURCE_READ_TOKEN'],w['id']),s.WRITER_MARK,w)
+        elif ordinal>2:
+            v=complete_job(public,run,'verify'+str(ordinal-1),s.VERIFY_STEP,now)
+            log=b.download_log(env['PUBLIC_SOURCE_READ_TOKEN'],v['id'])
+            lines=[x for x in log.splitlines() if s.ACK in x];p.need(len(lines)==1)
+            match=re.fullmatch('('+b.STAMP+') '+re.escape(s.ACK)+'(.+)',lines[0]);p.need(match is not None)
+            stamp=b.utc(match.group(1));p.need(v['started']<=stamp<=v['completed'])
+            ack=b.parse_json(match.group(2))
+            p.obj(ack,'scope delivery previous current ordinal source_run source_number source_build stage_commitment head_commitment verifier_job')
+            p.exact(match.group(2),p.enc(ack))
+            source=pairs[ordinal-3][0]
+            for k,value in dict(scope=scope,delivery=rid,ordinal=ordinal-1,source_run=source['id'],
+                                source_number=source['number'],source_build=permit['build'],verifier_job=v['id']).items():p.exact(ack[k],value)
+            for k in ('previous','current','stage_commitment','head_commitment'):p.oid(ack[k])
+        return 'STAGED_DELIVERY_PREFLIGHT_ELIGIBLE'
+    except Exception:raise p.Hold('HOLD_STAGED_DELIVERY_PREFLIGHT_NO_RETRY') from None

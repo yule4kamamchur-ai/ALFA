@@ -74,7 +74,7 @@ class Test(unittest.TestCase):
 
     def test_exact_nested_delivery_trigger_rejects_any_duplicate(self):
         f=fixture();own=f['delivery']['run'];final=f['stages'][-1]['sealer_run']['run'];n=f['permit']['first_number']+2
-        title='ALFA_STAGED_DELIVERY_'+str(final['id'])+'_'+str(n)
+        title='ALFA_STAGED_DELIVERY_'+str(final['id'])+'_ALFA_STAGED_SOURCE_'+str(f['stages'][-1]['source']['id'])+'_'+str(n)
         seal_title='ALFA_STAGED_SOURCE_'+str(f['stages'][-1]['source']['id'])+'_'+str(n)
         duplicate={**own,'id':99998,'number':9998,'status':'queued','conclusion':None}
         def port(rows):

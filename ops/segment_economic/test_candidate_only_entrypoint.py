@@ -50,7 +50,11 @@ class Tests(unittest.TestCase):
         self.assertIn('scan_once.py "${source_args[@]}"',w)
         self.assertIn('!inputs.candidate_only_v2 && inputs.persist',w)
         self.assertEqual(w.count('uses: actions/create-github-app-token@29824'),2)
-        self.assertEqual(w.count('ALFA_CANDIDATE_ONLY_PINS:'),2)
+        self.assertEqual(w.count('ALFA_CANDIDATE_ONLY_PINS:'),3)
+        staged=w.split('Seal immutable private native source stage',1)[1].split('        run:',1)[0]
+        self.assertIn('ALFA_CANDIDATE_ONLY_PINS: ${{ secrets.ALFA_CANDIDATE_ONLY_PINS }}',staged)
+        self.assertIn("steps.paper_persist.outcome == 'success'",staged)
+        self.assertIn("steps.staged_permit.outcome == 'success'",staged)
         pre=w.split('id: candidate_permit',1)[1].split('      - name: Restore',1)[0]
         self.assertNotIn('continue-on-error',pre)
         self.assertIn('ALFA_CANDIDATE_ONLY_PINS: ${{ secrets.ALFA_CANDIDATE_ONLY_PINS }}',pre)

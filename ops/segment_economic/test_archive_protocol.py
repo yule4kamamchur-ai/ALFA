@@ -24,13 +24,14 @@ def assert_hash_only_receipt_boundary(test,wf):
     test.assertNotIn('actions/attest@',prefix)
 
 def assert_genesis_writer_boundary(test,wf):
-    # AUTO adds exactly one independently guarded source-only writer; keep
-    # the existing two writer boundaries and no secret in scanner/preflight.
-    test.assertEqual(wf.count('ALFA_ECONOMIC_GENESIS:'),3)
+    # Three existing guarded writers plus the distinct STAGED source-only writer;
+    # no genesis secret ever enters primary scanner or public preflight.
+    test.assertEqual(wf.count('ALFA_ECONOMIC_GENESIS:'),4)
     before=wf.split('Attach private modeled receipt',1)[0]
     test.assertNotIn('ALFA_ECONOMIC_GENESIS:',before)
     for name in ('Attach private modeled receipt','Attach one private candidate-only receipt',
-                 'Attach AUTO bounded private source-only receipt after ordinary persist'):
+                 'Attach AUTO bounded private source-only receipt after ordinary persist',
+                 'Seal immutable private native source stage'):
         step=wf.split(name,1)[1].split('        run:',1)[0]
         test.assertEqual(step.count('ALFA_ECONOMIC_GENESIS: ${{ secrets.ALFA_ECONOMIC_GENESIS }}'),1)
         test.assertIn("steps.paper_persist.outcome == 'success'",step)
@@ -41,6 +42,13 @@ def assert_genesis_writer_boundary(test,wf):
     test.assertIn("steps.paper_scan.outputs.stage_ready == 'true'",auto)
     test.assertIn("steps.shadow_writer.outcome == 'success'",auto)
     test.assertIn("steps.shadow_witness.outcome == 'success'",auto)
+    staged=wf.split('Seal immutable private native source stage',1)[1].split('        run:',1)[0]
+    test.assertIn('id: staged_writer',staged)
+    test.assertIn("steps.staged_permit.outcome == 'success'",staged)
+    test.assertIn("steps.staged_permit.outputs.eligible == 'true'",staged)
+    test.assertIn("steps.paper_scan.outputs.stage_ready == 'true'",staged)
+    test.assertIn("steps.shadow_writer.outcome == 'success'",staged)
+    test.assertIn("steps.shadow_witness.outcome == 'success'",staged)
 
 class Archive(TestCase):
  def test_rotation_twenty_forty_fortyone_recovery_and_old_corruption(self):
