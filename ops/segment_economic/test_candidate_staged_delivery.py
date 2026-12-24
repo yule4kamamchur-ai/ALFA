@@ -96,16 +96,20 @@ class Test(unittest.TestCase):
         self.assertNotIn(b'ordinary_native_stage',pointer)
         env={'PUBLIC_SOURCE_READ_TOKEN':'pub','PRIVATE_WITNESS_TOKEN':'read'}
         cv=NS(ref=lambda base,ref,tok:head if ref==d.journal_ref(scope) else None)
+        cv.optional_ref=cv.ref
         history,pending,prior,refs=d.read_history(cv,H,env,g,None,f['permit'],scope,f['genesis'],f['stages'],
                   f['delivery'],2,'write',f['now'],initialized=True,post_head=head)
         self.assertEqual((history,pending,prior,refs),([],None,f['genesis']['tip'],[]))
         current_pub,current_priv=d.append_refs(scope,2,stage['source']['number'])
         cv_ok=NS(ref=lambda base,ref,tok:head if ref==d.journal_ref(scope) else f['permit']['build'] if ref==current_pub else origin if ref==current_priv else None)
+        cv_ok.optional_ref=cv_ok.ref
         d.read_history(cv_ok,H,env,g,None,f['permit'],scope,f['genesis'],f['stages'],f['delivery'],2,'write',f['now'],initialized=True,post_head=head,current_reserved=True)
         cv_bad=NS(ref=lambda base,ref,tok:head if ref==d.journal_ref(scope) else f['permit']['build'] if ref==current_pub else oid(999,40) if ref==current_priv else None)
+        cv_bad.optional_ref=cv_bad.ref
         with self.assertRaises(p.Hold):d.read_history(cv_bad,H,env,g,None,f['permit'],scope,f['genesis'],f['stages'],f['delivery'],2,'write',f['now'],initialized=True,post_head=head,current_reserved=True)
         future_pub,_=d.append_refs(scope,3,f['stages'][1]['source']['number'])
         cv2=NS(ref=lambda base,ref,tok:head if ref==d.journal_ref(scope) else f['permit']['build'] if ref==future_pub else None)
+        cv2.optional_ref=cv2.ref
         with self.assertRaises(p.Hold):d.read_history(cv2,H,env,g,None,f['permit'],scope,f['genesis'],f['stages'],
                      f['delivery'],2,'write',f['now'],initialized=True,post_head=head)
         g.deadline=-1

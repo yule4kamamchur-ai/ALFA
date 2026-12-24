@@ -272,7 +272,10 @@ def current_job(public,run,ordinal,role):
 
 def read_history(cv,h,env,g,public,permit,scope,genesis,stages,delivery,ordinal,role,now,*,initialized=False,post_head=None,current_reserved=False):
     pub=env['PUBLIC_SOURCE_READ_TOKEN'];rd=env['PRIVATE_WITNESS_TOKEN'];run=delivery['run']
-    count=ordinal-2+(role=='verify');head=cv.ref(h.PRIVATE,journal_ref(scope),rd)
+    count=ordinal-2+(role=='verify')
+    journal_absence_expected=count==0 and not initialized and post_head is None
+    head=(cv.optional_ref(h.PRIVATE,journal_ref(scope),rd) if journal_absence_expected else
+          cv.ref(h.PRIVATE,journal_ref(scope),rd))
     rev=[];tip=genesis['tip'];origin=tip['head'];actual_head=head
     # Only same one-shot writer after its own branch reserve/CAS may read the
     # prior prefix beneath its exact newly initialized/appended head.
@@ -309,8 +312,9 @@ def read_history(cv,h,env,g,public,permit,scope,genesis,stages,delivery,ordinal,
         if role=='write' and i==ordinal-2 and current_reserved:
             p.exact(cv.ref(h.PUB,a0,pub),permit['build']);p.exact(cv.ref(h.PRIVATE,a1,rd),tip['head'])
         else:
-            p.exact(cv.ref(h.PUB,a0,pub),None);p.exact(cv.ref(h.PRIVATE,a1,rd),None)
-    p.exact(cv.ref(h.PRIVATE,journal_ref(scope),rd),actual_head)
+            p.exact(cv.optional_ref(h.PUB,a0,pub),None);p.exact(cv.optional_ref(h.PRIVATE,a1,rd),None)
+    p.exact(cv.optional_ref(h.PRIVATE,journal_ref(scope),rd) if journal_absence_expected else
+            cv.ref(h.PRIVATE,journal_ref(scope),rd),actual_head)
     return history,pending,tip,refs
 
 
@@ -334,7 +338,7 @@ def collect(cv,h,env,g,pin,genesis,public,permit,scope,rid,number,ordinal,role,*
         p.exact(cv.ref(h.PUB,delivery_ref(scope),token),permit['build'])
         nonce=dict(key=s.delivery_once(scope,rid),run=rid,build=permit['build'])
     else:
-        p.exact(cv.ref(h.PUB,delivery_ref(scope),token),None);nonce=None
+        p.exact(cv.optional_ref(h.PUB,delivery_ref(scope),token),None);nonce=None
     phase_begin(trace,'COLLECT_HISTORY')
     history,pending,tip,refs=read_history(cv,h,env,g,public,permit,scope,origin,stages,delivery,ordinal,role,now,initialized=initialized,post_head=post_head,current_reserved=current_reserved)
     phase_begin(trace,'COLLECT_JOB')
