@@ -19,5 +19,5 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}/ops/research_pullback:${{ github.workspace }}
           PYTHONDONTWRITEBYTECODE: '1'
         run: |
-          python3 -B -m unittest -v test_native_current_funded_v2 test_native_authoritative_recompute test_alfa_paired_pullback_terminal_summary test_alfa_a_reject_b_settled_policy test_alfa_pr51_market_receipt_reader test_alfa_dna_ordinal3
+          python3 -B -m unittest -v test_native_current_funded_v2 test_native_authoritative_recompute test_alfa_paired_pullback_terminal_summary test_alfa_a_reject_b_settled_policy test_alfa_pr51_market_receipt_reader test_alfa_dna_ordinal3 test_alfa_native_economic_dryrun test_alfa_native_economic_verified_build test_alfa_dna_economic_bridge
           node --test ops/research_pullback/public_enrollment_reader.test.js

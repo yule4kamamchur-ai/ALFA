@@ -145,7 +145,7 @@ def _target_view(x):
     return {k:x.get(k) for k in ("signal_id","signal_event_key","entry","stop","tp","risk","order_type","rr",
                                  "primary_target_origin","primary_target_frozen","target_kind","limit_ttl_min","v171_entry")}
 
-def compare(source_pack,scope,*,grants=frozenset(),native_atr=None):
+def _compare(source_pack,scope,*,grants=frozenset(),native_atr=None,private_handoff=False):
     try:
         c,now,series,zones,unfilled,env=_prepare(scope,grants)
         require(native_atr is None,"NATIVE_SCANNER_ATR_UNPINNED")
@@ -159,7 +159,8 @@ def compare(source_pack,scope,*,grants=frozenset(),native_atr=None):
         require(len(b)<=len(a)+1 and (len(b)==len(a) or len(a)==2),"B_ORDINAL_BOUND_FAILURE")
         require(why_a!="V171_H1_STRUCTURE_UNAVAILABLE","NATIVE_H1_M5_STRUCTURE_UNKNOWN")
         # Use exact original recovery input scope and only naturally selected BASE.
-        def post(x):
+        def post(x,private):
+            if private is not None:private.append(None)
             relevant=[{**h,"model_schema":x["model_schema"]} for h in unfilled if h.get("v167_route")==ROUTE]
             # No caller callback or inferred ATR: if actual native recovery
             # reaches the ATR branch, this scope has no pinned scanner ATR.
@@ -176,14 +177,17 @@ def compare(source_pack,scope,*,grants=frozenset(),native_atr=None):
                 require([tagged[k] for k in ("entry","stop","tp","order_type")]==g
                      and tagged.get("primary_target_origin")=="NATIVE_BASE" and tagged.get("primary_target_frozen")==v.get("primary_target_frozen"),"NATIVE_DOWNSTREAM_GEOMETRY_CHANGED")
                 natural=_target_view(tagged)
+                if private is not None:private[-1]=copy.deepcopy(tagged)
             return {"displaced":_target_view(x),"recovery":"NATIVE_PASS","natural_base":natural,"target_rows":len(targets),
                     "alternative_rows":sum(v.get("primary_target_origin") in ("ALTERNATIVE_BASE","ALTERNATIVE_EXT") for v in targets)}
-        A=[post(x) for x in a];Bprefix=[post(x) for x in b[:len(a)]]
+        full_A,full_B,full_extra=([],[],[]) if private_handoff else (None,None,None)
+        A=[post(x,full_A) for x in a];Bprefix=[post(x,full_B) for x in b[:len(a)]]
         require(canonical(A)==canonical(Bprefix),"A_DOWNSTREAM_PREFIX_PARITY_FAILURE")
-        extra=post(b[2]) if len(b)==3 else None
+        if private_handoff:require(canonical(full_A)==canonical(full_B),"A_FULL_CANDIDATE_PREFIX_PARITY_FAILURE")
+        extra=post(b[2],full_extra) if len(b)==3 else None
         if extra:require(extra["displaced"]["signal_event_key"]==c["signal_event_key"]
                          and extra["displaced"]["signal_id"] not in [x["displaced"]["signal_id"] for x in A],"THIRD_NATIVE_EVENT_ALIAS")
-        return {"version":VERSION,"active":False,"status":"STRUCTURAL_COMPARISON_ONLY","population":scope["population"],
+        result={"version":VERSION,"active":False,"status":"STRUCTURAL_COMPARISON_ONLY","population":scope["population"],
                 "instance":scope["instance"],"symbol":c["symbol"],"side":c["side"],"event_id":c["signal_event_key"],"source_ref":scope["runtime_ref"],
                 "stock_displaced_count":len(a),"expanded_displaced_count":len(b),"native_displaced_reason":why_a,"stock_prefix_equal":True,"stock_sha256":digest(a),
                 "A":A,"B_additional_ordinal":3 if extra is not None else None,"B_additional":extra,
@@ -191,8 +195,53 @@ def compare(source_pack,scope,*,grants=frozenset(),native_atr=None):
                 "reference_gate":"UNKNOWN_NO_AUTHENTICATED_NATIVE_SIZE_RECEIPT",
                 "funded_final_gate":"UNKNOWN_NO_AUTHENTICATED_NATIVE_SIZE_RECEIPT",
                 "additional_confirmed_funded":0,"admission":None,"execution":None,"pnl":None}
+        if private_handoff:
+            scope_hash=digest(scope)
+            records=[]
+            # These are detached derivations of the authenticated prepared source,
+            # not observed native final-candidate or placement receipts.
+            for ordinal,child in enumerate(full_A+full_extra,1):
+                if child is None:continue
+                require(child["signal_event_key"]==c["signal_event_key"]
+                        and child["symbol"]==c["symbol"] and child["side"]==c["side"]
+                        and child["order_type"]=="LIMIT" and child["v167_route"]==ROUTE
+                        and child["primary_target_origin"]=="NATIVE_BASE"
+                        and child["primary_target_frozen"]==[child[k] for k in
+                            ("symbol","signal_event_key","signal_id","side","entry","stop","tp","order_type")],
+                        "HANDOFF_NATIVE_IDENTITY_UNKNOWN")
+                child_hash=digest(child)
+                binding={"prepared_scope_sha256":scope_hash,"ordinal":ordinal,
+                         "tagged_full_candidate_sha256":child_hash}
+                records.append({"candidate_id":"DNA3:"+digest(binding),
+                    "ordinal":ordinal,"candidate_sha256":child_hash,
+                    "derivation":binding,
+                    "prepared_scope_sha256":scope_hash,
+                    "candidate":copy.deepcopy(child)})
+            require(len({r["candidate_id"] for r in records})==len(records)
+                    and len({r["candidate"]["signal_id"] for r in records})==len(records),"HANDOFF_ALIAS")
+            return {"structural":result,"private_candidate_handoff":{
+                "schema":"ALFA_DNA3_ECONOMIC_HANDOFF_OFF_1",
+                "population":scope["population"],"instance":scope["instance"],
+                "runtime_ref":scope["runtime_ref"],"source_blob":scope["source_blob"],
+                "source_commit":scope["source_commit"],"run_id":scope["run_id"],
+                "decision_ms":now,"prepared_scope_sha256":scope_hash,
+                "event_id":c["signal_event_key"],"records":records}}
+        return result
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,RuntimeError) as e:
         return {"version":VERSION,"active":False,"status":"UNKNOWN","reason":str(e)[:160] if type(e) is ValueError else "MISSING_NATIVE_INPUT","additional_confirmed_funded":0,"admission":None,"execution":None,"pnl":None}
+
+def compare(source_pack,scope,*,grants=frozenset(),native_atr=None):
+    return _compare(source_pack,scope,grants=grants,native_atr=native_atr)
+
+def compare_for_economics(source_pack,scope,*,grants=frozenset()):
+    """Private OFF handoff only; never persist raw candidates publicly.
+    Structural gates unchanged. Actual source authenticity remains an
+    independent grant and native economics is a separate read-only adapter.
+    Unknown input never exports a partial candidate handoff.
+    """
+    out=_compare(source_pack,scope,grants=grants,private_handoff=True)
+    if "structural" not in out:return {"structural":out,"private_candidate_handoff":None}
+    return out
 
 def summarize_unique(results):
     require(type(results) is list and len(results)<=256,"UNBOUNDED_RESULTS")
