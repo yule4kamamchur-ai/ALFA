@@ -40,7 +40,7 @@ jobs:
           [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ && "$REVIEWED_SHA" == "$GITHUB_SHA" ]]
           [[ "$GITHUB_WORKFLOW_SHA" == "$REVIEWED_SHA" ]]
           [[ "$(git rev-parse HEAD)" == "$REVIEWED_SHA" ]]
-          printf '%s\n' '34a15c011267940165f0e24390a669b20e222984a26afa682c1c190264cdfd24  ops/market_probe_2s.py' '710d650fd247274b48a9ee999a069f0778ab4236aaa3cc2560a15f84403ee28c  test_alfa_market_probe_2s.py' | sha256sum -c -
+          printf '%s\n' 'cf11022a8a5ce3eb5dd231cd306fb8d8597a1003265a59a964e3da371b59f436  ops/market_probe_2s.py' 'a4813fcae094714ac30e65124e7b76ca8df6b8d1d62d1db7f4777f0fb85166a2  test_alfa_market_probe_2s.py' | sha256sum -c -
       - name: One bounded public read, aggregate clock evidence only
         shell: bash
         run: |
@@ -95,8 +95,31 @@ jobs:
                   raise SystemExit("INVALID_REJECTED_DEPTH_REASON")
           elif rejected is not None:
               raise SystemExit("UNEXPECTED_REJECTED_DEPTH_CLOCK")
+          rejected_transition=x.get("rejected_transition")
+          transition_reasons={"DUPLICATE_OR_OBSERVATION_GAP","DUPLICATE_OR_REVERSED_VERSION"}
+          if reason in transition_reasons:
+              e=rejected_transition
+              if (x["status"]!="UNKNOWN" or n not in (1,2) or rejected is not None
+                  or type(e) is not dict
+                  or set(e)!={"deltas_ms","clock_status","version_delta","version_relation","first_violation"}
+                  or type(e["deltas_ms"]) is not dict or set(e["deltas_ms"])!=set(keys)
+                  or any(type(v) is not int for v in e["deltas_ms"].values())
+                  or type(e["version_delta"]) is not int):
+                  raise SystemExit("INVALID_REJECTED_TRANSITION")
+              ds=e["deltas_ms"]
+              states={k:("TIE" if v==0 else "REVERSED" if v<0 else "GAP" if v>2000 else "OK") for k,v in ds.items()}
+              vd=e["version_delta"]
+              relation="SAME" if vd==0 else "BACKWARD" if vd<0 else "FORWARD"
+              first=next((k for k in keys if states[k]!="OK"),None)
+              expected=("DUPLICATE_OR_OBSERVATION_GAP" if first is not None else
+                        "DUPLICATE_OR_REVERSED_VERSION" if vd<=0 else None)
+              if (e["clock_status"]!=states or e["version_relation"]!=relation or
+                  e["first_violation"]!=(first if first is not None else "version") or reason!=expected):
+                  raise SystemExit("INVALID_REJECTED_TRANSITION_REASON")
+          elif rejected_transition is not None:
+              raise SystemExit("UNEXPECTED_REJECTED_TRANSITION")
           print(json.dumps({"status":x["status"],"reason":reason,"accepted":n,
-                            "rejected_clock":rejected,
+                            "rejected_clock":rejected,"rejected_transition":rejected_transition,
                             "rest_system_receive_apply_ms":ts,"max_age_ms":max(ages,default=None),
                             "max_observation_gap_ms":max(gaps,default=None),"ticker_clock_counts":dict(kinds),
                             "displayed_bbo_samples":n,"stream_continuity":"UNKNOWN","execution":"UNKNOWN",

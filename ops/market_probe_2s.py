@@ -27,6 +27,28 @@ class DepthClockUnknown(Unknown):
         self.rejected_clock=dict(system_timestamp_ms=stamp,receive_complete_ms=received,
                                  apply_ms=applied,age_ms=applied-stamp)
 
+class TransitionUnknown(Unknown):
+    def __init__(self, reason, evidence):
+        super().__init__(reason)
+        self.evidence=evidence
+
+TRANSITION_CLOCKS=("system_timestamp_ms","receive_complete_ms","apply_ms")
+
+def transition(previous, sample):
+    """Same ordered acceptance gates; only classify first rejected transition."""
+    deltas={k:sample[k]-previous[k] for k in TRANSITION_CLOCKS}
+    states={k:("TIE" if v==0 else "REVERSED" if v<0 else "GAP" if v>MAX_AGE_MS else "OK")
+            for k,v in deltas.items()}
+    version_delta=sample["version"]-previous["version"]
+    relation="SAME" if version_delta==0 else "BACKWARD" if version_delta<0 else "FORWARD"
+    evidence=dict(deltas_ms=deltas,clock_status=states,version_delta=version_delta,version_relation=relation)
+    for key in TRANSITION_CLOCKS:
+        if states[key]!="OK":
+            raise TransitionUnknown("DUPLICATE_OR_OBSERVATION_GAP",dict(evidence,first_violation=key))
+    if version_delta<=0:
+        raise TransitionUnknown("DUPLICATE_OR_REVERSED_VERSION",dict(evidence,first_violation="version"))
+    return version_delta
+
 def check_depth_clock(stamp, received, applied):
     if stamp>received:
         raise DepthClockUnknown("FUTURE_DEPTH_SYSTEM_CLOCK",stamp,received,applied)
@@ -144,10 +166,7 @@ def probe(fetcher, *, enabled=False, wall=lambda:time.time_ns()//1_000_000,
             check_depth_clock(sample["system_timestamp_ms"],rx,applied)
             sample["apply_ms"]=applied
             if prev is not None:
-                for key in ("system_timestamp_ms","receive_complete_ms","apply_ms"):
-                    require(0<sample[key]-prev[key]<=MAX_AGE_MS, "DUPLICATE_OR_OBSERVATION_GAP")
-                require(sample["version"]>prev["version"], "DUPLICATE_OR_REVERSED_VERSION")
-                sample["snapshot_version_delta"]=sample["version"]-prev["version"]
+                sample["snapshot_version_delta"]=transition(prev,sample)
             prev=sample.copy()
             # Ticker clock denotes last trade, not the order book or per-field mark clock.
             p,trx=fetch(TICKER)
@@ -155,6 +174,8 @@ def probe(fetcher, *, enabled=False, wall=lambda:time.time_ns()//1_000_000,
             out["samples"].append(sample)
             out["accepted"]+=1
         out["status"]="REST_SYSTEM_CLOCK_3_OF_3_ONLY"
+    except TransitionUnknown as exc:
+        out.update(status="UNKNOWN",reason=str(exc),rejected_transition=exc.evidence)
     except DepthClockUnknown as exc:
         out.update(status="UNKNOWN",reason=str(exc),rejected_clock=exc.rejected_clock)
     except Unknown as exc:

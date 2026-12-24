@@ -1,5 +1,5 @@
 import unittest
-from ops.market_probe_2s import DETAIL, DEPTH, TICKER, SYMBOL, probe, check_depth_clock, DepthClockUnknown
+from ops.market_probe_2s import DETAIL, DEPTH, TICKER, SYMBOL, probe, check_depth_clock, DepthClockUnknown, transition, TransitionUnknown
 
 T=1798092000000
 def envelope(d):return {"success":True,"code":0,"data":d}
@@ -88,3 +88,54 @@ class DiagnosticsTests(unittest.TestCase):
                 self.assertEqual(cm.exception.rejected_clock,
                                  dict(system_timestamp_ms=T,receive_complete_ms=T+1,
                                       apply_ms=applied,age_ms=applied-T))
+
+    def transition_fixture(self,deltas,version_delta):
+        keys=("system_timestamp_ms","receive_complete_ms","apply_ms")
+        prev=dict(system_timestamp_ms=T,receive_complete_ms=T+50,apply_ms=T+50,version=10)
+        next_row={k:prev[k]+d for k,d in zip(keys,deltas)}
+        next_row["version"]=prev["version"]+version_delta
+        check_depth_clock(*(next_row[k] for k in keys))
+        return prev,next_row
+
+    def test_transition_system_tie_fresh_book(self):
+        prev,row=self.transition_fixture((0,1500,1500),1)
+        with self.assertRaises(TransitionUnknown) as cm:
+            transition(prev,row)
+        e=cm.exception.evidence
+        self.assertEqual(str(cm.exception),"DUPLICATE_OR_OBSERVATION_GAP")
+        self.assertEqual(e,dict(deltas_ms=dict(system_timestamp_ms=0,receive_complete_ms=1500,apply_ms=1500),
+                                clock_status=dict(system_timestamp_ms="TIE",receive_complete_ms="OK",apply_ms="OK"),
+                                version_delta=1,version_relation="FORWARD",first_violation="system_timestamp_ms"))
+
+    def test_transition_system_reversed_fresh_book(self):
+        prev,row=self.transition_fixture((-1,1500,1500),-1)
+        with self.assertRaises(TransitionUnknown) as cm:
+            transition(prev,row)
+        e=cm.exception.evidence
+        self.assertEqual(str(cm.exception),"DUPLICATE_OR_OBSERVATION_GAP")
+        self.assertEqual((e["deltas_ms"]["system_timestamp_ms"],e["clock_status"]["system_timestamp_ms"],
+                          e["version_relation"],e["first_violation"]),(-1,"REVERSED","BACKWARD","system_timestamp_ms"))
+
+    def test_transition_local_gap_fresh_book(self):
+        prev,row=self.transition_fixture((1950,2250,2250),0)
+        with self.assertRaises(TransitionUnknown) as cm:
+            transition(prev,row)
+        e=cm.exception.evidence
+        self.assertEqual(str(cm.exception),"DUPLICATE_OR_OBSERVATION_GAP")
+        self.assertEqual(e["clock_status"],dict(system_timestamp_ms="OK",receive_complete_ms="GAP",apply_ms="GAP"))
+        self.assertEqual((e["deltas_ms"]["receive_complete_ms"],e["deltas_ms"]["apply_ms"],
+                          e["version_relation"],e["first_violation"]),(2250,2250,"SAME","receive_complete_ms"))
+
+    def test_transition_control_and_version_gate(self):
+        prev,row=self.transition_fixture((1500,1500,1500),1)
+        self.assertEqual(transition(prev,row),1)
+        for delta,relation in ((0,"SAME"),(-1,"BACKWARD")):
+            with self.subTest(delta=delta):
+                prev,row=self.transition_fixture((1500,1500,1500),delta)
+                with self.assertRaises(TransitionUnknown) as cm:
+                    transition(prev,row)
+                e=cm.exception.evidence
+                self.assertEqual(str(cm.exception),"DUPLICATE_OR_REVERSED_VERSION")
+                self.assertEqual(set(e["clock_status"].values()),{"OK"})
+                self.assertEqual((e["version_delta"],e["version_relation"],e["first_violation"]),
+                                 (delta,relation,"version"))
