@@ -296,15 +296,39 @@ def _primary_final_rr_reason(planned,net_tp):
     if not math.isfinite(rr) or rr<=0:return 'ALFA_PRIMARY_NET_RR_UNKNOWN'
     return 'ALFA_PRIMARY_NET_RR_GT_2_50' if rr>PRIMARY_MAX_NET_RR else None
 
-def _observe_depth_target(counts, snapshot, actual_ms):
-    """Aggregate strict 2s target age only; never a primary admission gate."""
+def _observe_depth_target(counts, snapshot, actual_ms, *, symbol=None, nominal_ms=None):
+    """Strict 2s aggregate and same-observation per-symbol age decomposition.
+    Source-to-receive is not network RTT. No raw clock, price or ID is emitted.
+    """
     counts['targets']+=1
-    ts=(snapshot or {}).get('depth_ts');received=(snapshot or {}).get('depth_received_ts')
+    bucket=None
+    if (type(symbol) is str and 5<len(symbol)<=29 and symbol.endswith('_USDT')
+        and symbol[:-5].isascii() and symbol[:-5].isalnum() and symbol==symbol.upper()):
+        by=counts.setdefault('by_symbol',{})
+        if symbol in by or len(by)<10:
+            bucket=by.setdefault(symbol,{'targets':0,'fresh':0,'stale':0,'unknown':0,'max_age_ms':None,
+                'phase_observed':0,'phase_unknown':0,'worst_age_breakdown':None})
+            bucket['targets']+=1
+    snap=snapshot if type(snapshot) is dict else {}
+    ts=snap.get('depth_ts');received=snap.get('depth_received_ts')
     if not all(type(x) is int for x in (ts,received,actual_ms)) or not 0<ts<=received<=actual_ms:
-        counts['unknown']+=1;return
-    age=actual_ms-ts
-    counts['fresh' if age<=2000 else 'stale']+=1
+        counts['unknown']+=1
+        if bucket is not None:bucket['unknown']+=1;bucket['phase_unknown']+=1
+        return
+    age=actual_ms-ts;status='fresh' if age<=2000 else 'stale'
+    counts[status]+=1
     counts['max_age_ms']=max(counts['max_age_ms'] or 0,age)
+    if bucket is None:return
+    bucket[status]+=1
+    known=type(nominal_ms) is int and received<=nominal_ms<=actual_ms
+    bucket['phase_observed' if known else 'phase_unknown']+=1
+    # Keep the breakdown for one identical worst-age observation, never
+    # combine maxima from different targets or call this network RTT.
+    if bucket['max_age_ms'] is None or age>bucket['max_age_ms']:
+        bucket['max_age_ms']=age
+        bucket['worst_age_breakdown']={'age_ms':age,'source_to_receive_ms':received-ts,
+            'receive_to_target_ms':actual_ms-received,'age_at_nominal_ms':nominal_ms-ts if known else None,
+            'target_minus_nominal_ms':actual_ms-nominal_ms if known else None}
 OWNER_CANCEL_SUI_ID="SUI_USDT:1:SMC_ORDER_BLOCK:300000:1798010400000:LIMIT:DNA:0.5594"
 OWNER_CANCEL_SUI_PLACED=1798010765529
 OWNER_CANCEL_SUI_REQUESTED=1798010950000
@@ -1533,8 +1557,8 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
     if private_policy is None:independent_shadow.observe_feed(sc,book,state,inputs,flow)
     elif manual_requests:raise ValueError('Manual requests forbidden in independent Shadow')
     now=int(state['updated_ts']);book.setdefault('started_ts',now)
-    audit=CycleAudit(now)
-    depth_target_counts={'threshold_ms':2000,'targets':0,'fresh':0,'stale':0,'unknown':0,'max_age_ms':None}
+    audit=CycleAudit(now,origin_diagnostics=_primary_budget_enabled())
+    depth_target_counts={'threshold_ms':2000,'targets':0,'fresh':0,'stale':0,'unknown':0,'max_age_ms':None,'by_symbol':{}}
     measure_depth=_primary_budget_enabled() and (state.get('health') or {}).get('source')=='GITHUB_ACTIONS' and (state.get('health') or {}).get('microstructure_schedule')=='DEPTH_LAST'
     if book.get('last_run_ts',-1)>=now:raise ValueError('Non-monotonic v16.8 time')
     specs={s['symbol']:s for s in sc.INSTRUMENTS};specs.update({r['symbol']:sc.instrument_spec(r['symbol']) for r in state['instruments'] if r['symbol'] not in specs});book['_v167_slots']=universe.slots(book,[slot(s['symbol']) for s in sc.INSTRUMENTS]);book['_v168_asof']=now
@@ -1764,7 +1788,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
                     alt_receipts.target(audit,c)
                 # The existing target/source bind stays byte-identical.
                 if measure_depth:
-                    _observe_depth_target(depth_target_counts,(flow or {}).get(sym),time.time_ns()//1000000)
+                    _observe_depth_target(depth_target_counts,(flow or {}).get(sym),time.time_ns()//1000000,symbol=sym,nominal_ms=now)
                 # Learn on economically rejected, but structurally and contract-valid, ideas.
                 c['v1685_features']=potential.features(c,series,now)
                 if use_dna:

@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import math
 import alfa_candidate_receipts_v2 as candidate_v2
+import alfa_target_origin_diagnostics as origin_diag
 
 _PRIVATE = ContextVar('alfa_private_decision_trace', default=None)
 VERSION = 'ALFA_DECISION_COVERAGE_1'
@@ -39,13 +40,14 @@ def _safe(fn):
     return wrapped
 
 class CycleAudit:
-    def __init__(self, now):
+    def __init__(self, now, *, origin_diagnostics=False):
         self.now = now
         self.private = _PRIVATE.get()
         self.counts = Counter({k:0 for k in ('symbols','fresh_quotes','missing_fresh_quotes','trade_count_observed','trade_count_missing','executable_size_unavailable','closed_m1_observed','closed_m1_missing','raw_candidates')})
         self.raw_reasons = Counter()
         self.trade_count_missing_reasons = Counter()
         self.targets = []
+        self.target_origins = [] if origin_diagnostics is True else None
         self.raw = []
         self.market = {}
         self.errors = 0
@@ -109,6 +111,9 @@ class CycleAudit:
     def target(self, raw_id, candidate, option):
         # Keep references until final selection. Do not change either object.
         self.targets.append((raw_id,candidate,option))
+        if self.target_origins is not None and len(self.target_origins)<origin_diag.MAX_ROWS:
+            try:self.target_origins.append(origin_diag.snapshot(candidate))
+            except Exception:self.target_origins.append(None)
         candidate_v2.target(candidate,self.now,raw_id)
 
     @_safe
@@ -117,6 +122,7 @@ class CycleAudit:
         pilot_reasons=pilot_reasons or {}
         pools = [set(map(id, x)) for x in (pool,available,after_gate,after_pressure,after_pilot,selected)]
         route_counts, outcomes, detail = Counter(), Counter(), []
+        origin_reasons=[]
         for d in diag.values():
             route_counts.update(str(v or 'UNKNOWN') for v in (d.get('entry_routes') or {}).values())
         for i,(raw,c,o) in enumerate(self.targets,1):
@@ -129,6 +135,7 @@ class CycleAudit:
             elif ident in pools[0]: reason='ADMISSION_UNAVAILABLE'
             else: reason=str(o.get('reason') or 'NOT_ELIGIBLE')
             outcomes[reason] += 1
+            if self.target_origins is not None and len(origin_reasons)<origin_diag.MAX_ROWS+1:origin_reasons.append(reason)
             if final_rejections is not None:
                 # Published option fields are observational only, appended AFTER
                 # final selection. Keep legacy preview rank/eligible unchanged.
@@ -152,6 +159,7 @@ class CycleAudit:
         return dict(version=VERSION,asof_ts=self.now,status='INCOMPLETE' if self.errors else 'OBSERVED',
             **dict(self.counts),route_status_counts=dict(route_counts),raw_dispositions=dict(self.raw_reasons),
             target_count=len(self.targets),target_outcomes=dict(outcomes),pool_count=len(pool),
+            **({'alt_origin_audit':(dict(version=origin_diag.VERSION,status='INCOMPLETE',reason='PARENT_AUDIT_INCOMPLETE') if self.errors else origin_diag.summarize(self.target_origins,origin_reasons,self.now))} if self.target_origins is not None else {}),
             admitted_count=len(selected),
             # This immutable scan is persisted before any external delivery/readback.
             # Do not infer success or configuration from capture or environment flags.
