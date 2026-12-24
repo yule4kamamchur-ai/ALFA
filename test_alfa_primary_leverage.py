@@ -142,11 +142,13 @@ class PrimaryAdaptiveLeverageTests(unittest.TestCase):
         self.assertEqual(a['sizing']['primary_leverage_witness']['min_gross_rr'],2.)
         # A previous cap2.50 receipt cannot be reinterpreted under cap5.
         old=copy.deepcopy(a);w=old['sizing']['primary_leverage_witness'];w['max_net_rr']=2.5
+        w.pop('funded_economics_policy');w.pop('min_funded_risk');w['candidate'].pop('v171_runner')
         old['sizing']['primary_leverage_witness_sha256']=p._leverage_witness_digest(w)
         self.assertFalse(p._valid_primary_leverage_record(old,old['sizing']))
         # Earlier no-cap legacy receipt retained its original minimum.
         legacy=copy.deepcopy(a);w=legacy['sizing']['primary_leverage_witness']
         w.pop('max_net_rr');w.pop('min_gross_rr')
+        w.pop('funded_economics_policy');w.pop('min_funded_risk');w['candidate'].pop('v171_runner')
         legacy['sizing']['primary_leverage_witness_sha256']=p._leverage_witness_digest(w)
         self.assertTrue(p._valid_primary_leverage_record(legacy,legacy['sizing']))
         for bad in (1.93,2.5000001,5.0000001,True,'5.00'):
@@ -161,10 +163,90 @@ class PrimaryAdaptiveLeverageTests(unittest.TestCase):
         self.assertLessEqual(z2['v168_net_rr_usd'],2.5)
         previous=self.fx.put(c2,'PENDING_LIMIT',sizing=z2);previous['placed_ts']=self.now
         w2=previous['sizing']['primary_leverage_witness'];w2['max_net_rr']=2.5
+        w2.pop('funded_economics_policy');w2.pop('min_funded_risk');w2['candidate'].pop('v171_runner')
         previous['sizing']['primary_leverage_witness_sha256']=p._leverage_witness_digest(w2)
         before=copy.deepcopy(previous)
         self.assertTrue(p._valid_primary_leverage_record(previous,previous['sizing']))
         self.assertEqual(previous,before)
+
+    def funded_reference_fixture(self,order='LIMIT',*,distance=2.,gain=4.,maxvol=10000):
+        # Mathematically exact synthetic native geometry/costs, never a market fill.
+        c=self.fx.candidate('LINK_USDT',order=order)
+        c.update(stop=100.-distance,risk=distance,tp=100.+gain,rr=gain/distance,
+                 spread_cost_rate=.0001,entry_fee_rate=.0005,entry_slip_rate=.0005,
+                 exit_fee_rate=.0005,exit_slip_rate=.0005,funding_rate=0.,v171_runner=True)
+        c['contract_spec'].update(contractSize=1.,maxLeverage=10,maxVol=maxvol)
+        if gain/distance>4.:
+            c.update(target_kind='V1684_CONFIRMED_ZONE',model_schema=p.potential_schema('SMC_ORDER_BLOCK','EXT_80'))
+        self.fx.native_target(c)
+        c['liquidation_metadata']['fields']['riskLimitCustom'][0]['maxLeverage']=10
+        return c
+
+    def test_primary_actual_economics_bypasses_only_reference_dollars(self):
+        for order in ('MARKET','LIMIT'):
+            with self.subTest(order=order):
+                c=self.funded_reference_fixture(order)
+                reference=copy.deepcopy(c)
+                self.assertIsNone(p.size(reference,self.book,target10_override=False))
+                self.assertEqual(reference['alpha_execution_reason'],'V171_NET_TP_LT_8')
+                before=copy.deepcopy(c)
+                preview=p.size(c,self.book)
+                self.assertIsNotNone(preview,c.get('alpha_execution_reason'))
+                self.assertTrue(p._primary_funded_preview_money_ok(c,preview))
+                actual=p.size(c,self.book,primary_final=True)
+                self.assertEqual(actual,preview)
+                self.assertEqual(c,before)
+                self.assertEqual(actual['reference_contracts'],2)
+                self.assertAlmostEqual(actual['reference_planned_loss_usd'],4.6156)
+                self.assertAlmostEqual(actual['reference_net_tp_usd'],7.368)
+                self.assertEqual(actual['contracts'],3)
+                self.assertAlmostEqual(actual['portfolio_reserved_risk_usd'],6.9234)
+                self.assertAlmostEqual(actual['v168_net_tp_usd'],11.052)
+                self.assertLessEqual(actual['v168_reserved_margin_usd'],100.)
+                self.assertLessEqual(actual['v168_net_rr_usd'],5.)
+                self.assertEqual(actual['primary_leverage_witness']['funded_economics_policy'],p.PRIMARY_FUNDED_ECONOMICS_POLICY)
+                self.assertEqual(actual['primary_leverage_witness']['min_funded_risk'],4.5)
+        c=self.funded_reference_fixture('LIMIT')
+        z=p.size(c,self.book,primary_final=True)
+        a=self.fx.put(c,'PENDING_LIMIT',sizing=z);a['placed_ts']=self.now
+        self.assertLess(z['v168_net_tp_usd'],p.dna.minimum_tp(c)*p.recorded_scale(z))
+        before=copy.deepcopy(a)
+        self.assertIsNone(p.pending_policy_reason(a))
+        self.assertTrue(p._valid_primary_leverage_record(a,z))
+        self.assertEqual(a,before)
+        old=copy.deepcopy(a);w=old['sizing']['primary_leverage_witness']
+        w.pop('funded_economics_policy');w.pop('min_funded_risk');w['candidate'].pop('v171_runner')
+        old['sizing']['primary_leverage_witness_sha256']=p._leverage_witness_digest(w)
+        self.assertEqual(p.pending_policy_reason(old),'LIMIT_V168_POLICY_CHANGE')
+        bad=copy.deepcopy(a);w=bad['sizing']['primary_leverage_witness'];w['min_funded_risk']=0.
+        bad['sizing']['primary_leverage_witness_sha256']=p._leverage_witness_digest(w)
+        self.assertFalse(p._valid_primary_leverage_record(bad,bad['sizing']))
+        self.assertEqual(p.pending_policy_reason(bad),'LIMIT_V168_POLICY_CHANGE')
+
+    def test_primary_actual_full_risk_and_liquidation_shrink_remain_binding(self):
+        c=self.funded_reference_fixture(distance=.7,gain=2.35)
+        old=copy.deepcopy(c)
+        self.assertIsNone(p.size(old,self.book,target10_override=False))
+        # The old reference full-risk may reject before the native funded size.
+        self.assertIn(old['alpha_execution_reason'],('V171_FULL_RISK_UNAVAILABLE','V171_NET_TP_LT_8'))
+        z=p.size(c,self.book,primary_final=True)
+        self.assertIsNotNone(z,c.get('alpha_execution_reason'))
+        self.assertLess(z['reference_planned_loss_usd'],4.5)
+        self.assertGreaterEqual(z['portfolio_reserved_risk_usd'],4.5)
+        self.assertGreaterEqual(z['v168_net_tp_usd'],10.)
+        low=self.funded_reference_fixture(distance=1.,gain=6.,maxvol=2)
+        self.assertIsNone(p.size(low,self.book,primary_final=True))
+        self.assertEqual(low['alpha_execution_reason'],'ALFA_PRIMARY_FUNDED_FULL_RISK_UNAVAILABLE')
+        # Recheck after a known venue quantity reduction: even if TP≥10, the
+        # actual strict-risk requirement cannot be satisfied at the smaller qty.
+        shrink=self.funded_reference_fixture(distance=1.3,gain=6.2)
+        real_verify=p.liquidation.verify
+        def capped(c,z,*args,**kw):
+            if z['contracts']>2:return p.liquidation.RISK,None
+            return real_verify(c,z,*args,**kw)
+        with patch.object(p.liquidation,'verify',side_effect=capped):
+            self.assertIsNone(p.size(shrink,self.book,primary_final=True))
+        self.assertEqual(shrink['alpha_execution_reason'],'ALFA_PRIMARY_FUNDED_FULL_RISK_UNAVAILABLE')
 
     def test_protected_high_leverage_releases_risk_not_margin_and_loss_of_confirmation(self):
         c=self.candidate()
