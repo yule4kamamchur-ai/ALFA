@@ -1,0 +1,28 @@
+name: ALFA private market receipt fixtures
+on:
+  push:
+    branches:
+      - 'research/private-market-receipt-clocks-20261224'
+    paths:
+      - '*.py'
+      - 'ops/alfa_*.py'
+      - 'ops/segment_checkpoint/**'
+      - 'ops/segment_economic/**'
+      - '.github/workflows/alfa-paper.yml'
+      - '.github/workflows/alfa-market-receipt-fixtures.yml'
+permissions:
+  contents: read
+jobs:
+  private-receipt-fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Offline private market receipt fixtures only
+        run: python3 -B -m unittest -v test_alfa_market_receipt_provenance
+      - name: OFF staged market host wiring fixtures
+        run: PYTHONPATH="$GITHUB_WORKSPACE:$GITHUB_WORKSPACE/ops/segment_economic" python3 -B -m unittest -v test_candidate_market_receipt_wiring

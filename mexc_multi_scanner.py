@@ -32,6 +32,7 @@ from mexc_direction import (context as direction_context, relative_strength, det
     closed_prefix, contiguous, trigger_age_limit, signal_event_key, delayed_guard)
 from mexc_geometry import geometry, POLICY
 from threading import Lock
+import alfa_market_receipt_provenance as market_receipts
 import hashlib
 import json
 import math
@@ -251,8 +252,10 @@ def _http_json(url: str, timeout: float = 7.0) -> dict[str, Any]:
         return payload
 
 
-def fetch_all_tickers(fetcher=_http_json) -> dict[str, dict[str, Any]]:
-    payload = fetcher(f"{MEXC_BASE}/api/v1/contract/ticker")
+def fetch_all_tickers(fetcher=_http_json, *, provenance=None) -> dict[str, dict[str, Any]]:
+    url = f"{MEXC_BASE}/api/v1/contract/ticker"
+    payload = fetcher(url)
+    receive = market_receipts.quote_stamp(provenance)
     rows = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(rows, list):
         return {}
@@ -264,6 +267,7 @@ def fetch_all_tickers(fetcher=_http_json) -> dict[str, dict[str, Any]]:
         sym = row.get("symbol")
         if isinstance(sym, str) and sym:
             out[sym] = row
+    market_receipts.quote_batch(provenance,url,payload,out,receive,market_receipts.quote_stamp(provenance))
     return out
 
 
@@ -365,13 +369,17 @@ def parse_mexc_klines(payload: dict[str, Any], step_sec: int, now_ms: int) -> li
     return sorted({b.ts:b for b in bars}.values(), key=lambda b: b.ts)
 
 
-def fetch_klines(symbol: str, interval: str, bars_needed: int, now_ms: int, fetcher=_http_json) -> list[Bar]:
+def fetch_klines(symbol: str, interval: str, bars_needed: int, now_ms: int, fetcher=_http_json, *, provenance=None) -> list[Bar]:
     step = TF_SECONDS[interval]
     end_sec = now_ms // 1000
     start_sec = end_sec - (bars_needed + 10) * step
     url = f"{MEXC_BASE}/api/v1/contract/kline/{urllib.parse.quote(symbol)}?interval={interval}&start={start_sec}&end={end_sec}"
     payload = fetcher(url)
-    return parse_mexc_klines(payload, step, now_ms)
+    receive = market_receipts.stamp(provenance)
+    rows = parse_mexc_klines(payload, step, now_ms)
+    known = market_receipts.stamp(provenance)
+    market_receipts.batch(provenance,symbol,interval,url,now_ms,payload,rows,receive,known)
+    return rows
 
 
 def aggregate_bars(rows, source_sec, target_sec, now_ms):
@@ -1469,15 +1477,16 @@ def send_telegram_message(text: str, token: str, chat_id: str) -> bool:
         return False
 
 
-def refresh_boundary_rows(data, counts, cut, sync_cut, fetcher, denied, on_error):
+def refresh_boundary_rows(data, counts, cut, sync_cut, fetcher, denied, on_error, *, provenance=None):
     """Bounded close-boundary catch-up before quoting. Preserve older observed bars.
     Failed refresh leaves the original timestamp, so downstream freshness guards
     refuse rather than silently pretending that the missing candle was received.
     """
     if sync_cut//60000<=cut//60000:return []
     refreshed=[]
+    provenance_args={'provenance':provenance} if provenance is not None else {}
     with ThreadPoolExecutor(max_workers=8) as pool:
-        tasks={pool.submit(fetch_klines,sym,tf,min(count,max(5,(sync_cut-cut)//(TF_SECONDS[tf]*1000)+3)),sync_cut,fetcher):(sym,tf) for (sym,tf),count in counts.items() if (sym,tf) not in denied and data.get((sym,tf)) and sync_cut//(TF_SECONDS[tf]*1000)>cut//(TF_SECONDS[tf]*1000)}
+        tasks={pool.submit(fetch_klines,sym,tf,min(count,max(5,(sync_cut-cut)//(TF_SECONDS[tf]*1000)+3)),sync_cut,fetcher,**provenance_args):(sym,tf) for (sym,tf),count in counts.items() if (sym,tf) not in denied and data.get((sym,tf)) and sync_cut//(TF_SECONDS[tf]*1000)>cut//(TF_SECONDS[tf]*1000)}
         for future in as_completed(tasks):
             key=tasks[future]
             try:
@@ -1496,6 +1505,8 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
              memory=None, apply_locks=True, primary_profit=False) -> dict[str, Any]:
     """Bounded parallel data collection, independent failures, quote fetched last."""
     started=time.monotonic(); cut=now_ms if now_ms is not None else int(time.time()*1000)
+    provenance=market_receipts.current()
+    provenance_args={'provenance':provenance} if provenance is not None else {}
     memory=memory or {}; errors=[]; data={}; ticks={}; contract_specs={}; liquidation_specs={}; timings={}
     active_symbols={a["symbol"]:a for a in (memory.get("oil_active"),memory.get("cm_active"),memory.get("metal_active")) if a}
     import mexc_parallel_v164 as parallel
@@ -1550,7 +1561,7 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
                     a=active_symbols[sym]; cursor=a.get("processed_until_ts",a.get("opened_ts") or a.get("placed_ts") or cut)
                     count=max(count,min(1400,(cut-int(cursor))//60000+5))
                 counts[(sym,interval)]=count
-                tasks[pool.submit(fetch_klines,sym,interval,count,cut,fetcher)]=(sym,interval)
+                tasks[pool.submit(fetch_klines,sym,interval,count,cut,fetcher,**provenance_args)]=(sym,interval)
             for future in as_completed(tasks):
                 key=tasks[future]
                 try:
@@ -1569,7 +1580,7 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
                 if sym=="DETAIL": retry[pool.submit(fetch_contract_ticks,fetcher,contract_specs,liquidation_specs)]=(sym,tf)
                 else:
                     count=counts[(sym,tf)]
-                    retry[pool.submit(fetch_klines,sym,tf,count,cut,fetcher)]=(sym,tf)
+                    retry[pool.submit(fetch_klines,sym,tf,count,cut,fetcher,**provenance_args)]=(sym,tf)
             for future in as_completed(retry):
                 sym,tf=key=retry[future]
                 try: value=future.result()
@@ -1590,6 +1601,7 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
             rows=aggregate_bars(data.get((sym,src),[]),TF_SECONDS[src],TF_SECONDS[dst],cut)
             required={"Min5":25,"Min15":30,"Min60":25,"Hour4":9}[dst]
             if len(rows)>=required:
+                market_receipts.derived(provenance,sym,src,dst,data.get((sym,src),[]),rows,market_receipts.stamp(provenance))
                 data[key]=rows; derived.append(f"{sym}/{dst}")
                 errors=[e for e in errors if not e.startswith(f"{sym}/{dst}:")]
     timings["candles_s"]=round(time.monotonic()-started,3)
@@ -1608,17 +1620,17 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
     # A second boundary crossing remains a genuine stale-data refusal.
     sync_cut=now_ms if now_ms is not None else int(time.time()*1000)
     if not skipped and sync_cut//60000>cut//60000:
-        synchronized=refresh_boundary_rows(data,counts,cut,sync_cut,fetcher,denied,record_error)
+        synchronized=refresh_boundary_rows(data,counts,cut,sync_cut,fetcher,denied,record_error,**provenance_args)
         timings['candle_sync_s']=round((int(time.time()*1000)-sync_cut)/1000,3)
         timings['candle_sync_updated']=len(synchronized)
     quote_start=time.monotonic()
     tickers={}
     if not skipped and ("TICKER","") not in denied:
-        try: tickers=fetch_all_tickers(fetcher=fetcher)
+        try: tickers=fetch_all_tickers(fetcher=fetcher,**provenance_args)
         except Exception as exc: record_error(("TICKER",""),exc)
         if not tickers and ("TICKER","") not in denied:
             try:
-                tickers=fetch_all_tickers(fetcher=fetcher)
+                tickers=fetch_all_tickers(fetcher=fetcher,**provenance_args)
                 if tickers:
                     recovered.append("TICKER"); errors=[e for e in errors if not e.startswith("TICKER:")]
                     http_statuses.pop("TICKER",None)
@@ -1636,6 +1648,7 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
             invalid_tickers.add(sym)
             tickers.pop(sym,None)
             errors.append(f"{sym}/TICKER: invalid quote or numeric field")
+    market_receipts.quote_select(provenance,tickers,quote_ts,market_receipts.quote_stamp(provenance))
     if not tickers and ("TICKER","") not in denied: errors.append("TICKER: empty response")
     btc15=data.get(("BTC_USDT","Min15"),[]); btc1=data.get(("BTC_USDT","Min60"),[])
     btc_price=float((tickers.get("BTC_USDT") or {}).get("lastPrice") or (btc15[-1].close if btc15 else 0.))
@@ -1643,6 +1656,7 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
     btc_fresh="BTC_USDT" not in invalid_tickers and all(rows and 0<=quote_ts-rows[-1].ts-step<=step*2 for rows,step in ((btc15,900000),(btc1,3600000)))
     if not btc_fresh: btc_macro.update(side=0,state="UNKNOWN",label_ua="Дані BTC недоступні")
     potential_data=data
+    market_receipts.selected(provenance,potential_data)
     legacy_counts={"Min5":130,"Min15":110,"Min60":145,"Hour4":35}
     data={(sym,tf): (bars if sym=="BTC_USDT" or tf not in legacy_counts else [b for b in bars if b.ts >= cut-(legacy_counts[tf]+10)*TF_SECONDS[tf]*1000]) for (sym,tf),bars in potential_data.items()}
     history=(memory.get("oil_history") or [])+(memory.get("cm_history") or [])+(memory.get("metal_history") or [])

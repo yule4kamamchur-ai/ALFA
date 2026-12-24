@@ -14,6 +14,8 @@ DIGEST='ALFA_STAGED_DIGEST'
 MODE='ALFA_STAGED_MODE'
 BUILD='ALFA_STAGED_APPROVED_BUILD'
 CAPTURE='ALFA_STAGED_CAPTURE'
+MARKET_CAPTURE='ALFA_STAGED_MARKET_RECEIPTS_CAPTURE'
+MARKET_BUILD='ALFA_STAGED_MARKET_RECEIPTS_APPROVED_BUILD'
 MARKER='alfa-staged-v1-private-permit.json'
 
 
@@ -111,6 +113,31 @@ def capture_once(state_root,runner,observer,identify,save,ready,env,*,output):
     return 'PRIMARY_COMMITTED_STAGED_READY'
 
 
+def capture_market_or_native(runner,args,kw,ident,env,*,native_capture,native_observer):
+    """Called only after capture_once authenticated the source marker.
+    Separate explicit future-build approval; no env change, access or retry.
+    A missing optional module falls back before the single primary invocation.
+    """
+    build=ident.get('build')
+    approved=(type(build) is str and re.fullmatch('[a-f0-9]{40}',build) is not None and
+              env.get(MARKET_CAPTURE)=='true' and env.get(CAPTURE)=='true' and
+              env.get(MARKET_BUILD)==build==env.get(BUILD)==env.get('GITHUB_SHA')==env.get('GITHUB_WORKFLOW_SHA') and
+              env.get('GITHUB_ACTIONS')=='true' and env.get('GITHUB_REF_PROTECTED')=='true' and
+              env.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and env.get('GITHUB_RUN_ATTEMPT')=='1' and
+              env.get('GITHUB_REF')=='refs/heads/main' and env.get('GITHUB_REPOSITORY_ID')==str(p.REPO) and
+              env.get('GITHUB_ACTOR_ID')==str(p.OWNER) and bool(env.get('GITHUB_ACTOR')) and
+              env.get('GITHUB_TRIGGERING_ACTOR')==env.get('GITHUB_ACTOR') and
+              str(ident.get('run'))==env.get('GITHUB_RUN_ID'))
+    if not approved:
+        return native_capture(runner,args,kw,ident,observer=native_observer)
+    try:
+        from alfa_market_receipt_provenance import capture_native_v2
+    except Exception:
+        return native_capture(runner,args,kw,ident,observer=native_observer)
+    # Never catch/retry the actual capture or underlying primary here.
+    return capture_native_v2(runner,args,kw,ident,enabled=True)
+
+
 def scan(env=os.environ):
     os.umask(0o077)
     for key in ('PRIVATE_REF_TOKEN','PRIVATE_WITNESS_TOKEN','GH_TOKEN','GITHUB_TOKEN','ALFA_SHADOW_SINK_TOKEN',
@@ -130,7 +157,8 @@ def scan(env=os.environ):
     except Exception:
         run_one(state_root)
         return 'PRIMARY_ONLY_STAGED_HOLD'
-    return capture_once(state_root,run_one,lambda runner,args,kw,ident:e.capture_one(runner,args,kw,ident,observer=observe_one_v2),
+    return capture_once(state_root,run_one,lambda runner,args,kw,ident:capture_market_or_native(
+                        runner,args,kw,ident,env,native_capture=e.capture_one,native_observer=observe_one_v2),
                         src.profile,src.save_once,ready,env,output=fixed_output)
 
 
