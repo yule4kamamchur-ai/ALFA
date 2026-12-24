@@ -74,39 +74,64 @@ def preflight(env=os.environ):
     e.ok(0<pin.expires_unix-time.time()<=7200,'HOLD_CANDIDATE_AUTH')
     permit_policy(env,pin,rid)
     return True
-def old_reader(env,pin,*,reviewed_reader_build=None):
+def old_reader(env,pin,*,reviewed_reader_build=None,retain_reopen=False):
     # Never use/change old writer approval. This is only a local read-only pin
     # to the current reviewed code exactly as the independent verify-only lane.
     build=pin.build if reviewed_reader_build is None else reviewed_reader_build
     e.ok(e.oid(build,40) and build==env.get('GITHUB_SHA')==env.get('GITHUB_WORKFLOW_SHA'),'HOLD_CANDIDATE_READ_BUILD')
     rd={**env,'ALFA_ECONOMIC_APPROVED_BUILD':build,'ALFA_SHADOW_ECONOMIC_MODE':'CONTINUOUS'}
-    g=epoch.connect(rd,'readonly')
-    e.ok(g.s.repository_id==pin.repository_id and g.s.installation_id==pin.installation_id and g.s.actor_id==pin.actor_id,'HOLD_CANDIDATE_APP_PIN')
-    checked=False
-    def verify():
-        nonlocal checked
-        cp,n,_=epoch.P.consistent(g,g.s);ct=g.payloads[cp.head];pr=ct['prior'];idx=ct['private_journal']
-        control,_=g.leaf(cp.head,g.path(a.CTRL))
-        e.ok(cp.head==pin.old_head and control==pin.old_control and n==71 and pr['ordinal']==67 and
-             pr['segment']==g.sid and cp.record.seal(g.s)==pin.old_seal and pr['source']==pin.old_source and
-             pr['asof_ts']==pin.old_clock and tuple(pr['lifetime'])==pin.old_lifetime and
-             tuple(d['to'] for d in idx['archives'])==(20,40,60),'HOLD_CANDIDATE_OLD_TIP')
-        if not checked:
-            ep.confirm(pr,rd)
-            # Root's previously independently verified three complete archive
-            # manifests; immutable bytes/readback and hash chain checked again,
-            # not re-running the 67 historical scans or rewriting receipts.
-            for descriptor in idx['archives']:
-                oid,b=g.leaf(cp.head,g.path(descriptor['path']))
-                e.ok(oid==descriptor['git_blob'] and e.digest(b)==descriptor['sha256'],'HOLD_CANDIDATE_OLD_ARCHIVE')
-                m=a.unzip(b,a.MAX_RECEIPT);rows=m['receipts']
-                e.ok(m['v']=='ALFA_ECONOMIC_BATCH_INDEX_V1' and m['segment']==pr['segment'] and m['batch']==descriptor['batch'] and len(rows)==20,'HOLD_CANDIDATE_OLD_ARCHIVE')
-                last=descriptor['previous_record']
-                for i,row in enumerate(rows,descriptor['from']):last=a.check_row(row,i,last)
-                e.ok(last==descriptor['last_record'],'HOLD_CANDIDATE_OLD_ARCHIVE')
-            checked=True
-        return h.OldReadback(cp.head,control,pr['source'],pr['asof_ts'],tuple(pr['lifetime']),cp.record.seal(g.s),pr['ordinal'],tuple(d['to'] for d in idx['archives']))
+    # In-process closure only. Never accept caller proof/cached bytes or persist
+    # this key. Exact old pinned immutable content must be verified first.
+    archive_proof=None
+    def connect():
+        g=epoch.connect(rd,'readonly')
+        e.ok(g.s.repository_id==pin.repository_id and g.s.installation_id==pin.installation_id and g.s.actor_id==pin.actor_id,'HOLD_CANDIDATE_APP_PIN')
+        checked_source=False
+        def verify():
+            nonlocal checked_source,archive_proof
+            if retain_reopen:e.ok(g.clock()<g.deadline,'HOLD_CANDIDATE_READER_EXPIRED')
+            cp,n,_=epoch.P.consistent(g,g.s);ct=g.payloads[cp.head];pr=ct['prior'];idx=ct['private_journal']
+            control,control_bytes=g.leaf(cp.head,g.path(a.CTRL))
+            e.ok(cp.head==pin.old_head and control==pin.old_control and n==71 and pr['ordinal']==67 and
+                 pr['segment']==g.sid and cp.record.seal(g.s)==pin.old_seal and pr['source']==pin.old_source and
+                 pr['asof_ts']==pin.old_clock and tuple(pr['lifetime'])==pin.old_lifetime and
+                 tuple(d['to'] for d in idx['archives'])==(20,40,60),'HOLD_CANDIDATE_OLD_TIP')
+            # Control/state bind the exact archive descriptors and immutable
+            # head. Retain verified data only under the same protected pin,
+            # reviewed build, authenticated scope and exact checkpoint.
+            binding=e.h([pin.commitment(),build,g.s.repository_id,g.s.installation_id,g.s.actor_id,
+                cp.head,control,e.digest(control_bytes),cp.data_digest,cp.record.seal(g.s),
+                pr['source'],pr['asof_ts'],list(pr['lifetime']),idx['archives']])
+            if archive_proof is not None:e.ok(binding==archive_proof,'HOLD_CANDIDATE_IMMUTABLE_ARCHIVE_DRIFT')
+            # Reopening creates a fresh read-only transport and always checks
+            # old source completion again. Only immutable archive payloads
+            # may be reused; no old completion or mutable ref/tail is cached.
+            if not checked_source:ep.confirm(pr,rd)
+            if archive_proof is None:
+                for descriptor in idx['archives']:
+                    oid,b=g.leaf(cp.head,g.path(descriptor['path']))
+                    e.ok(oid==descriptor['git_blob'] and e.digest(b)==descriptor['sha256'],'HOLD_CANDIDATE_OLD_ARCHIVE')
+                    m=a.unzip(b,a.MAX_RECEIPT);rows=m['receipts']
+                    e.ok(m['v']=='ALFA_ECONOMIC_BATCH_INDEX_V1' and m['segment']==pr['segment'] and m['batch']==descriptor['batch'] and len(rows)==20,'HOLD_CANDIDATE_OLD_ARCHIVE')
+                    last=descriptor['previous_record']
+                    for i,row in enumerate(rows,descriptor['from']):last=a.check_row(row,i,last)
+                    e.ok(last==descriptor['last_record'],'HOLD_CANDIDATE_OLD_ARCHIVE')
+                # Set only after full verified immutable bytes AND chain.
+                archive_proof=binding
+            if retain_reopen:e.ok(g.clock()<g.deadline,'HOLD_CANDIDATE_READER_EXPIRED')
+            checked_source=True
+            return h.OldReadback(cp.head,control,pr['source'],pr['asof_ts'],tuple(pr['lifetime']),cp.record.seal(g.s),pr['ordinal'],tuple(d['to'] for d in idx['archives']))
+        return g,verify
+    g,verify=connect()
+    if retain_reopen:
+        def reopen():
+            e.ok(archive_proof is not None,'HOLD_CANDIDATE_UNVERIFIED_ARCHIVE_REOPEN')
+            # New transport with original default TTL, never extend old reader
+            # lifetime or share mutable memo/checkpoints between transports.
+            return connect()
+        return g,verify,reopen
     return g,verify
+
 def publish(env=os.environ):
     ident=src.profile(env)
     e.ok(lane(env,ident) and env.get('ACTUAL_PUBLIC_PERSIST_OUTCOME')=='success','HOLD_CANDIDATE_LANE')

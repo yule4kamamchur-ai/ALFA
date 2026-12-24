@@ -111,7 +111,8 @@ def verify(env=os.environ):
     import candidate_only_host as h,candidate_only_pilot as old_p,economic_archive as a
     permit,scope,run_id,number=verifier_lane(env,int(time.time()))
     public=r.Public(env['PUBLIC_SOURCE_READ_TOKEN'],src.once)
-    genesis,g,pin=r.read_genesis(env,public,cv,ce,h,old_p,time.time)
+    if p.is_auto(permit):genesis,g,pin,_=r.read_genesis(env,public,cv,ce,h,old_p,time.time,retain_reader=True)
+    else:genesis,g,pin=r.read_genesis(env,public,cv,ce,h,old_p,time.time)
     p.exact(p.tip_commitment(genesis['tip']),permit['genesis_tip_commitment'])
     begin=genesis['reader']['updated']
     listing,vlist=r.scoped_listings(public,permit,begin)
@@ -160,6 +161,7 @@ def verify(env=os.environ):
         p.exact(cv.ref(h.PRIVATE,tag,env['PRIVATE_WITNESS_TOKEN']),p.BASELINE)
     r.compare_scoped(public,permit,begin,listing,vlist)
     p.need(int(time.time())-latest['updated']<=600 and int(time.time())<permit['expiry'])
+    if p.is_auto(permit):p.need(g.clock()<g.deadline)
     # Exactly one canonical PUBLIC line. No private head/control/receipt paths
     # or raw economic data; completion is checked by separate source reader.
     return line
