@@ -252,8 +252,10 @@ def _http_json(url: str, timeout: float = 7.0) -> dict[str, Any]:
         return payload
 
 
-def fetch_all_tickers(fetcher=_http_json) -> dict[str, dict[str, Any]]:
-    payload = fetcher(f"{MEXC_BASE}/api/v1/contract/ticker")
+def fetch_all_tickers(fetcher=_http_json, *, provenance=None) -> dict[str, dict[str, Any]]:
+    url = f"{MEXC_BASE}/api/v1/contract/ticker"
+    payload = fetcher(url)
+    receive = market_receipts.quote_stamp(provenance)
     rows = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(rows, list):
         return {}
@@ -265,6 +267,7 @@ def fetch_all_tickers(fetcher=_http_json) -> dict[str, dict[str, Any]]:
         sym = row.get("symbol")
         if isinstance(sym, str) and sym:
             out[sym] = row
+    market_receipts.quote_batch(provenance,url,payload,out,receive,market_receipts.quote_stamp(provenance))
     return out
 
 
@@ -1623,11 +1626,11 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
     quote_start=time.monotonic()
     tickers={}
     if not skipped and ("TICKER","") not in denied:
-        try: tickers=fetch_all_tickers(fetcher=fetcher)
+        try: tickers=fetch_all_tickers(fetcher=fetcher,**provenance_args)
         except Exception as exc: record_error(("TICKER",""),exc)
         if not tickers and ("TICKER","") not in denied:
             try:
-                tickers=fetch_all_tickers(fetcher=fetcher)
+                tickers=fetch_all_tickers(fetcher=fetcher,**provenance_args)
                 if tickers:
                     recovered.append("TICKER"); errors=[e for e in errors if not e.startswith("TICKER:")]
                     http_statuses.pop("TICKER",None)
@@ -1645,6 +1648,7 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
             invalid_tickers.add(sym)
             tickers.pop(sym,None)
             errors.append(f"{sym}/TICKER: invalid quote or numeric field")
+    market_receipts.quote_select(provenance,tickers,quote_ts,market_receipts.quote_stamp(provenance))
     if not tickers and ("TICKER","") not in denied: errors.append("TICKER: empty response")
     btc15=data.get(("BTC_USDT","Min15"),[]); btc1=data.get(("BTC_USDT","Min60"),[])
     btc_price=float((tickers.get("BTC_USDT") or {}).get("lastPrice") or (btc15[-1].close if btc15 else 0.))

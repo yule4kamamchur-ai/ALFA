@@ -131,6 +131,43 @@ def _safe(observer, action, *args):
         observer.failed = True
         return None
 
+def _quote_safe(observer, action, *args):
+    if observer is None:
+        return None
+    try:
+        return action(*args)
+    except Exception:
+        observer.quote_failed = True
+        return None
+
+def quote_stamp(observer):
+    if observer is not None:
+        return _quote_safe(observer,lambda: _clock(observer.clock()))
+    return None
+
+def quote_batch(observer, url, payload, rows, receive, parsed):
+    if observer is not None:
+        _quote_safe(observer,observer.quote_batch,url,payload,rows,receive,parsed)
+
+def quote_select(observer, tickers, cutoff, applied):
+    if observer is not None:
+        _quote_safe(observer,observer.quote_select,tickers,cutoff,applied)
+
+def _quote_digest(symbol, bid, ask, last):
+    b,a,p = map(_native_number,(bid,ask,last))
+    if not (0 < b <= a and p > 0):
+        raise ValueError("INVALID_TICKER_BBO")
+    return sha([symbol,b,a,p])
+
+def _unknown_quote(symbol, reason):
+    return dict(symbol=symbol,status="UNKNOWN",reason=reason,
+                batch_id=None,wire_row_sha256=None,wire_fields=None,quote_sha256=None,
+                raw_source_timestamp=None,source_timestamp_ms=None,native_quote_ms=None,
+                receive=None,parsed=None,applied=None,age_decode_ms=None,age_apply_ms=None,
+                applied_clock_semantics="NATIVE_TICKER_VALIDATION_COMPLETE",
+                bbo_event_timestamp_ms=None,bbo_event_clock_status="UNKNOWN",
+                execution_size=None,execution_size_status="UNKNOWN")
+
 def current():
     return _SCOPE.get()
 
@@ -189,6 +226,10 @@ class Observer:
         self.contexts = {}
         self.context_frames = {}
         self.targets = {}
+        self.quote_failed = False
+        self.quote_batches = {}
+        self.quote_refs = {}
+        self.quote_records = None
     def _add(self, symbol, tf, bar, evidence):
         values = bar_tuple(bar)
         if values[0] % STEPS[tf] or len(self.records) >= MAX_RECORDS or id(bar) in self.refs:
@@ -249,6 +290,125 @@ class Observer:
                 if bar_tuple(bar) != expected or bar.ts + span > known[0]:
                     raise ValueError("DERIVED_GEOMETRY")
                 self._add(symbol,dst,bar,dict(batch_id=None,child_ids=ids,known=known))
+    def quote_batch(self, url, payload, rows, receive, parsed):
+        receive, parsed = _clock(receive), _clock(parsed)
+        if (url!="https://api.mexc.com/api/v1/contract/ticker" or type(payload) is not dict or
+            payload.get("success") is not True or type(payload.get("code")) is not int or payload["code"]!=0 or
+            not (_ordered(self.capture_started,receive) and _ordered(receive,parsed)) or type(rows) is not dict):
+            raise ValueError("TICKER_SOURCE_BINDING")
+        raw = payload.get("data")
+        if type(raw) is not list or len(raw)>16384:
+            raise ValueError("TICKER_SOURCE_SCHEMA")
+        raw_refs = {}
+        for row in raw:
+            if type(row) is dict and type(row.get("symbol")) is str:
+                raw_refs.setdefault(row["symbol"],[]).append(row)
+        batch = dict(venue="MEXC_FUTURES_REST_TICKER",request_sha256=sha(url),
+                     decoded_payload_sha256=sha(payload),receive=receive,parsed=parsed,
+                     clock_semantics="TICKER_LAST_TRADE_TIME_NOT_BBO_UPDATE")
+        bid = sha(batch)
+        if bid in self.quote_batches or self.quote_records is not None:
+            raise ValueError("DUPLICATE_TICKER_BATCH")
+        self.quote_batches[bid] = batch
+        for sym,row in rows.items():
+            if (type(sym) is not str or not re.fullmatch(r"[A-Z0-9]+_USDT",sym) or type(row) is not dict or
+                row.get("symbol")!=sym or "_observed_ts" in row or
+                not any(row is original for original in raw_refs.get(sym,[]))):
+                continue
+            # Native may accept malformed sizes or fallback clocks. Never treat
+            # ambiguous source symbol/normalized BBO as proven execution.
+            try:
+                qhash = _quote_digest(sym,row["bid1"],row["ask1"],row["lastPrice"])
+            except (KeyError,ValueError,OverflowError):
+                continue
+            raw_ts = row.get("timestamp")
+            try:
+                source_ts = _native_timestamp(raw_ts)
+                reason = None
+            except (ValueError,TypeError,OverflowError):
+                source_ts = None
+                reason = "MISSING_SOURCE_CLOCK" if raw_ts is None or raw_ts=="" else "INVALID_SOURCE_CLOCK"
+            if len(raw_refs.get(sym,[]))!=1:
+                source_ts,reason = None,"DUPLICATE_SOURCE_SYMBOL"
+            if id(row) in self.quote_refs:
+                raise ValueError("DUPLICATE_TICKER_OBJECT")
+            rec = _unknown_quote(sym,reason)
+            # Small whitelisted raw scalars only, private. These retain source
+            # type for independent row-digest/timestamp verification; the full
+            # raw market payload is never persisted.
+            wire = {k:row.get(k) for k in ("symbol","timestamp","bid1","ask1","lastPrice")}
+            if (raw_ts is not None and not (
+                type(raw_ts) is int and 0<=raw_ts<10**13 or
+                type(raw_ts) is str and len(raw_ts)<=13 or
+                type(raw_ts) is float and math.isfinite(raw_ts) and abs(raw_ts)<10**13)):
+                wire = None
+            rec.update(batch_id=bid,wire_row_sha256=sha(wire) if wire is not None else None,
+                       wire_fields=wire,quote_sha256=qhash,
+                       raw_source_timestamp=raw_ts if source_ts is not None else None,
+                       source_timestamp_ms=source_ts,receive=receive,parsed=parsed)
+            self.quote_refs[id(row)] = (row,rec)
+    def quote_select(self, tickers, cutoff, applied):
+        applied = _clock(applied)
+        if self.quote_records is not None or type(cutoff) is not int:
+            raise ValueError("DUPLICATE_TICKER_SELECTION")
+        self.quote_records = {}
+        for sym,row in tickers.items():
+            ref = self.quote_refs.get(id(row))
+            if ref is None or type(row.get("_observed_ts")) is not int:
+                continue
+            rec = dict(ref[1])
+            if rec["symbol"]!=sym or rec["quote_sha256"]!=_quote_digest(sym,row["bid1"],row["ask1"],row["lastPrice"]):
+                continue
+            native = row["_observed_ts"]
+            source = rec["source_timestamp_ms"]
+            rec.update(native_quote_ms=native,applied=applied)
+            if not (_ordered(rec["parsed"],applied) and cutoff<=applied[0]):
+                rec["reason"]="QUOTE_CLOCK_REVERSED"
+            elif source is not None:
+                age_decode = rec["receive"][0]-source
+                age_apply = applied[0]-source
+                rec.update(age_decode_ms=age_decode,age_apply_ms=age_apply)
+                if min(age_decode,age_apply)<0:
+                    rec["reason"]="FUTURE_SOURCE_CLOCK"
+                elif max(age_decode,age_apply)>2000:
+                    rec["reason"]="STALE_SOURCE_CLOCK"
+                elif native!=source:
+                    rec["reason"]="NATIVE_CLOCK_FALLBACK_OR_CLAMP"
+                else:
+                    rec.update(status="OBSERVED_TICKER_RESPONSE_WITH_TRADE_CLOCK",reason=None)
+            self.quote_records[sym]=rec
+    def _seal_quotes(self, state, primary, inputs, finished):
+        quotes = {}
+        batches = {}
+        public = {}
+        for row in primary.get("instruments",[]):
+            sym=row.get("symbol")
+            if sym in public:
+                return {r["symbol"]:_unknown_quote(r["symbol"],"AMBIGUOUS_PRIMARY_QUOTE") for r in state["instruments"]},{}
+            public[sym]=row
+        for row in state["instruments"]:
+            sym=row["symbol"]
+            rec=(self.quote_records or {}).get(sym)
+            quotes[sym]=_unknown_quote(sym,"QUOTE_CAPTURE_UNAVAILABLE" if self.quote_failed else "UNBOUND_NATIVE_QUOTE")
+            if self.quote_failed or rec is None or sym not in public or type(inputs) is not dict or sym not in inputs:
+                continue
+            try:
+                # Same exact source identity and normalized BBO in all three
+                # already-observed native/private/primary views. No new query.
+                native_rows=(row,public[sym],inputs[sym])
+                if any(type(x) is not dict or x.get("symbol")!=sym or x.get("quote_valid") is not True or
+                       x.get("quote_ts")!=rec["native_quote_ms"] or type(x.get("quote_ts")) is not int or
+                       _quote_digest(sym,x.get("bid"),x.get("ask"),x.get("price"))!=rec["quote_sha256"]
+                       for x in native_rows):
+                    continue
+                if not all(_ordered(self.capture_started,c) and _ordered(c,finished)
+                           for c in (rec["receive"],rec["parsed"],rec["applied"])):
+                    continue
+                quotes[sym]=rec
+                batches[rec["batch_id"]]=self.quote_batches[rec["batch_id"]]
+            except (TypeError,ValueError,KeyError,OverflowError):
+                continue
+        return quotes,batches
     def selected(self, data):
         # Native final rows after retry/refresh; object binding prevents a refresh
         # from inheriting an older timestamp even if its OHLCV is identical.
@@ -317,7 +477,7 @@ class Observer:
         if (self.failed or self.selection is None or len(feed)!=1 or
             primary_state.get("health",{}).get("run_id")!=str(self.run)):
             return None
-        _,state,_,_=feed[0]
+        _,state,inputs,_=feed[0]
         finished = _clock(self.clock())
         if (not _ordered(self.capture_started, finished) or
             state["updated_ts"] != primary_state["updated_ts"] or
@@ -406,11 +566,12 @@ class Observer:
         clocks = [r["known"] for r in records.values()] + [r["receive"] for r in batches.values()] + [r["computed"] for r in self.contexts.values()] + [r["target_known"] for r in self.targets.values()]
         if any(not (_ordered(self.capture_started,c) and _ordered(c,finished)) for c in clocks):
             return None
+        quotes,quote_batches = self._seal_quotes(state,primary_state,inputs,finished)
         obj = dict(version=VERSION,source_build=self.build,source_run=self.run,
                    capture_started=self.capture_started,capture_finished=finished,
                    native_asof=state["updated_ts"],clock_semantics="DECODE_RETURN_AND_PARSE_COMPLETE",
                    series=series,records=records,batches=batches,contexts=self.contexts,targets=self.targets,
-                   retained_tuples=retained_tuples,context_frames=self.context_frames)
+                   retained_tuples=retained_tuples,context_frames=self.context_frames,quotes=quotes,quote_batches=quote_batches)
         if len(encoded(obj)) > MAX_BYTES:
             return None
         return obj

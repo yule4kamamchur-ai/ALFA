@@ -254,6 +254,75 @@ class ReceiptTests(unittest.TestCase):
                 result=m.PrivateStageWitness(obs,ticker).annotate([(sc,frame,{}, {})],frame)
             self.assertEqual(result,{SYM:{"clock":"UNKNOWN"},"bar_receipts_v1":None})
             self.assertEqual(frame,unchanged)
+    def test_existing_ticker_receipt_trade_clock_separate_and_fail_closed(self):
+        trade_ms=CUT+1950
+        base=dict(symbol=SYM,timestamp=str(trade_ms),bid1="10.00",ask1="10.01",lastPrice="10.005")
+        for case,expected in (
+            ("good",None),("missing","MISSING_SOURCE_CLOCK"),
+            ("future","FUTURE_SOURCE_CLOCK"),("stale","STALE_SOURCE_CLOCK"),
+            ("duplicate","DUPLICATE_SOURCE_SYMBOL"),("frame_mismatch","UNBOUND_NATIVE_QUOTE"),
+            ("bad_payload","QUOTE_CAPTURE_UNAVAILABLE"),
+        ):
+            with self.subTest(case=case):
+                row=copy.deepcopy(base)
+                if case=="missing":
+                    del row["timestamp"]
+                elif case=="future":
+                    row["timestamp"]=CUT+3000
+                elif case=="stale":
+                    row["timestamp"]=CUT-1000
+                raw=dict(success=True,code=0,data=[row])
+                if case=="duplicate":
+                    raw["data"].insert(0,copy.deepcopy(row))
+                if case=="bad_payload":
+                    raw["code"]=1
+                calls=[]
+                def fetch(url):
+                    calls.append(url)
+                    return copy.deepcopy(raw)
+                native_cutoff=CUT+2003
+                baseline=sc.fetch_all_tickers(fetcher=fetch)
+                baseline[SYM]["_observed_ts"]=sc._validate_live_ticker(baseline[SYM],native_cutoff)
+                with m.capture(BUILD,RUN,clock=Clock()) as obs:
+                    tickers=sc.fetch_all_tickers(fetcher=fetch,provenance=obs)
+                    tickers[SYM]["_observed_ts"]=sc._validate_live_ticker(tickers[SYM],native_cutoff)
+                    m.quote_select(obs,tickers,native_cutoff,m.quote_stamp(obs))
+                    m.selected(obs,{})
+                    self.assertEqual(tickers,baseline)
+                    frame=state({})
+                    frame["updated_ts"]=CUT+2005
+                    market=frame["instruments"][0]
+                    market.update(quote_valid=True,quote_ts=tickers[SYM]["_observed_ts"],
+                                  bid=float(row["bid1"]),ask=float(row["ask1"]),price=float(row["lastPrice"]))
+                    primary=copy.deepcopy(frame)
+                    if case=="frame_mismatch":
+                        primary["instruments"][0]["bid"]=9.99
+                    before=copy.deepcopy(frame)
+                    sealed=obs.seal([(sc,frame,{SYM:copy.deepcopy(market)}, {})],primary)
+                    self.assertIsNotNone(sealed)
+                    self.assertEqual(frame,before)
+                    rec=sealed["quotes"][SYM]
+                    self.assertEqual(rec["reason"],expected)
+                    self.assertIsNone(rec["execution_size"])
+                    self.assertEqual(rec["execution_size_status"],"UNKNOWN")
+                    self.assertIsNone(rec["bbo_event_timestamp_ms"])
+                    self.assertEqual(rec["bbo_event_clock_status"],"UNKNOWN")
+                    if case=="good":
+                        self.assertEqual(rec["status"],"OBSERVED_TICKER_RESPONSE_WITH_TRADE_CLOCK")
+                        self.assertEqual(rec["source_timestamp_ms"],trade_ms)
+                        self.assertEqual(rec["native_quote_ms"],trade_ms)
+                        self.assertEqual(rec["receive"][0],CUT+2002)
+                        self.assertEqual(rec["parsed"][0],CUT+2003)
+                        self.assertEqual(rec["applied"][0],CUT+2004)
+                        self.assertEqual(rec["age_decode_ms"],52)
+                        self.assertEqual(rec["age_apply_ms"],54)
+                        self.assertEqual(rec["wire_row_sha256"],m.sha(rec["wire_fields"]))
+                        batch=sealed["quote_batches"][rec["batch_id"]]
+                        self.assertEqual(batch["decoded_payload_sha256"],m.sha(raw))
+                        self.assertEqual(batch["clock_semantics"],"TICKER_LAST_TRADE_TIME_NOT_BBO_UPDATE")
+                    else:
+                        self.assertEqual(rec["status"],"UNKNOWN")
+                self.assertEqual(calls,["https://api.mexc.com/api/v1/contract/ticker"]*2)
     def test_stage_adapter_exactly_one_runner_no_retry(self):
         calls=[]
         def runner():calls.append("primary");raise RuntimeError("primary_failure")
