@@ -144,15 +144,73 @@ def complete_job(public,run,name,step,now,*,only=False):
     return job
 
 
-def stage_private(cv,h,env,g,genesis,permit,scope,source,sealer,now):
+# Immutable proof reuse only after a complete initial authenticated witness.
+# No provider ref/run/job/log/ACK status is cached.
+class StageProofStore:
+    def __init__(self):self._rows={};self._sealed=False
+    def put(self,scope,ordinal,head,origin,source,sealer,m,rec,files,md,seal):
+        from copy import deepcopy
+        p.need(not self._sealed and ordinal not in self._rows and 2<=ordinal<=4)
+        mp,rp=st.paths(scope,ordinal,m['receipt_sha256'])
+        p.exact(set(files),{mp,rp})
+        mb,rb=files[mp],files[rp]
+        p.need(type(mb) is bytes and type(rb) is bytes)
+        p.exact(mb,p.enc(m).encode())
+        p.exact(b.digest(rb),m['receipt_sha256'])
+        self._rows[ordinal]=dict(scope=scope,head=head,origin=origin,source=p.enc(source),
+            sealer=p.enc(sealer),manifest=deepcopy(m),receipt=deepcopy(rec),
+            manifest_bytes=mb,manifest_hash=b.digest(mb),
+            receipt_bytes=rb,receipt_hash=b.digest(rb),parsed_hash=e.digest(e.encoded(rec)),
+            manifest_digest=md,seal=seal)
+    def seal(self,witness):
+        p.need(not self._sealed and set(self._rows)=={2,3,4})
+        p.need(type(witness['stages']) is list and len(witness['stages'])==3)
+        for ordinal,row in enumerate(witness['stages'],2):
+            q=self._rows[ordinal]
+            for k,v in dict(scope=witness['digest'],head=row['head'],origin=row['stage_parent'],
+                          source=p.enc(row['source']),sealer=p.enc(row['sealer_run']),
+                          manifest=row['manifest'],manifest_digest=row['manifest_digest'],
+                          seal=row['seal_commitment']).items():p.exact(q[k],v)
+        self._sealed=True
+    def reuse(self,scope,ordinal,head,origin,source,sealer):
+        from copy import deepcopy
+        p.need(self._sealed and ordinal in self._rows)
+        q=self._rows[ordinal]
+        for k,v in dict(scope=scope,head=head,origin=origin,source=p.enc(source),sealer=p.enc(sealer)).items():p.exact(q[k],v)
+        m,rec=deepcopy(q['manifest']),deepcopy(q['receipt'])
+        p.exact(q['manifest_bytes'],p.enc(m).encode())
+        p.exact(b.digest(q['manifest_bytes']),q['manifest_hash'])
+        p.exact(b.digest(q['receipt_bytes']),q['receipt_hash'])
+        p.exact(q['receipt_hash'],m['receipt_sha256'])
+        p.exact(e.digest(e.encoded(rec)),q['parsed_hash'])
+        return m,rec,q['manifest_digest'],q['seal']
+
+def delivery_deadline(port,kind):
+    # Exact failed predicate only; do not infer deadline from exceptions.
+    p.need(kind in ('READER','HOST'))
+    if not port.clock()<port.deadline:
+        print('STAGED_DELIVERY_GUARD '+kind+'_DEADLINE_EXPIRED',flush=True)
+        raise p.Hold('HOLD_STAGED_DELIVERY_DEADLINE')
+
+
+def stage_private(cv,h,env,g,genesis,permit,scope,source,sealer,now,*,proofs=None):
     # Serial access to the private reader and its authenticated immutable memo.
     n=source['number'];ordinal=n-permit['first_number']+2
     pub,priv,ref=st.stage_refs(scope,ordinal,n);pubtok=env['PUBLIC_SOURCE_READ_TOKEN'];rd=env['PRIVATE_WITNESS_TOKEN']
     p.exact(cv.ref(h.PUB,pub,pubtok),permit['build'])
     p.exact(cv.ref(h.PRIVATE,priv,rd),genesis['head'])
     head=p.oid(cv.ref(h.PRIVATE,ref,rd),40)
-    m,rec,_=st.read_stage(g,head,genesis['head'],scope,ordinal)
-    md=s.manifest_identity(m,scope,source,ordinal,now);seal=s.stage_seal(scope,ordinal,source,head,md)
+    delivery_deadline(g,'READER')
+    p.need(proofs is None or type(proofs) is StageProofStore)
+    if proofs is not None and proofs._sealed:
+        m,rec,old_md,old_seal=proofs.reuse(scope,ordinal,head,genesis['head'],source,sealer)
+        md=s.manifest_identity(m,scope,source,ordinal,now);seal=s.stage_seal(scope,ordinal,source,head,md)
+        p.exact(md,old_md);p.exact(seal,old_seal)
+    else:
+        m,rec,files=st.read_stage(g,head,genesis['head'],scope,ordinal)
+        md=s.manifest_identity(m,scope,source,ordinal,now);seal=s.stage_seal(scope,ordinal,source,head,md)
+        if proofs is not None:proofs.put(scope,ordinal,head,genesis['head'],source,sealer,m,rec,files,md,seal)
+    delivery_deadline(g,'READER')
     return source,sealer,ordinal,pub,priv,ref,head,m,rec,md,seal
 
 def stage_public(cv,env,public,item,now,*,material):
@@ -191,10 +249,14 @@ def stage_row(cv,h,env,g,pin,genesis,public,permit,scope,source,sealer,now,*,mat
     evidence=stage_public(cv,pubenv,public,item,now,material=material)
     return stage_fresh(cv,h,env,genesis,public,permit,scope,item,evidence)
 
-def all_stages(cv,h,env,g,pin,genesis,public,permit,scope,now,*,material,trace=None):
+def all_stages(cv,h,env,g,pin,genesis,public,permit,scope,now,*,material,trace=None,proofs=None):
     pairs=source_sealer_pairs(public,permit);p.need(len(pairs)==3)
     phase_begin(trace,'STAGE_PRIVATE')
-    items=[stage_private(cv,h,env,g,genesis,permit,scope,source,sealer,now) for source,sealer in pairs]
+    p.need(proofs is None or (type(proofs) is StageProofStore and proofs._sealed is (not material)))
+    if proofs is None:
+        items=[stage_private(cv,h,env,g,genesis,permit,scope,source,sealer,now) for source,sealer in pairs]
+    else:
+        items=[stage_private(cv,h,env,g,genesis,permit,scope,source,sealer,now,proofs=proofs) for source,sealer in pairs]
     phase_begin(trace,'STAGE_PUBLIC')
     pubenv={k:v for k,v in env.items() if k!='PRIVATE_WITNESS_TOKEN'}
     evidence=st.read_barrier(lambda item=item:stage_public(cv,pubenv,public,item,now,material=material)
@@ -318,10 +380,10 @@ def read_history(cv,h,env,g,public,permit,scope,genesis,stages,delivery,ordinal,
     return history,pending,tip,refs
 
 
-def collect(cv,h,env,g,pin,genesis,public,permit,scope,rid,number,ordinal,role,*,material,reserved,initialized=False,post_head=None,current_reserved=False,trace=None):
+def collect(cv,h,env,g,pin,genesis,public,permit,scope,rid,number,ordinal,role,*,material,reserved,initialized=False,post_head=None,current_reserved=False,trace=None,proofs=None):
     phase_begin(trace,'COLLECT_IDENTITY')
     now=int(time.time());delivery=delivery_identity(env,public,permit,rid,number)
-    stages=all_stages(cv,h,env,g,pin,genesis['tip'],public,permit,scope,now,material=material,trace=trace)
+    stages=all_stages(cv,h,env,g,pin,genesis['tip'],public,permit,scope,now,material=material,trace=trace,proofs=proofs)
     phase_begin(trace,'COLLECT_ANCESTRY')
     # Explicit UNKNOWN prior-source gap; direct ancestry is checked by pure gate.
     first=stages[0]['manifest'];cmp=b.ancestry(genesis['tip']['source'],
@@ -344,7 +406,8 @@ def collect(cv,h,env,g,pin,genesis,public,permit,scope,rid,number,ordinal,role,*
     phase_begin(trace,'COLLECT_JOB')
     job=current_job(public,delivery['run'],ordinal,role)
     b.check_original_bytes(g,genesis['tip'],pin,__import__('candidate_only_pilot'))
-    p.need(g.clock()<g.deadline and int(time.time())<permit['expiry'])
+    delivery_deadline(g,'READER')
+    p.need(int(time.time())<permit['expiry'])
     return dict(permit=permit,digest=scope,genesis=origin,stages=stages,delivery=delivery,
                 delivery_reservation=nonce,history=history,current_job=job,current_tip=tip,existing_append_refs=refs,
                 observed=int(time.time()),now=int(time.time())),pending
@@ -362,22 +425,24 @@ def stable_witness(x,y):
     p.exact(a,b0)
 
 
-def append_once(host,h,cv,env,permit,scope,genesis,pin,public,rid,number,ordinal,first_witness,*,trace=None):
+def append_once(host,h,cv,env,permit,scope,genesis,pin,public,rid,number,ordinal,first_witness,*,trace=None,proofs=None):
     """One protected source-only journal append. Full original proof supplied
     by independently authenticated caller; fresh stage/history/ACK checks before
     reservation and CAS. First writer consumes exclusive delivery ref itself.
     """
     try:
         p.need(not host.started);host.started=True;host.expires=permit['expiry']
+        p.need(proofs is None or type(proofs) is StageProofStore and proofs._sealed)
         phase_begin(trace,'PLAN')
         initial=first_witness;first=ordinal==2
         initial_plan=s.prepare_plan(**initial) if first else s.plan(**initial)
         def fresh(reserved,*,initialized=False,post_head=None,current_reserved=False):
+            delivery_deadline(host,'HOST')
             host._scope(SimpleNamespace(build=permit['build'],old_head=p.BASELINE))
             h.check_old(pin,host.verify_old())
             p.need(callable(getattr(host,'verify_original',None)));host.verify_original()
             x,pending=collect(cv,h,env,host.reader,pin,genesis,public,permit,scope,rid,number,ordinal,'write',
-                              material=False,reserved=reserved,initialized=initialized,post_head=post_head,current_reserved=current_reserved,trace=trace)
+                              material=False,reserved=reserved,initialized=initialized,post_head=post_head,current_reserved=current_reserved,trace=trace,proofs=proofs)
             p.exact(pending,None)
             if first and reserved and initial['delivery_reservation'] is None:
                 baseline={**initial,'delivery_reservation':x['delivery_reservation']}
@@ -385,6 +450,7 @@ def append_once(host,h,cv,env,permit,scope,genesis,pin,public,rid,number,ordinal
             stable_witness(baseline,x)
             plan=s.plan(**x) if reserved else s.prepare_plan(**x)
             p.exact(plan,initial_plan)
+            delivery_deadline(host,'HOST')
             return x,plan
         phase_begin(trace,'FRESH_PRE_DELIVERY')
         x,plan=fresh(not first)
@@ -393,6 +459,7 @@ def append_once(host,h,cv,env,permit,scope,genesis,pin,public,rid,number,ordinal
             # invocation may adopt its successful create/readback; a new run or
             # retry cannot. Exact later writer/ACK logs bind delivery run ID.
             phase_begin(trace,'DELIVERY_RESERVE')
+            delivery_deadline(host,'HOST')
             host._create(h.PUB,delivery_ref(scope),permit['build'],host.pub,host.pub)
             phase_begin(trace,'FRESH_AFTER_DELIVERY')
             x,plan=fresh(True)
@@ -406,13 +473,17 @@ def append_once(host,h,cv,env,permit,scope,genesis,pin,public,rid,number,ordinal
         phase_begin(trace,'FRESH_PRE_ORDINAL')
         fresh(True)
         phase_begin(trace,'ORDINAL_RESERVE')
+        delivery_deadline(host,'HOST')
         host._create(h.PUB,ptag,permit['build'],host.pub,host.pub)
         host._scope(SimpleNamespace(build=permit['build'],old_head=p.BASELINE));host.verify_original()
         p.exact(host._ref(h.PUB,ptag,host.pub),permit['build'])
         p.exact(host._ref(h.PRIVATE,ref,host.r),None if first else expected)
         p.exact(host._ref(h.PRIVATE,itag,host.r),None)
+        delivery_deadline(host,'HOST')
         host._create(h.PRIVATE,itag,expected,host.w,host.r)
-        if first:host._create(h.PRIVATE,ref,expected,host.w,host.r)
+        if first:
+            delivery_deadline(host,'HOST')
+            host._create(h.PRIVATE,ref,expected,host.w,host.r)
         p.exact(host._ref(h.PUB,delivery_ref(scope),host.pub),permit['build'])
         p.exact(host._ref(h.PUB,ptag,host.pub),permit['build'])
         p.exact(host._ref(h.PRIVATE,itag,host.r),expected);p.exact(host._ref(h.PRIVATE,ref,host.r),expected)
@@ -431,6 +502,7 @@ def append_once(host,h,cv,env,permit,scope,genesis,pin,public,rid,number,ordinal
               'fileChanges':{'additions':[{'path':k,'contents':base64.b64encode(files[k]).decode('ascii')}
                                           for k in sorted(files)]}}}}
         phase_begin(trace,'CAS')
+        delivery_deadline(host,'HOST')
         reply=host._call('POST','/graphql',host.w,body,200)
         p.need(not reply.get('errors'));v=reply['data']['createCommitOnBranch'];rf=v['ref'];head=p.oid(v['commit']['oid'],40)
         p.exact(v['clientMutationId'],mid);p.exact(rf['prefix']+rf['name'],ref);p.exact(rf['target']['oid'],head)
@@ -453,7 +525,7 @@ def run_delivery(role,env):
     """Future reviewed workflow entry only; full genesis on all six jobs."""
     import candidate_only_verify as cv,candidate_only_entrypoint as ce,candidate_only_host as h,candidate_only_pilot as old_p
     import ordinary_source as src
-    trace=DeliveryPhase()
+    trace=DeliveryPhase();proofs=StageProofStore()
     try:
         phase_begin(trace,'LANE')
         permit,scope,rid,number,ordinal=lane(env,role,int(time.time()))
@@ -469,11 +541,13 @@ def run_delivery(role,env):
         g,verify_old=reopen()
         first=role=='write' and ordinal==2
         witness,pending=collect(cv,h,rd,g,pin,genesis,public,permit,scope,rid,number,ordinal,role,
-                                 material=True,reserved=not first,trace=trace)
+                                 material=True,reserved=not first,trace=trace,proofs=proofs)
+        proofs.seal(witness)
         # Only after COMPLETE initial witness, no mutation or retry. Same audited
         # immutable proof/reopen factory; existing exact fresh witness and all
         # reserve/CAS barriers remain mandatory in the new bounded transport.
-        p.need(g.clock()<g.deadline and int(time.time())<permit['expiry'])
+        delivery_deadline(g,'READER')
+        p.need(int(time.time())<permit['expiry'])
         phase_begin(trace,'MUTATION_REOPEN')
         g,verify_old=reopen()
         if role=='verify':
@@ -481,10 +555,11 @@ def run_delivery(role,env):
             ack=s.verify_plan(**witness,pending=pending)
             phase_begin(trace,'VERIFY_FRESH')
             fresh,pending2=collect(cv,h,rd,g,pin,genesis,public,permit,scope,rid,number,ordinal,role,
-                                   material=False,reserved=True,trace=trace)
+                                   material=False,reserved=True,trace=trace,proofs=proofs)
             stable_witness(witness,fresh);p.exact(pending2,pending)
             p.exact(s.verify_plan(**fresh,pending=pending2),ack)
-            p.need(g.clock()<g.deadline and int(time.time())<permit['expiry'])
+            delivery_deadline(g,'READER')
+            p.need(int(time.time())<permit['expiry'])
             phase_begin(trace,'ACK');trace.finish('DONE')
             return ack
         p.exact(pending,None);p.exact(env['WRITER_INSTALLATION_ID'],rd['WITNESS_INSTALLATION_ID'])
@@ -492,7 +567,7 @@ def run_delivery(role,env):
                     reader_token=rd['PRIVATE_WITNESS_TOKEN'],writer_installation_id=int(env['WRITER_INSTALLATION_ID']),
                     reader_installation_id=int(rd['WITNESS_INSTALLATION_ID']),old_reader=g,verify_old=verify_old)
         host.verify_original=lambda:b.check_original_bytes(g,genesis['tip'],pin,old_p)
-        result=append_once(host,h,cv,rd,permit,scope,genesis,pin,public,rid,number,ordinal,witness,trace=trace)
+        result=append_once(host,h,cv,rd,permit,scope,genesis,pin,public,rid,number,ordinal,witness,trace=trace,proofs=proofs)
         trace.finish('DONE');return result
     except Exception:
         trace.finish('HOLD');raise p.Hold('HOLD_STAGED_DELIVERY_NO_RETRY') from None

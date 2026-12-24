@@ -34,6 +34,7 @@ class Host(OldHost):
     def __init__(self,f):
         super().__init__(dict(build=f['permit']['build']),dict(commit=f['stages'][0]['manifest']['source']),f['genesis']['tip']['head'])
         self.reader=Git(); self.wall=lambda:f['now']; self.verify_original=lambda:None
+        self.clock=lambda:0;self.deadline=100
         self.verify_old=lambda:None
 
 
@@ -163,7 +164,7 @@ class Test(unittest.TestCase):
         f,pending,expected=verifier_fixture(4);g=Git()
         env={'PUBLIC_SOURCE_READ_TOKEN':'fixture-token','PRIVATE_WITNESS_TOKEN':'fixture-reader'}
         port=(f['permit'],f['digest'],f['delivery']['run']['id'],f['delivery']['run']['number'],4)
-        with patch.object(d,'lane',return_value=port),patch.object(d,'delivery_identity',return_value=f['delivery']),             patch.object(b,'Public',return_value=NS()),patch.object(b,'read_genesis',return_value=(f['genesis'],g,PIN,lambda:(g,lambda:None))),             patch.object(d,'collect',return_value=(f,pending)),patch.object(d.time,'time',return_value=f['now']),             patch.object(d,'append_once',side_effect=AssertionError('read-only must never write')) as w,             patch.object(src,'scan',side_effect=AssertionError('no scanner')) as scan,             patch.object(src,'run_one',side_effect=AssertionError('no primary')) as primary:
+        with patch.object(d,'lane',return_value=port),patch.object(d,'delivery_identity',return_value=f['delivery']),             patch.object(b,'Public',return_value=NS()),patch.object(b,'read_genesis',return_value=(f['genesis'],g,PIN,lambda:(g,lambda:None))),             patch.object(d,'collect',return_value=(f,pending)),patch.object(d.StageProofStore,'seal',return_value=None),patch.object(d.time,'time',return_value=f['now']),             patch.object(d,'append_once',side_effect=AssertionError('read-only must never write')) as w,             patch.object(src,'scan',side_effect=AssertionError('no scanner')) as scan,             patch.object(src,'run_one',side_effect=AssertionError('no primary')) as primary:
             self.assertEqual(d.run_delivery('verify',env),expected)
             self.assertFalse(w.called or scan.called or primary.called)
 

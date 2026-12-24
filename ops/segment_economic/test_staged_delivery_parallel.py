@@ -61,7 +61,7 @@ class Test(unittest.TestCase):
                 calls.append((args[3],kw['material']))
                 if fail:raise TimeoutError('initial witness failed')
                 return f,pending
-            with contextlib.redirect_stdout(io.StringIO()),patch.object(d,'lane',return_value=port),patch.object(d,'delivery_identity',return_value=f['delivery']),patch.object(b,'Public',return_value=NS()),patch.object(b,'read_genesis',return_value=(f['genesis'],g1,PIN,reopen)),patch.object(d,'collect',side_effect=collect),patch.object(d.time,'time',return_value=f['now']):
+            with contextlib.redirect_stdout(io.StringIO()),patch.object(d,'lane',return_value=port),patch.object(d,'delivery_identity',return_value=f['delivery']),patch.object(b,'Public',return_value=NS()),patch.object(b,'read_genesis',return_value=(f['genesis'],g1,PIN,reopen)),patch.object(d,'collect',side_effect=collect),patch.object(d.StageProofStore,'seal',return_value=None),patch.object(d.time,'time',return_value=f['now']):
                 if fail:
                     with self.assertRaises(p.Hold):d.run_delivery('verify',env)
                     self.assertEqual(opens,[g1]);self.assertEqual(calls,[(g1,True)])
