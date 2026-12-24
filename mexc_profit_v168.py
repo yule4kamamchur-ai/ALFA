@@ -6,6 +6,7 @@ from __future__ import annotations
 import math, os, json, hashlib, time
 from decimal import Decimal
 import alfa_primary_liquidation as liquidation
+import alfa_primary_alt_horizon as alt_horizon
 import mexc_universe_v1718 as universe
 import mexc_manual_v17165 as manual
 import mexc_paper_session_reset as paper_session
@@ -453,6 +454,9 @@ def _leverage_witness(c,z,lev,now,f,admission):
           'liquidation_metadata','liquidation_mark','contract_spec')
     candidate={k:deepcopy(c[k]) for k in keys if k in c}
     candidate.setdefault('funding_rate',0.)
+    if c.get(PRIMARY_TARGET_ORIGIN)=='ALTERNATIVE_BASE':
+        for k in (alt_horizon.PROOF,alt_horizon.DIGEST,'v167_route','signal_known_ts','tick','target_kind','v168_tp_band'):
+            candidate[k]=deepcopy(c[k])
     quantity={k:z[k] for k in ('contracts','qty','contract_size','contract_step',
                               'notional','risk_usd','reserve_usd')}
     return dict(policy=PRIMARY_LEVERAGE_POLICY,selected_leverage=lev,verified_ts=now,
@@ -492,7 +496,10 @@ def _valid_primary_leverage_record(a,z):
         for k in ('symbol','side','order_type','signal_id','signal_event_key'):
             if c.get(k)!=a.get(k):return False
         if c['entry']!=a['entry'] or c['stop']!=a['initial_stop']:return False
-        if c[PRIMARY_TARGET_ORIGIN]!=a.get(PRIMARY_TARGET_ORIGIN) or c[PRIMARY_TARGET_ORIGIN] not in ('NATIVE_DETECTOR','NATIVE_BASE'):return False
+        if c[PRIMARY_TARGET_ORIGIN]!=a.get(PRIMARY_TARGET_ORIGIN):return False
+        if c[PRIMARY_TARGET_ORIGIN]=='ALTERNATIVE_BASE':
+            if legacy_rr or c.get(alt_horizon.DIGEST)!=a.get(alt_horizon.DIGEST) or not alt_horizon.historical_verified(c,now):return False
+        elif c[PRIMARY_TARGET_ORIGIN] not in ('NATIVE_DETECTOR','NATIVE_BASE'):return False
         frozen=[c.get(k) for k in PRIMARY_TARGET_ID_FIELDS]
         if c[PRIMARY_TARGET_FROZEN]!=frozen or a.get(PRIMARY_TARGET_FROZEN)!=frozen:return False
         def equal(x,y):
@@ -688,9 +695,8 @@ PRIMARY_TARGET_ORIGIN='primary_target_origin'
 PRIMARY_TARGET_FROZEN='primary_target_frozen'
 
 def _primary_target_origin_reason(c,*,required=False):
-    """No independently audited intraday horizon receipt producer exists today.
-    Do not accept candidate booleans or extrapolate target reach from rank.
-    Natural detector targets do not receive an arbitrary gross R:R cap.
+    """Native targets or a cycle-issued BASE-only conditional price-path receipt.
+    Never accept candidate booleans, inferred execution or ALT_EXT.
     """
     if independent_shadow.current_policy() is not None:return None
     origin=c.get(PRIMARY_TARGET_ORIGIN)
@@ -698,7 +704,7 @@ def _primary_target_origin_reason(c,*,required=False):
         # Legacy/synthetic direct fixtures lack generated target provenance.
         # All native produced target candidates are marked before eligibility.
         return None
-    if origin not in ('NATIVE_DETECTOR','NATIVE_BASE'):
+    if origin not in ('NATIVE_DETECTOR','NATIVE_BASE') and not (origin=='ALTERNATIVE_BASE' and alt_horizon.live_verified(c)):
         return 'ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN'
     frozen=c.get(PRIMARY_TARGET_FROZEN)
     if type(frozen) is not list or frozen!=[c.get(k) for k in PRIMARY_TARGET_ID_FIELDS]:
@@ -1144,7 +1150,8 @@ def potential_targets(c,series,now,smc_zones=()):
     Retain the existing policy as control. All changed targets are new evidence.
     """
     out=[];seen=set()
-    for x in potential.levels(c,series,now,smc_zones):
+    levels=potential.levels(c,series,now,smc_zones,capture_alt=True) if alt_horizon.active() else potential.levels(c,series,now,smc_zones)
+    for x in levels:
         x=tag_target(x,x.get('v1684_barriers',0));band=x['v168_tp_band']
         if band is None:continue
         # Current path only allows >4R at an actual observed level.
@@ -1173,6 +1180,10 @@ def potential_targets(c,series,now,smc_zones=()):
         for x in out:
             x[PRIMARY_TARGET_ORIGIN]=kind if x is native else ('ALTERNATIVE_EXT' if x.get('v168_tp_band')!='BASE' else 'ALTERNATIVE_BASE')
             x[PRIMARY_TARGET_FROZEN]=[x.get(k) for k in PRIMARY_TARGET_ID_FIELDS]
+            source=x.pop(alt_horizon.SOURCE,None)
+            x.pop(alt_horizon.PROOF,None);x.pop(alt_horizon.DIGEST,None)
+            if x[PRIMARY_TARGET_ORIGIN]=='ALTERNATIVE_BASE' and source is not None and isinstance(series,(tuple,list)) and len(series)>=4:
+                alt_horizon.issue(x,series[2],series[3],now,source)
     return out
 
 
@@ -1555,6 +1566,10 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
 
 
 def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None):
+    with alt_horizon.cycle(state['updated_ts'],state['instruments'],_primary_budget_enabled()):
+        return _update(sc,book,state,inputs,transfers,allow_new,manual_requests,flow)
+
+def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None):
     private_policy=independent_shadow.current_policy()
     if private_policy is None:independent_shadow.observe_feed(sc,book,state,inputs,flow)
     elif manual_requests:raise ValueError('Manual requests forbidden in independent Shadow')

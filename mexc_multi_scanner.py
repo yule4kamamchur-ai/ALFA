@@ -1211,7 +1211,7 @@ def _advance_single_slot(
                     **({target10_adaptive.COHORT:adaptive_cohort} if adaptive_cohort is not None else {}),
                     **({target10_audit.OBS:target10_observation} if target10_observation is not None else {}),
                     "phase": "PENDING_LIMIT" if pending else "OPEN",
-                    **{k:pick[k] for k in ("alpha_profile","alpha_exit_policy","alpha_limit_strict","v167_route","v167_expected","v168_tp_band","v168_barrier_count","v168_barrier_class","v1684_policy","v1684_predicted_tp","v1684_raw_tp","setup_timeframe","v1685_features","v1686_zone","v1686_target_zone","v1688_projection","target_kind","primary_target_origin","primary_target_frozen","v171_runner","v171_asset_class","v171_entry","v178_origin","v178_context","v1713_policy","v177_two_step_limit","v177_limit_stage","v177_distal_entry","v177_prox_entry","v177_prox_risk","v177_repriced_ts","v177_reversal_risk","v177_reversal_risk_ts") if k in pick},
+                    **{k:pick[k] for k in ("alpha_profile","alpha_exit_policy","alpha_limit_strict","v167_route","v167_expected","v168_tp_band","v168_barrier_count","v168_barrier_class","v1684_policy","v1684_predicted_tp","v1684_raw_tp","setup_timeframe","v1685_features","v1686_zone","v1686_target_zone","v1688_projection","target_kind","primary_target_origin","primary_target_frozen","primary_alt_horizon_sha256","v171_runner","v171_asset_class","v171_entry","v178_origin","v178_context","v1713_policy","v177_two_step_limit","v177_limit_stage","v177_distal_entry","v177_prox_entry","v177_prox_risk","v177_repriced_ts","v177_reversal_risk","v177_reversal_risk_ts") if k in pick},
                     "placed_ts":now_ms,"processed_until_ts":now_ms,"expires_ts":min(now_ms+int(pick.get("limit_ttl_min") or 8)*60000,((pick.get("v167_expected") or {}).get("v180_activation") or {}).get("expires_ts",now_ms+int(pick.get("limit_ttl_min") or 8)*60000)),
                     "stop_effective_ts":now_ms,"quality":"OBSERVED_M1",
                     "alignment_tier":pick.get("alignment_tier"),"risk_multiplier":pick.get("risk_multiplier"),
@@ -1685,6 +1685,7 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
             res["_trend_h1"]=mexc_h1_trend.pack(data.get((sym,"Min60"),[]))
             res["_trend_h4"]=mexc_h1_trend.pack(data.get((sym,"Hour4"),[]))
             res["_potential_series"]={tf:[{**x,"v":b.volume} for x,b in zip(mexc_h1_trend.pack(potential_data.get((sym,tf),[])),potential_data.get((sym,tf),[]))] for tf in ("Min1","Min5","Min15","Min60","Hour4")}
+            res["_primary_alt_inputs_ready_ms"]=time.time_ns()//1000000
             res["trend_tick_valid"]=sym in ticks
             res["contract_spec"]=contract_specs.get(sym)
             from alfa_primary_liquidation import capture_mark, required_fields_present
@@ -2088,7 +2089,7 @@ def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_js
         # Execution bars are internal. Keep the public snapshot small and do not duplicate long catch-up history.
         for r in state["instruments"]:
             r["chart_candles_1m"]=(r.pop("candles_1m",None) or [])[-100:]
-            r.pop("funding_events",None); r.pop("_trend_h1",None); r.pop("_trend_h4",None); r.pop("_potential_series",None); r.pop("contract_spec",None); r.pop("require_contract_spec",None)
+            r.pop("funding_events",None); r.pop("_trend_h1",None); r.pop("_trend_h4",None); r.pop("_potential_series",None); r.pop("_primary_alt_inputs_ready_ms",None); r.pop("contract_spec",None); r.pop("require_contract_spec",None)
         # An unavailable market must not masquerade as a successful refresh.
         fresh_count=sum(bool(r.get("quote_valid")) and r.get("quote_ts",0)>=state["updated_ts"]-60000 for r in state["instruments"])
         state["health"]["fresh_quotes"]=fresh_count
