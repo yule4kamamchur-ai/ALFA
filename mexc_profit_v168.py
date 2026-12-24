@@ -1211,6 +1211,9 @@ def potential_targets(c,series,now,smc_zones=()):
             x.pop(alt_horizon.PROOF,None);x.pop(alt_horizon.DIGEST,None)
             if x[PRIMARY_TARGET_ORIGIN]=='ALTERNATIVE_BASE' and source is not None and isinstance(series,(tuple,list)) and len(series)>=4:
                 alt_horizon.issue(x,series[2],series[3],now,source)
+            elif x[PRIMARY_TARGET_ORIGIN]=='ALTERNATIVE_BASE':
+                alt_horizon.note_diagnostic(x,now,'NOT_ATTEMPTED_INPUT_CLOCK' if not alt_horizon.active() else
+                    'NOT_ATTEMPTED_SOURCE_MISSING' if source is None else 'NOT_ATTEMPTED_FRAME_MISSING')
     return out
 
 

@@ -98,13 +98,17 @@ class TargetOriginDiagnosticTests(unittest.TestCase):
         self.assertNotIn('alt_origin_audit',CycleAudit(2000).finish({},[],[],[],[],[]))
         incomplete=CycleAudit(2000,origin_diagnostics=True);incomplete.errors=1
         self.assertEqual(incomplete.finish({},[],[],[],[],[])['alt_origin_audit']['status'],'INCOMPLETE')
+        import alfa_primary_alt_horizon as horizon
         audit=CycleAudit(2000,origin_diagnostics=True)
         c=self.candidate();d=self.candidate(tp=105.);unknown=self.candidate(origin=None,event=None)
         unknown.pop('primary_target_frozen')
         native=self.candidate(origin='NATIVE_BASE')
-        for x,reason in ((c,ALT_REASON),(dict(c),ALT_REASON),(d,ALT_REASON),(unknown,ALT_REASON),(native,'V171_PROBATION_NEEDS_EXPANSION')):
-            audit.target(0,x,{'reason':reason})
-        out=audit.finish({},[],[],[],[],[],final_rejections={})
+        with horizon.cycle(2000,[{'symbol':c['symbol'],horizon.READY:1900}],True):
+            horizon.note_diagnostic(c,2000,'NOT_ATTEMPTED_SOURCE_MISSING')
+            horizon.note_diagnostic(d,2000,'NO_TP_FIRST')
+            for x,reason in ((c,ALT_REASON),(dict(c),ALT_REASON),(d,ALT_REASON),(unknown,ALT_REASON),(native,'V171_PROBATION_NEEDS_EXPANSION')):
+                audit.target(0,x,{'reason':reason})
+            out=audit.finish({},[],[],[],[],[],final_rejections={})
         diag=out['alt_origin_audit']
         self.assertEqual(out['target_outcomes'][ALT_REASON],4)
         self.assertEqual(diag['alt_refusal_observations'],4)
@@ -117,7 +121,11 @@ class TargetOriginDiagnosticTests(unittest.TestCase):
         self.assertEqual(diag['unknown_event_identity_observations'],1)
         self.assertEqual(diag['unknown_variant_identity_observations'],1)
         self.assertEqual(diag['source_witness_status']['NOT_PUBLICLY_VERIFIED'],4)
-        self.assertEqual(diag['history_status']['NOT_EVALUATED_BY_CATEGORICAL_GATE'],4)
+        self.assertEqual(diag['history_status'],{'NOT_ATTEMPTED_SOURCE_MISSING':2,'NO_TP_FIRST':1,'NOT_EVALUATED_INVALID_ORIGIN':1})
+        self.assertEqual(diag['known_unique_base_events'],1)
+        self.assertEqual(diag['known_unique_base_variants'],2)
+        self.assertEqual(diag['base_horizon_status']['NOT_ATTEMPTED_SOURCE_MISSING'],2)
+        self.assertEqual(diag['base_unique_events_by_status']['NO_TP_FIRST'],1)
         self.assertNotIn('PRIVATE_SIGNAL',json.dumps(diag));self.assertNotIn('LINK_USDT:1:EVENT:123',json.dumps(diag))
 
     def test_source_witness_is_unsealed_and_clocks_fail_closed(self):
@@ -142,7 +150,7 @@ class TargetOriginDiagnosticTests(unittest.TestCase):
             return diag.summarize([s],[diag.ALT_REASON],2000,include_unsealed=True,source_observer=obs)
         observed=result(row)
         self.assertEqual(observed['source_witness_status']['SOURCE_OBSERVED_UNSEALED'],1)
-        self.assertEqual(observed['history_status']['NOT_EVALUATED_BY_CATEGORICAL_GATE'],1)
+        self.assertEqual(observed['history_status']['BASE_DIAGNOSTIC_NOT_OBSERVED'],1)
         late=deepcopy(row);late['raw_signal']['actual_raw_observed']=[1041,41]
         self.assertEqual(result(late)['source_witness_status']['SOURCE_CLOCK_UNKNOWN'],1)
         missing=deepcopy(row);missing['target_source']=None

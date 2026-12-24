@@ -17,6 +17,12 @@ DIGEST='primary_alt_horizon_sha256'
 SOURCE='_primary_alt_source'
 READY='_primary_alt_inputs_ready_ms'
 _SCOPE=ContextVar('primary_alt_price_path',default=None)
+_DIAGNOSTIC=ContextVar('primary_alt_price_path_diagnostic',default=None)
+MAX_DIAGNOSTIC_ROWS=10000
+BASE_STATUS=('VERIFIED_CONDITIONAL_PRICE_PATH','NOT_ATTEMPTED_INPUT_CLOCK','NOT_ATTEMPTED_SOURCE_MISSING','NOT_ATTEMPTED_FRAME_MISSING',
+             'TARGET_POLICY_UNKNOWN','TARGET_IDENTITY_UNKNOWN','TARGET_CLOCK_UNKNOWN','TARGET_GEOMETRY_UNKNOWN','SOURCE_UNKNOWN',
+             'FRAME_UNKNOWN','SOURCE_PIVOT_UNKNOWN','SOURCE_CLOCK_UNKNOWN','SOURCE_GEOMETRY_UNKNOWN','ATR_HISTORY_UNKNOWN',
+             'NO_COMPATIBLE_WINDOWS','NO_TP_FIRST','EVALUATION_ERROR','ISSUE_ERROR')
 M15=900000
 H1=3600000
 N=16  # existing fixed 240m M15 first-passage window
@@ -33,10 +39,51 @@ def cycle(now,rows,enabled):
         if isinstance(r,dict) and isinstance(r.get('symbol'),str):
             sym=r['symbol'];ready[sym]=None if sym in ready else r.get(READY)
     token=_SCOPE.set((now,ready,{}) if enabled and any(_time(v) and v<now for v in ready.values()) else None)
+    diagnostic=_DIAGNOSTIC.set({'now':now,'rows':{},'observed':set(),'failed':False} if enabled else None)
     try:yield
-    finally:_SCOPE.reset(token)
+    finally:
+        _DIAGNOSTIC.reset(diagnostic)
+        _SCOPE.reset(token)
 
 def active():return _SCOPE.get() is not None
+
+def _diagnostic_key(c):
+    # Same frozen target identity across native tag/TTL copies; no exported ID.
+    return _digest([c.get(k) for k in FIELDS+('v167_route','signal_known_ts','tick','target_kind','v168_tp_band')])
+
+def note_diagnostic(c,now,status):
+    d=_DIAGNOSTIC.get()
+    if d is None:return
+    try:
+        if d['failed']:return
+        if d['now']!=now or c.get('primary_target_origin')!='ALTERNATIVE_BASE' or status not in BASE_STATUS:
+            d['failed']=True;return
+        key=_diagnostic_key(c);rows=d['rows']
+        if key in rows:
+            if rows[key]!=status:d['failed']=True
+        elif len(rows)>=MAX_DIAGNOSTIC_ROWS:d['failed']=True
+        else:rows[key]=status
+    except Exception:d['failed']=True
+
+def diagnostic_status(c,now):
+    origin=c.get('primary_target_origin')
+    if origin=='ALTERNATIVE_EXT':return 'NOT_EVALUATED_BY_CATEGORICAL_GATE'
+    if origin in ('NATIVE_DETECTOR','NATIVE_BASE'):return 'NATIVE_NOT_APPLICABLE'
+    if origin!='ALTERNATIVE_BASE':return 'NOT_EVALUATED_INVALID_ORIGIN'
+    d=_DIAGNOSTIC.get()
+    if d is None or d['failed'] or d['now']!=now:return None
+    try:
+        key=_diagnostic_key(c);reason=d['rows'].get(key)
+        if (reason not in BASE_STATUS or (reason=='VERIFIED_CONDITIONAL_PRICE_PATH' and not live_verified(c)) or
+                (reason!='VERIFIED_CONDITIONAL_PRICE_PATH' and (PROOF in c or DIGEST in c))):
+            d['failed']=True;return None
+        d['observed'].add(key)
+        return reason
+    except Exception:d['failed']=True;return None
+
+def diagnostic_complete(now):
+    d=_DIAGNOSTIC.get()
+    return bool(d is not None and d['now']==now and not d['failed'] and d['rows'].keys()==d['observed'])
 
 def _frame(rows,step,cutoff):
     out=[]
@@ -64,39 +111,44 @@ def _round(p,tick,side):
     p,t=Decimal(str(p)),Decimal(str(tick))
     return float((p/t).to_integral_value(rounding=ROUND_FLOOR if side==1 else ROUND_CEILING)*t)
 
-def verify_alt_horizon(c,closed_m15,closed_h1,now_ms):
+def verify_alt_horizon(c,closed_m15,closed_h1,now_ms,*,_diagnostic=None):
     """Return a deterministic, replayable price-path receipt or None (UNKNOWN).
     The caller's ordinary scope supplies actual input readiness and representative.
     Bars received in this scan are decision-known; no historical receive time is invented.
     """
+    def unknown(reason):
+        if _diagnostic is not None:
+            try:_diagnostic(reason)
+            except Exception:pass
+        return None
     try:
-        if c.get('primary_target_origin')!='ALTERNATIVE_BASE' or c.get('v168_tp_band')!='BASE' or c.get('target_kind')!='V1684_CONFIRMED_ZONE':return None
+        if c.get('primary_target_origin')!='ALTERNATIVE_BASE' or c.get('v168_tp_band')!='BASE' or c.get('target_kind')!='V1684_CONFIRMED_ZONE':return unknown('TARGET_POLICY_UNKNOWN')
         frozen=[c.get(k) for k in FIELDS]
-        if _digest(c.get('primary_target_frozen'))!=_digest(frozen) or not all(x is not None and type(x) is not bool for x in frozen):return None
-        if not all(isinstance(c.get(k),str) and c[k] for k in ('symbol','v167_route')) or any(not ((type(c.get(k)) is str and c[k]) or (type(c.get(k)) is int and c[k]>0)) for k in ('signal_event_key','signal_id')) or c.get('order_type') not in ('MARKET','LIMIT'):return None
+        if _digest(c.get('primary_target_frozen'))!=_digest(frozen) or not all(x is not None and type(x) is not bool for x in frozen):return unknown('TARGET_IDENTITY_UNKNOWN')
+        if not all(isinstance(c.get(k),str) and c[k] for k in ('symbol','v167_route')) or any(not ((type(c.get(k)) is str and c[k]) or (type(c.get(k)) is int and c[k]>0)) for k in ('signal_event_key','signal_id')) or c.get('order_type') not in ('MARKET','LIMIT'):return unknown('TARGET_IDENTITY_UNKNOWN')
         ready=c.get(READY);signal=c.get('signal_known_ts')
-        if not all(_time(x) for x in (now_ms,ready,signal)) or not (ready<now_ms and signal<=now_ms):return None
+        if not all(_time(x) for x in (now_ms,ready,signal)) or not (ready<now_ms and signal<=now_ms):return unknown('TARGET_CLOCK_UNKNOWN')
         cutoff=min(signal,now_ms)
         side=c['side'];entry,sl,tp,tick=(c[k] for k in ('entry','stop','tp','tick'))
-        if type(side) is not int or side not in (-1,1) or not all(_num(x) and x>0 for x in (entry,sl,tp,tick)):return None
+        if type(side) is not int or side not in (-1,1) or not all(_num(x) and x>0 for x in (entry,sl,tp,tick)):return unknown('TARGET_GEOMETRY_UNKNOWN')
         risk=side*(entry-sl);gain=side*(tp-entry)
-        if risk<=0 or gain<=0 or not 1.8-1e-8<=gain/risk<=2.5+1e-8:return None
+        if risk<=0 or gain<=0 or not 1.8-1e-8<=gain/risk<=2.5+1e-8:return unknown('TARGET_GEOMETRY_UNKNOWN')
         source=c.get(SOURCE)
-        if type(source) is not dict or set(source)!={'step','center_ts','native_level','distance','confirmed_ms'} or type(source['step']) is not int or source['step'] not in (M15,H1) or not _time(source['center_ts']) or not all(_num(source[k]) for k in ('native_level','distance')):return None
+        if type(source) is not dict or set(source)!={'step','center_ts','native_level','distance','confirmed_ms'} or type(source['step']) is not int or source['step'] not in (M15,H1) or not _time(source['center_ts']) or not all(_num(source[k]) for k in ('native_level','distance')):return unknown('SOURCE_UNKNOWN')
         m=_frame(closed_m15,M15,cutoff);h=_frame(closed_h1,H1,cutoff)
-        if not m or not h:return None
+        if not m or not h:return unknown('FRAME_UNKNOWN')
         src=m if source['step']==M15 else h
         hits=[i for i,b in enumerate(src) if b[0]==source['center_ts']]
-        if len(hits)!=1:return None
+        if len(hits)!=1:return unknown('SOURCE_PIVOT_UNKNOWN')
         ix=hits[0]
-        if ix<=0 or ix>=len(src)-1:return None
+        if ix<=0 or ix>=len(src)-1:return unknown('SOURCE_PIVOT_UNKNOWN')
         before,center,after=src[ix-1:ix+2];p=center[2 if side==1 else 3]
-        if not _time(source['confirmed_ms']) or source['confirmed_ms']!=after[0]+source['step'] or source['confirmed_ms']>=cutoff:return None
-        if source['native_level']!=p or source['distance']!=side*(p-entry) or source['distance']<=tick:return None
-        if not all(side*(p-x[2 if side==1 else 3])>=tick*.5 for x in (before,after)):return None
-        if _round(entry+side*source['distance'],tick,side)!=tp:return None
+        if not _time(source['confirmed_ms']) or source['confirmed_ms']!=after[0]+source['step'] or source['confirmed_ms']>=cutoff:return unknown('SOURCE_CLOCK_UNKNOWN')
+        if source['native_level']!=p or source['distance']!=side*(p-entry) or source['distance']<=tick:return unknown('SOURCE_GEOMETRY_UNKNOWN')
+        if not all(side*(p-x[2 if side==1 else 3])>=tick*.5 for x in (before,after)):return unknown('SOURCE_GEOMETRY_UNKNOWN')
+        if _round(entry+side*source['distance'],tick,side)!=tp:return unknown('SOURCE_GEOMETRY_UNKNOWN')
         a,ah=_atr(m),_atr(h)
-        if not all(_num(x) and x>0 for x in (a,ah)) or len(m)<N+16:return None
+        if not all(_num(x) and x>0 for x in (a,ah)) or len(m)<N+16:return unknown('ATR_HISTORY_UNKNOWN')
         # The existing fixed 240m M15 model: contiguous disjoint historical
         # windows, ATR ratio .4..2.5, ER difference<=.25, direction agreement,
         # STOP wins same-bar ambiguity. Only a demonstrated price path, no fill.
@@ -114,24 +166,29 @@ def verify_alt_horizon(c,closed_m15,closed_h1,now_ms):
                 if adv>=stop_units:outcome='STOP';event=b[0]+M15;break
                 if fav>=target_units:outcome='TP';event=b[0]+M15;break
             paths.append([pre[-1][0]+M15,future[-1][0]+M15,event,outcome])
-        if not any(x[3]=='TP' for x in paths):return None
+        if not any(x[3]=='TP' for x in paths):return unknown('NO_TP_FIRST' if paths else 'NO_COMPATIBLE_WINDOWS')
         return dict(version=VERSION,status='OBSERVED_CONDITIONAL_PRICE_PATH',frozen=frozen,route=c['v167_route'],
             origin=c['primary_target_origin'],source=dict(source),signal_known_ts=signal,input_ready_ms=ready,asof_ms=now_ms,
             cutoff_ms=cutoff,tick=tick,atr_m15=a,atr_h1=ah,target_atr_m15=target_units,target_atr_h1=gain/ah,
             stop_atr_m15=stop_units,horizon_min=240,paths=paths,closed_m15=m,closed_h1=h)
-    except (KeyError,TypeError,ValueError,OverflowError,ArithmeticError,AttributeError):return None
+    except (KeyError,TypeError,ValueError,OverflowError,ArithmeticError,AttributeError):return unknown('EVALUATION_ERROR')
 
 def issue(c,m15,h1,now,source):
     s=_SCOPE.get()
-    if not s or s[0]!=now or not source:return
+    if not s or s[0]!=now or not source:
+        note_diagnostic(c,now,'NOT_ATTEMPTED_INPUT_CLOCK' if not s or s[0]!=now else 'NOT_ATTEMPTED_SOURCE_MISSING')
+        return
     try:
         ready=s[1].get(c.get('symbol'))
         d={**c,SOURCE:source,READY:ready}
-        proof=verify_alt_horizon(d,m15,h1,now)
+        proof=verify_alt_horizon(d,m15,h1,now,_diagnostic=lambda reason:note_diagnostic(c,now,reason))
         if proof is None:return
         digest=_digest(proof);s[2][digest]=deepcopy(proof)
         c[PROOF]=proof;c[DIGEST]=digest
-    except (TypeError,ValueError,OverflowError):return
+        note_diagnostic(c,now,'VERIFIED_CONDITIONAL_PRICE_PATH')
+    except (TypeError,ValueError,OverflowError):
+        note_diagnostic(c,now,'ISSUE_ERROR')
+        return
 
 def live_verified(c):
     s=_SCOPE.get()
