@@ -30,6 +30,22 @@ class PricePath(unittest.TestCase):
         self.assertIsNone(h.verify_alt_horizon(c,m[:50]+m[51:],hr,now))
         self.assertIsNone(h.verify_alt_horizon(c,m,hr[:-1],now))
         self.assertIsNone(h.verify_alt_horizon(c,m,hr,now-100))
+    def test_truncated_series_preserves_native_choice_and_alt_unknown(self):
+        import mexc_profit_v168 as p
+        from unittest.mock import patch
+        from test_alfa_runtime import TwoRiskSlotsTests
+        fx=TwoRiskSlotsTests(methodName='runTest');fx.setUp();self.addCleanup(fx.doCleanups)
+        raw=fx.candidate('LINK_USDT',order='LIMIT');raw.update(tp=102.,target_kind='SMC_PLACEHOLDER',spread_cost_rate=0.)
+        near={**raw,'tp':104.8,'target_kind':'V1684_CONFIRMED_ZONE'}
+        far={**raw,'tp':105.,'target_kind':'V1684_CONFIRMED_ZONE',h.SOURCE:dict(step=h.M15,center_ts=fx.NOW-h.M15*3,native_level=105.,distance=5.,confirmed_ms=fx.NOW-h.M15)}
+        for series in ((),([],[],[]),None):
+            with self.subTest(series=series),h.cycle(fx.NOW,[{'symbol':raw['symbol'],h.READY:fx.NOW-1}],True),patch.object(p.potential,'levels',return_value=[deepcopy(far),deepcopy(near)]):
+                targets=p.potential_targets(raw,series,fx.NOW)
+                self.assertEqual([x['tp'] for x in targets if x[p.PRIMARY_TARGET_ORIGIN]=='NATIVE_BASE'],[104.8])
+                alt=next(x for x in targets if x[p.PRIMARY_TARGET_ORIGIN]=='ALTERNATIVE_BASE')
+                self.assertNotIn(h.PROOF,alt)
+                self.assertEqual(p._primary_target_origin_reason(alt,required=True),'ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN')
+
     def test_actual_origin_gate(self):
         import mexc_profit_v168 as p
         c,m,hr,now=self.fixture()

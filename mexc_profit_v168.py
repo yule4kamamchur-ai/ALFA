@@ -1182,7 +1182,8 @@ def potential_targets(c,series,now,smc_zones=()):
             x[PRIMARY_TARGET_FROZEN]=[x.get(k) for k in PRIMARY_TARGET_ID_FIELDS]
             source=x.pop(alt_horizon.SOURCE,None)
             x.pop(alt_horizon.PROOF,None);x.pop(alt_horizon.DIGEST,None)
-            if x[PRIMARY_TARGET_ORIGIN]=='ALTERNATIVE_BASE':alt_horizon.issue(x,series[2],series[3],now,source)
+            if x[PRIMARY_TARGET_ORIGIN]=='ALTERNATIVE_BASE' and source is not None and isinstance(series,(tuple,list)) and len(series)>=4:
+                alt_horizon.issue(x,series[2],series[3],now,source)
     return out
 
 
