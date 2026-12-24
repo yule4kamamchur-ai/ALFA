@@ -1245,7 +1245,7 @@ class TwoRiskSlotsTests(unittest.TestCase):
         p,b=self.p,self.book
         # Actual two variants sharing symbol/route. Only the first was passed
         # into final admission; second remains a preview (unattempted).
-        c=self.floor_candidate('LINK_USDT');c['contract_spec']['maxVol']=110
+        c=self.floor_candidate('LINK_USDT');c['contract_spec']['maxVol']=150  # reference >=7, final <10 under the new synthetic geometry
         self.native_target(c)
         sibling=self.floor_candidate('LINK_USDT');sibling['signal_id']='other';sibling['tp']+=.01
         self.native_target(sibling)

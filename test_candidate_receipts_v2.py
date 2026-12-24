@@ -305,7 +305,11 @@ class Tests(unittest.TestCase):
         try:
             p,b=fixture.p,fixture.book
             c=fixture.floor_candidate('LINK_USDT',order='LIMIT')
-            c.update(signal_event_key='LINK_USDT:1:EVENT:9002',model_schema='MEXC_V171_TEST')
+            # Legacy direct sizing is explicitly outside the new primary cap.
+            # Keep the original synthetic geometry so the 33.33 margin path
+            # still has sufficient TP for its unchanged actual-floor test.
+            c.update(tp=c['entry']+c['side']*c['risk']*3.99,rr=3.99,
+                     signal_event_key='LINK_USDT:1:EVENT:9002',model_schema='MEXC_V171_TEST')
             fixture.native_target(c)
             z,r=self.actual_receipt(fixture,c,legacy=True)
             self.assertIsNotNone(z);self.assertEqual(r['funded']['leverage'],5)

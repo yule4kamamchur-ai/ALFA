@@ -1758,12 +1758,13 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
                 if PRIMARY_TARGET_ORIGIN in c:option[PRIMARY_TARGET_ORIGIN]=c[PRIMARY_TARGET_ORIGIN]
                 d['target_options'].append(option)
                 audit.target(audit_id,c,option)
-                if measure_depth:
-                    _observe_depth_target(depth_target_counts,(flow or {}).get(sym),time.time_ns()//1000000)
                 if private_policy is None:
                     if target_source_ref is not None:target_pre_ref.bind_target(audit,c,target_source_ref)
                     market_receipts.target(audit,c)
                     alt_receipts.target(audit,c)
+                # The existing target/source bind stays byte-identical.
+                if measure_depth:
+                    _observe_depth_target(depth_target_counts,(flow or {}).get(sym),time.time_ns()//1000000)
                 # Learn on economically rejected, but structurally and contract-valid, ideas.
                 c['v1685_features']=potential.features(c,series,now)
                 if use_dna:
