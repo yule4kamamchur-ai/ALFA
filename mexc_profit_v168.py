@@ -33,6 +33,8 @@ from alfa_decision_audit import CycleAudit
 import alfa_candidate_receipts_v2 as candidate_v2
 import alfa_market_receipt_provenance as market_receipts
 import alfa_alt_target_receipt_provenance as alt_receipts
+import alfa_dna_pre_cap_receipts as dna_pre_cap
+import alfa_funded_pre_cap_receipt as funded_pre_cap
 import alfa_relative_research as relative_research
 import alfa_alt_trend_research as alt_trend
 import alfa_alt_trend_pilot as alt_trend_pilot
@@ -1677,6 +1679,11 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
             entry_variants=[c]
             use_dna=dna.enabled() and name not in RESEARCH_ROUTES
             if use_dna and dna.asset_class(sym)=='ALT':
+                dna_source_ref=None
+                if private_policy is None:
+                    dna_source_ref=dna_pre_cap.record(audit,audit_id,rawc,c,series,smc_zones,unfilled,state['instruments'],now)
+                    if dna_source_ref is not None:
+                        funded_pre_cap.record_funding(dna_source_ref['raw_id'],c,book,candidate_book,cap,replaceable,now,prepared_candidate_sha256=dna_source_ref['prepared_candidate_sha256'])
                 entry_variants,why=dna.displaced(c,series,smc_zones,now)
                 market=dna.market_variant(c,series,now)
                 if market is not None:entry_variants.append(market)
