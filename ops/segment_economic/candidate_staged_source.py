@@ -125,6 +125,73 @@ def validate_optional_dna_siblings(provenance,ident,asof):
     p.exact(e.encoded(join),e.encoded(link(dna,funded)))
 
 
+TARGET_SOURCE_ROUTES=('SMC_ACCUMULATION','ST_M15_CONTROL','SMC_ORDER_BLOCK')
+TARGET_SOURCE_CAP=2*1024*1024
+
+
+def validate_optional_target_source(provenance,ident,asof,decisions):
+    """Source-only private route witness; never certify execution or funding."""
+    if type(provenance) is not dict or 'target_pre_ref_v1' not in provenance:return
+    v=provenance['target_pre_ref_v1'];p.need(type(v) is dict and len(e.encoded(v))<=TARGET_SOURCE_CAP)
+    p.exact(v.get('version'),'ALFA_PRIVATE_TARGET_PRE_REF_V1')
+    p.exact(v.get('source_build'),ident['build']);p.exact(v.get('source_run'),ident['run'])
+    status=v.get('status');p.need(status in ('UNKNOWN','NO_TARGET_SOURCE_CALLS','OBSERVED_TARGET_SOURCE_OBJECTS'))
+    rows=v.get('rows');p.need(type(rows) is dict and len(rows)<=256)
+    if status!='OBSERVED_TARGET_SOURCE_OBJECTS':
+        p.need(not rows)
+        return
+    counts=v.get('calls_by_route');p.need(type(counts) is dict and set(counts)==set(TARGET_SOURCE_ROUTES)
+         and all(type(n) is int and 0<=n<=10000 for n in counts.values()) and sum(counts.values())==len(rows))
+    stores={}
+    for k in ('values','books','costs','caps','envs','origins'):
+        store=v.get(k);p.need(type(store) is dict and len(store)<=(32768 if k=='values' else 256))
+        for d,x in store.items():p.exact(d,e.digest(e.encoded(x)))
+        stores[k]=store
+    targets={t['id']:t for t in decisions['targets']}
+    receipts={r['target_id']:r for r in decisions['candidate_receipts']['rows']}
+    bound=0;by_route=dict.fromkeys(TARGET_SOURCE_ROUTES,0)
+    bar=provenance.get("bar_receipts_v1") or {}
+    for key,r in rows.items():
+        p.need(type(r) is dict and type(r.get('native_asof')) is int and r['native_asof']==asof and r.get('route') in TARGET_SOURCE_ROUTES)
+        by_route[r['route']]+=1
+        p.exact(r.get('predicted_target_id'),key);p.exact(r.get('row_sha256'),e.digest(e.encoded({k:x for k,x in r.items() if k!='row_sha256'})))
+        for x in ('actual_final_quantity','economic_result','admission','execution','pnl','bbo_event_clock','executable_size','settled_funding',
+                  'detector_trigger_receipt_ids','entry_anchor_receipt_ids','recognition_clock'):
+            p.need(x in r and r[x] is None)
+        inline=r.get('prepared_inline_refs');p.need(type(inline) is dict and all(d in stores['values'] for d in inline.values()))
+        for field,store in (('actual_book_sha256','books'),('candidate_book_sha256','books'),('native_cap_sha256','caps'),
+                            ('cost_quote_sha256','costs'),('native_env_sha256','envs'),('target_source_id','origins')):
+            p.need(r.get(field) is None or r[field] in stores[store])
+        if r.get('actual_binding_status')=='BOUND_ACTUAL_NATIVE_TARGET':
+            p.exact(r.get('actual_target_id'),key);p.need(key in targets and key in receipts)
+            t=targets[key];n=receipts[key]
+            p.exact(r['raw_id'],t['raw_id']);p.exact(r['raw_index'],n['raw_index']);p.exact(r['symbol'],t['symbol'])
+            p.exact(r['route'],t['route']);p.exact(r['event_id'],n['event_id']);p.exact(r['actual_variant_id'],n['variant_id'])
+            p.exact(e.encoded(r['native_identity']),e.encoded(n['identity']))
+            p.exact(e.encoded(r['frozen']),e.encoded(n['frozen']))
+            p.exact(r['origin'],n['source']['primary_target_origin']);p.exact(r['target_kind'],n['source']['target_kind'])
+        else:p.need(r.get('actual_target_id') is None and r.get('actual_variant_id') is None and r.get('status')=='UNKNOWN')
+        if r.get('target_source_status')=='OBSERVED_SOURCE_FIELDS_ONLY':
+            p.need(type(bar) is dict and bar.get('source_build')==ident['build'] and bar.get('source_run')==ident['run'] and bar.get('native_asof')==asof)
+            oid=r.get('target_source_id');p.need(oid in stores['origins'])
+            level=stores['origins'][oid];p.exact(level.get('symbol'),r['symbol'])
+            p.exact(level.get('source_id'),e.digest(e.encoded({k:v for k,v in level.items() if k!='source_id'})))
+            observed=level.get('observed_clock');pre=r.get('pre_reference_clock')
+            p.need(type(observed) is list and type(pre) is list and len(observed)==len(pre)==2
+                 and all(type(z) is int and z>0 for z in observed+pre)
+                 and observed[0]<=pre[0] and observed[1]<=pre[1] and asof<=pre[0])
+            p.need(type(level.get('input_receipt_ids')) is list and bool(level['input_receipt_ids'])
+                 and all(x in bar.get('records',{}) for x in level['input_receipt_ids']))
+        if r.get('status')=='BOUND_PRE_REFERENCE_SOURCE_FIELDS_ONLY':
+            p.need(r.get('actual_binding_status')=='BOUND_ACTUAL_NATIVE_TARGET' and r.get('book_scope')=='DIRECT_PRE_REF_SOURCE'
+                   and r.get('actual_book_sha256') is not None and r.get('candidate_book_sha256')==r.get('actual_book_sha256')
+                   and all(r.get(x) is not None for x in ('native_cap_sha256','cost_quote_sha256','native_env_sha256'))
+                   and r.get('target_source_status')=='OBSERVED_SOURCE_FIELDS_ONLY' and r.get('missing_source_fields')==[])
+            bound+=1
+        else:p.exact(r.get('status'),'UNKNOWN')
+    p.exact(v.get('bound_source_fields_count'),bound);p.exact(by_route,counts)
+
+
 def source_identity(source,run,stage):
     p.obj(source,'repo_id ref run run_attempt build commit parent git_blob bytes_sha256 memory_blob lifetime run_completed_success persisted_exact_commit job')
     for k,v in dict(repo_id=p.REPO,ref=e.SOURCE,run=run['id'],run_attempt=1,build=run['build'],
@@ -138,6 +205,7 @@ def source_identity(source,run,stage):
     p.exact(stage['ident']['run'],run['id']);p.exact(stage['ident']['build'],run['build'])
     native_seconds(stage['ts']);validate_stage_v2(stage['decisions'])
     validate_optional_dna_siblings(stage['market_provenance'],stage['ident'],stage['ts'])
+    validate_optional_target_source(stage['market_provenance'],stage['ident'],stage['ts'],stage['decisions'])
 
 
 def build_stage(permit,scope,run,frame,source,state_bytes,memory_bytes,captured):

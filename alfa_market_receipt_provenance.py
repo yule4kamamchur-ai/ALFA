@@ -610,11 +610,19 @@ class PrivateStageWitness:
                 linkage = link(dna,funded)
             except Exception:
                 linkage = {"version":"ALFA_PRIVATE_DNA_PRE_CAP_LINKAGE_V1","status":"UNKNOWN","reason":"FUNDED_LINKAGE_UNKNOWN"}
+        target_source = None
+        if getattr(self.observer,"target_source_enabled",False) is True:
+            try:
+                from alfa_target_pre_ref_receipts import seal as target_seal
+                target_source=target_seal(self.observer,receipt,feed[0][1] if len(feed)==1 else None)
+            except Exception:
+                target_source=None
         return {**ticker, "bar_receipts_v1":receipt, **({"alt_target_receipts_v1":alt} if alt is not None else {}),
                 **({"dna_pre_cap_v1":dna} if dna is not None else {}),
-                **({"dna_funded_pre_cap_v1":funded,"dna_pre_cap_join_v1":linkage} if linkage is not None else {})}
+                **({"dna_funded_pre_cap_v1":funded,"dna_pre_cap_join_v1":linkage} if linkage is not None else {}),
+                **({"target_pre_ref_v1":target_source} if target_source is not None else {})}
 
-def capture_stage(capture_one, runner, args, kwargs, ident, *, ticker_witness=None, dna_pre_cap_enabled=False, **capture_options):
+def capture_stage(capture_one, runner, args, kwargs, ident, *, ticker_witness=None, dna_pre_cap_enabled=False, target_source_enabled=False, **capture_options):
     """Explicit private integration adapter; not called by default or any scheduler.
     The caller still owns exact source authentication/allowlist and custody.
     Never retry a primary runner if it has been called.
@@ -623,6 +631,7 @@ def capture_stage(capture_one, runner, args, kwargs, ident, *, ticker_witness=No
         ctx = capture(ident["build"], ident["run"])
         obs = ctx.__enter__()
         obs.dna_pre_cap_enabled = dna_pre_cap_enabled is True
+        obs.target_source_enabled = target_source_enabled is True
     except Exception:
         return capture_one(runner,args,kwargs,ident,market_witness=ticker_witness,**capture_options)
     funding_ctx = funding_scope = None
@@ -645,7 +654,7 @@ def capture_stage(capture_one, runner, args, kwargs, ident, *, ticker_witness=No
             ctx.__exit__(None,None,None)
 
 def capture_native_v2(runner, args, kwargs, ident, *, enabled=False,
-                      ticker_witness=None, typed_fetch=None, dna_pre_cap_enabled=False):
+                      ticker_witness=None, typed_fetch=None, dna_pre_cap_enabled=False, target_source_enabled=False):
     """Nonproduction integration callable for the existing native V2 host.
     The audited source host owns permit, profile, private write/readback and
     archive limits; this callable cannot authorize them. No CLI or scheduler.
@@ -658,4 +667,4 @@ def capture_native_v2(runner, args, kwargs, ident, *, enabled=False,
     opts = dict(observer=observe_one_v2,typed_fetch=typed_fetch)
     if enabled is not True or not economic.legal_identity(ident):
         return economic.capture_one(runner,args,kwargs,ident,market_witness=ticker_witness,**opts)
-    return capture_stage(economic.capture_one,runner,args,kwargs,ident,ticker_witness=ticker_witness,dna_pre_cap_enabled=dna_pre_cap_enabled,**opts)
+    return capture_stage(economic.capture_one,runner,args,kwargs,ident,ticker_witness=ticker_witness,dna_pre_cap_enabled=dna_pre_cap_enabled,target_source_enabled=target_source_enabled,**opts)

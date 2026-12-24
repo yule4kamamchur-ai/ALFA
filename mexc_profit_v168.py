@@ -35,6 +35,7 @@ import alfa_market_receipt_provenance as market_receipts
 import alfa_alt_target_receipt_provenance as alt_receipts
 import alfa_dna_pre_cap_receipts as dna_pre_cap
 import alfa_funded_pre_cap_receipt as funded_pre_cap
+import alfa_target_pre_ref_receipts as target_pre_ref
 import alfa_relative_research as relative_research
 import alfa_alt_trend_research as alt_trend
 import alfa_alt_trend_pilot as alt_trend_pilot
@@ -1703,6 +1704,9 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
             for c in targets:
                 if use_dna:c=dna.tag(c)
                 c=gate.apply_ttl(c)
+                target_source_ref=None
+                if private_policy is None:
+                    target_source_ref=target_pre_ref.record_before(audit,audit_id,rawc,c,book,candidate_book,cap,replaceable,state['instruments'],now)
                 # Each structural variant is sized on its actual target; no stretching SL.
                 z=size(c,{'_v168_asof':now,'_v167_slots':[]},cap,research=True)
                 option=dict(route=c['v167_route'],rr=c['rr'],tp=c['tp'],entry=c['entry'],stop=c['stop'],side=c['side'],order_type=c['order_type'],band=c.get('v168_tp_band'),barriers=c.get('v168_barrier_count',0),barrier_levels=c.get('v1684_barrier_levels',[])[:20],entry_zone=c.get('v1686_zone'),target_zone=c.get('v1686_target_zone'),target_kind=c.get('target_kind'),projection=c.get('v1688_projection'),stop_pct=100*c['risk']/c['entry'],research_only=name in RESEARCH_ROUTES,eligible=False,money_ok=False)
@@ -1710,6 +1714,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
                 d['target_options'].append(option)
                 audit.target(audit_id,c,option)
                 if private_policy is None:
+                    if target_source_ref is not None:target_pre_ref.bind_target(audit,c,target_source_ref)
                     market_receipts.target(audit,c)
                     alt_receipts.target(audit,c)
                 # Learn on economically rejected, but structurally and contract-valid, ideas.
