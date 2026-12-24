@@ -1,0 +1,16 @@
+name: ALFA OFF ALT horizon evidence CI
+on:
+  pull_request:
+    paths:
+      - 'ops/research_alt_horizon/**'
+      - '.github/workflows/alfa-alt-horizon-off-ci.yml'
+permissions:
+  contents: read
+jobs:
+  focused-offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+      - name: Focused causal natural target historical evidence checks
+        run: node --test ops/research_alt_horizon/alfa_alt_natural_horizon_off.test.js
