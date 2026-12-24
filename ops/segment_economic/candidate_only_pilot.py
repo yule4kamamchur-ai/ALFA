@@ -15,22 +15,30 @@ OLD_SOURCE='52414d3bc4078d23f4a5a5e2cba3fc7c82fe4715'
 VERSION='ALFA_CANDIDATE_ONLY_PILOT_V1'
 PRIVATE_REPO_ID=1505167913
 PREFIX='decision-observation/v2/candidate-only/'
+PUBLIC_REPO_ID=1503999681
+PUBLIC_WORKFLOW_ID=461041859
+PUBLIC_WORKFLOW_PATH='.github/workflows/alfa-paper.yml'
 def require(x):e.ok(x,'HOLD_CANDIDATE_ONLY_PILOT')
 @dataclass(frozen=True,repr=False)
 class Pin:
     # Supplied only from protected independent authorization, not stage/input.
     old_head:str;old_control:str;old_source:str;old_clock:int;old_lifetime:tuple
     old_seal:str;build:str;run:int;nonce:str;expires_unix:int;repository_id:int;installation_id:int;actor_id:int
+    # Zero is the existing tag mode; positive selects an explicitly distinct permit.
+    permit_run_number:int=0
     def validate(self):
         require(self.old_head==BASELINE and self.old_source==OLD_SOURCE and
                 e.oid(self.old_control,40) and e.exact_pos(self.old_clock) and
                 type(self.old_lifetime) is tuple and len(self.old_lifetime)==2 and all(e.exact_pos(v) for v in self.old_lifetime) and
-                e.oid(self.old_seal,64) and e.oid(self.build,40) and e.exact_pos(self.run) and e.oid(self.nonce,64) and e.exact_pos(self.expires_unix) and type(self.repository_id) is int and self.repository_id==PRIVATE_REPO_ID and e.exact_pos(self.installation_id) and e.exact_pos(self.actor_id))
+                e.oid(self.old_seal,64) and e.oid(self.build,40) and e.exact_pos(self.run) and e.oid(self.nonce,64) and e.exact_pos(self.expires_unix) and type(self.repository_id) is int and self.repository_id==PRIVATE_REPO_ID and e.exact_pos(self.installation_id) and e.exact_pos(self.actor_id) and
+                type(self.permit_run_number) is int and 0<=self.permit_run_number<2**53)
     def commitment(self):
         self.validate()
         # The protected approval identity is independent of any run ID, which
         # does not exist until dispatch. Same nonce cannot mint a second lane.
-        return e.h([VERSION,'OWNER_AUTH',286479969,1503999681,self.repository_id,self.installation_id,self.actor_id,self.old_head,self.old_control,self.old_source,self.old_clock,list(self.old_lifetime),self.old_seal,self.build,self.nonce,self.expires_unix])
+        base=[VERSION,'OWNER_AUTH',286479969,PUBLIC_REPO_ID,self.repository_id,self.installation_id,self.actor_id,self.old_head,self.old_control,self.old_source,self.old_clock,list(self.old_lifetime),self.old_seal,self.build,self.nonce,self.expires_unix]
+        if self.permit_run_number:base+=['RUN_NUMBER_ONCE_V1',PUBLIC_WORKFLOW_ID,PUBLIC_WORKFLOW_PATH,self.permit_run_number]
+        return e.h(base)
     def run_commitment(self,source_commit):
         require(e.oid(source_commit,40))
         return e.h([VERSION,'RUN_SOURCE',self.commitment(),self.run,source_commit])

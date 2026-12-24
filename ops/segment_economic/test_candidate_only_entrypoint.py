@@ -29,10 +29,11 @@ class Tests(unittest.TestCase):
             def exists(self):return False
         for wanted in (True,False):
             with patch.dict(os.environ,{**v,'ALFA_CANDIDATE_ONLY_CAPTURE':'true' if wanted else 'false'},clear=True),patch.object(c.src,'scope',return_value=(Root(),'state',None)),patch.object(c.src,'profile',return_value=i),patch.object(c.src,'run_one') as run,patch.object(c.e,'capture_one',return_value=SimpleNamespace(stage=b'x')) as cap,patch.object(c.src,'save_once') as save:
-                c.scan()
                 if wanted:
-                    cap.assert_called_once_with(run,('state',),{},i,observer=c.observe_one_v2);run.assert_not_called();save.assert_called_once_with(b'x')
-                else:run.assert_called_once_with('state');cap.assert_not_called();save.assert_not_called()
+                    c.scan();cap.assert_called_once_with(run,('state',),{},i,observer=c.observe_one_v2);run.assert_not_called();save.assert_called_once_with(b'x')
+                else:
+                    with self.assertRaises(e.Hold):c.scan()
+                    run.assert_not_called();cap.assert_not_called();save.assert_not_called()
     def test_public_rule_missing_bypass_or_delete_hold(self):
         rule=dict(id=123,target='tag',enforcement='active',bypass_actors=[],conditions={'ref_name':{'include':['refs/tags/alfa-v2-once-*'],'exclude':[]}},rules=[{'type':'deletion'},{'type':'update'}])
         c.tag_policy({'PUBLIC_SOURCE_READ_TOKEN':'fixture'},123,lambda url,headers:rule)
@@ -49,7 +50,78 @@ class Tests(unittest.TestCase):
         self.assertIn('scan_once.py "${source_args[@]}"',w)
         self.assertIn('!inputs.candidate_only_v2 && inputs.persist',w)
         self.assertEqual(w.count('uses: actions/create-github-app-token@29824'),2)
-        self.assertEqual(w.count('ALFA_CANDIDATE_ONLY_PINS:'),1)
-        self.assertNotIn('ALFA_CANDIDATE_ONLY_PINS:',w.split('Attach one private candidate-only receipt',1)[0])
+        self.assertEqual(w.count('ALFA_CANDIDATE_ONLY_PINS:'),2)
+        pre=w.split('id: candidate_permit',1)[1].split('      - name: Restore',1)[0]
+        self.assertNotIn('continue-on-error',pre)
+        self.assertIn('ALFA_CANDIDATE_ONLY_PINS: ${{ secrets.ALFA_CANDIDATE_ONLY_PINS }}',pre)
+        self.assertIn('candidate_only_entrypoint.py preflight',pre)
+        self.assertNotIn('ALFA_CANDIDATE_ONLY_PINS:',w.split('      - name: Restore',1)[1].split('Attach one private candidate-only receipt',1)[0])
+        self.assertEqual(w.count("steps.candidate_permit.outcome == 'success'"),5)
+        self.assertLess(w.index('id: candidate_permit'),w.index('id: restore'))
+        self.assertIn('[[ "$ALFA_CANDIDATE_ONLY_CAPTURE" == true && "$ALFA_NEW_LEDGER" == false ]]',w)
         self.assertEqual(w.count('candidate_only_entrypoint.py publish'),1)
+
+"""Focused regressions for exact optional run-number permit; no live API calls."""
+import json,time,unittest
+from dataclasses import replace
+from unittest.mock import patch
+import candidate_only_entrypoint as ce,candidate_only_pilot as p,candidate_only_host as h,economic_source as e
+
+class NumberPermit(unittest.TestCase):
+    def setUp(self):
+        self.env,self.ident,self.base=env()
+        self.pin=replace(self.base,permit_run_number=34567,expires_unix=int(time.time())+300)
+        self.doc=json.loads(raw_pin(self.pin))
+        self.doc.pop('public_ruleset_id')
+        self.doc.update(permit_mode='RUN_NUMBER_ONCE_V1',permit_run_number=self.pin.permit_run_number,
+                        permit_workflow_id=p.PUBLIC_WORKFLOW_ID,permit_workflow_path=p.PUBLIC_WORKFLOW_PATH)
+        self.env.update(ALFA_CANDIDATE_ONLY_PINS=e.encoded(self.doc).decode(),PUBLIC_SOURCE_READ_TOKEN='fixture',
+                        GITHUB_RUN_NUMBER=str(self.pin.permit_run_number),GITHUB_RUN_ID=str(self.pin.run))
+        self.run=dict(id=self.pin.run,workflow_id=p.PUBLIC_WORKFLOW_ID,run_number=self.pin.permit_run_number,run_attempt=1,
+                      repository={'id':p.PUBLIC_REPO_ID},head_repository={'id':p.PUBLIC_REPO_ID},actor={'id':h.OWNER},
+                      triggering_actor={'id':h.OWNER},event='workflow_dispatch',head_branch='main',
+                      path=p.PUBLIC_WORKFLOW_PATH,head_sha=self.pin.build,status='in_progress',conclusion=None)
+    def test_exact_schema_and_domain_separation(self):
+        self.assertEqual(ce.exact_pin(self.env['ALFA_CANDIDATE_ONLY_PINS'],self.ident),(self.pin,self.pin.commitment(),None))
+        self.assertNotEqual(self.pin.commitment(),replace(self.pin,permit_run_number=0).commitment())
+        self.assertNotEqual(self.pin.commitment(),replace(self.pin,permit_run_number=self.pin.permit_run_number+1).commitment())
+        # Run ID can only be selected by unique reserved run number, and is subsequently bound to the signed source.
+        for change in ({'permit_run_number':True},{'permit_run_number':0},{'permit_run_number':'34567'},
+                       {'permit_workflow_id':True},{'permit_workflow_id':p.PUBLIC_WORKFLOW_ID+1},
+                       {'permit_workflow_path':'.github/workflows/other.yml'},{'permit_mode':'TAG'},
+                       {'public_ruleset_id':123},{'authorization_sha256':'0'*64}):
+            with self.subTest(change=change),self.assertRaises(e.Hold):
+                ce.exact_pin(e.encoded(dict(self.doc,**change)).decode(),self.ident)
+        d=self.doc.copy();del d['permit_workflow_id']
+        with self.assertRaises(e.Hold):ce.exact_pin(e.encoded(d).decode(),self.ident)
+    def test_live_run_strict_identity(self):
+        self.assertTrue(h.verify_number_run(self.pin,self.run))
+        for change in ({'id':True},{'id':self.pin.run+1},{'run_number':self.pin.permit_run_number+1},
+                       {'run_number':str(self.pin.permit_run_number)},{'workflow_id':p.PUBLIC_WORKFLOW_ID+1},
+                       {'run_attempt':True},{'run_attempt':2},{'head_sha':'0'*40},{'head_branch':'other'},
+                       {'repository':{'id':True}},{'head_repository':{'id':1}},{'actor':{'id':1}},
+                       {'triggering_actor':{'id':1}},{'path':'other'},{'event':'schedule'},
+                       {'status':'completed'},{'conclusion':'success'}):
+            with self.subTest(change=change),self.assertRaises(e.Hold):h.verify_number_run(self.pin,dict(self.run,**change))
+        d=self.run.copy();del d['triggering_actor']
+        with self.assertRaises(e.Hold):h.verify_number_run(self.pin,d)
+    def test_preflight_before_any_private_work_and_deny_consumed_number(self):
+        real_policy=ce.permit_policy
+        with patch.object(ce.src,'profile',return_value=self.ident),patch.object(ce,'permit_policy',side_effect=lambda env,pin,rid:real_policy(env,pin,rid,fetch=lambda *a,**k:self.run)):
+            self.assertTrue(ce.preflight(self.env))
+        for change in ({'GITHUB_RUN_NUMBER':str(self.pin.permit_run_number+1)},{'GITHUB_RUN_NUMBER':'034567'},{'GITHUB_RUN_ID':str(self.pin.run+1)}):
+            with self.subTest(change=change),self.assertRaises(e.Hold):
+                ce.permit_policy(dict(self.env,**change),self.pin,None,fetch=lambda *a,**k:self.run)
+        self.assertTrue(ce.permit_policy(self.env,self.pin,None,fetch=lambda *a,**k:self.run))
+        with self.assertRaises(e.Hold):
+            ce.permit_policy(self.env,replace(self.pin,expires_unix=int(time.time())-1),None,fetch=lambda *a,**k:self.run)
+        with self.assertRaises(e.Hold):ce.permit_policy(self.env,self.pin,123,fetch=lambda *a,**k:self.run)
+    def test_independent_completed_readback_does_not_authorize_retry(self):
+        done=dict(self.run,status='completed',conclusion='success')
+        self.assertTrue(ce.permit_policy(self.env,self.pin,None,completed=True,fetch=lambda *a,**k:done))
+        with self.assertRaises(e.Hold):ce.permit_policy(self.env,self.pin,None,completed=True,fetch=lambda *a,**k:dict(done,run_attempt=2))
+        with self.assertRaises(e.Hold):ce.permit_policy(self.env,self.pin,None,completed=True,fetch=lambda *a,**k:dict(done,conclusion='failure'))
+        with self.assertRaises(e.Hold):ce.permit_policy(self.env,self.pin,None,completed=True,fetch=lambda *a,**k:None)
+        with self.assertRaises(e.Hold):ce.permit_policy(self.env,self.pin,None,fetch=lambda *a,**k:done)
+
 if __name__=='__main__':unittest.main()

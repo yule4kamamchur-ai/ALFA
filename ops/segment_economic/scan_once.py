@@ -6,14 +6,8 @@ sys.path[:0]=[str(HERE),str(HERE.parents[1])]
 def main():
     # Choose the function before calling it; NEVER catch/retry an exception from a running scanner.
     if sys.argv[1:]==['candidate-only-v2']:
-        # Choose before invoking primary. An optional private observer import
-        # failure is primary-only, never legacy capture or a scanner retry.
-        try:from candidate_only_entrypoint import scan as run
-        except Exception:
-            from ops.alfa_shadow_transport import scope
-            from alfa_runtime import run_one
-            _,state_root,_=scope()
-            def run():return run_one(state_root)
+        # Explicit owner candidate lane fails closed: no normal scanner fallback.
+        from candidate_only_entrypoint import scan as run
         return run()
     if sys.argv[1:]:raise SystemExit(2)
     from ops.alfa_shadow_transport import scan as fallback

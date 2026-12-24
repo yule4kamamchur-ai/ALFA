@@ -89,7 +89,7 @@ def verify(env=os.environ):
     ident=dict(repo_id=1503999681,repo=e.REPO,ref=e.MAIN,workflow=e.REPO+'/.github/workflows/alfa-paper.yml@'+e.MAIN,
          build=env['CANDIDATE_VERIFY_REVIEWED_BUILD'],run=int(run_text),attempt=1)
     pin,approved,rid=ce.exact_pin(env['ALFA_CANDIDATE_ONLY_PINS'],ident)
-    ce.tag_policy(env,rid)
+    ce.permit_policy(env,pin,rid,completed=True)
     cfg=ep.sink.f.exact_config(env['ALFA_SEGMENT_EPOCH_PINS'])
     req(cfg['installation_id']==pin.installation_id and cfg['bot_id']==pin.actor_id and env.get('WITNESS_INSTALLATION_ID')==str(pin.installation_id))
     g,old=ce.old_reader(env,pin);h.check_old(pin,old())
