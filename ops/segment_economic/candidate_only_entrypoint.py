@@ -74,10 +74,12 @@ def preflight(env=os.environ):
     e.ok(0<pin.expires_unix-time.time()<=7200,'HOLD_CANDIDATE_AUTH')
     permit_policy(env,pin,rid)
     return True
-def old_reader(env,pin):
+def old_reader(env,pin,*,reviewed_reader_build=None):
     # Never use/change old writer approval. This is only a local read-only pin
     # to the current reviewed code exactly as the independent verify-only lane.
-    rd={**env,'ALFA_ECONOMIC_APPROVED_BUILD':pin.build,'ALFA_SHADOW_ECONOMIC_MODE':'CONTINUOUS'}
+    build=pin.build if reviewed_reader_build is None else reviewed_reader_build
+    e.ok(e.oid(build,40) and build==env.get('GITHUB_SHA')==env.get('GITHUB_WORKFLOW_SHA'),'HOLD_CANDIDATE_READ_BUILD')
+    rd={**env,'ALFA_ECONOMIC_APPROVED_BUILD':build,'ALFA_SHADOW_ECONOMIC_MODE':'CONTINUOUS'}
     g=epoch.connect(rd,'readonly')
     e.ok(g.s.repository_id==pin.repository_id and g.s.installation_id==pin.installation_id and g.s.actor_id==pin.actor_id,'HOLD_CANDIDATE_APP_PIN')
     checked=False
