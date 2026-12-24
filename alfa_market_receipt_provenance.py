@@ -581,9 +581,10 @@ class PrivateStageWitness:
     Preserve the legacy per-symbol ticker entries; new schema explicitly names
     the bar receipt envelope. No private data enters primary state or log.
     """
-    def __init__(self, observer, ticker_witness=None):
+    def __init__(self, observer, ticker_witness=None, *, funding_scope=None):
         self.observer = observer
         self.ticker_witness = ticker_witness
+        self.funding_scope = funding_scope
     def annotate(self, feed, state):
         try:
             ticker = self.ticker_witness.annotate(feed,state) if self.ticker_witness else {}
@@ -595,9 +596,25 @@ class PrivateStageWitness:
             alt = alt_seal(self.observer,receipt)
         except Exception:
             alt = None
-        return {**ticker, "bar_receipts_v1":receipt, **({"alt_target_receipts_v1":alt} if alt is not None else {})}
+        try:
+            from alfa_dna_pre_cap_receipts import seal as dna_seal
+            dna = dna_seal(self.observer,receipt,feed[0][1] if len(feed)==1 else None)
+        except Exception:
+            dna = None
+        funded = linkage = None
+        if getattr(self.observer,"dna_pre_cap_enabled",False) is True:
+            try:
+                from alfa_funded_pre_cap_receipt import seal_funding
+                from alfa_dna_pre_cap_join import link
+                funded = seal_funding(self.funding_scope)
+                linkage = link(dna,funded)
+            except Exception:
+                linkage = {"version":"ALFA_PRIVATE_DNA_PRE_CAP_LINKAGE_V1","status":"UNKNOWN","reason":"FUNDED_LINKAGE_UNKNOWN"}
+        return {**ticker, "bar_receipts_v1":receipt, **({"alt_target_receipts_v1":alt} if alt is not None else {}),
+                **({"dna_pre_cap_v1":dna} if dna is not None else {}),
+                **({"dna_funded_pre_cap_v1":funded,"dna_pre_cap_join_v1":linkage} if linkage is not None else {})}
 
-def capture_stage(capture_one, runner, args, kwargs, ident, *, ticker_witness=None, **capture_options):
+def capture_stage(capture_one, runner, args, kwargs, ident, *, ticker_witness=None, dna_pre_cap_enabled=False, **capture_options):
     """Explicit private integration adapter; not called by default or any scheduler.
     The caller still owns exact source authentication/allowlist and custody.
     Never retry a primary runner if it has been called.
@@ -605,15 +622,30 @@ def capture_stage(capture_one, runner, args, kwargs, ident, *, ticker_witness=No
     try:
         ctx = capture(ident["build"], ident["run"])
         obs = ctx.__enter__()
+        obs.dna_pre_cap_enabled = dna_pre_cap_enabled is True
     except Exception:
         return capture_one(runner,args,kwargs,ident,market_witness=ticker_witness,**capture_options)
+    funding_ctx = funding_scope = None
     try:
-        return capture_one(runner,args,kwargs,ident,market_witness=PrivateStageWitness(obs,ticker_witness),**capture_options)
+        if dna_pre_cap_enabled is True:
+            try:
+                from alfa_funded_pre_cap_receipt import capture_funding
+                funding_ctx = capture_funding()
+                funding_scope = funding_ctx.__enter__()
+            except Exception:
+                funding_ctx = funding_scope = None
+        return capture_one(runner,args,kwargs,ident,market_witness=PrivateStageWitness(obs,ticker_witness,funding_scope=funding_scope),**capture_options)
     finally:
-        ctx.__exit__(None,None,None)
+        try:
+            if funding_ctx is not None:
+                funding_ctx.__exit__(None,None,None)
+        except Exception:
+            pass
+        finally:
+            ctx.__exit__(None,None,None)
 
 def capture_native_v2(runner, args, kwargs, ident, *, enabled=False,
-                      ticker_witness=None, typed_fetch=None):
+                      ticker_witness=None, typed_fetch=None, dna_pre_cap_enabled=False):
     """Nonproduction integration callable for the existing native V2 host.
     The audited source host owns permit, profile, private write/readback and
     archive limits; this callable cannot authorize them. No CLI or scheduler.
@@ -626,4 +658,4 @@ def capture_native_v2(runner, args, kwargs, ident, *, enabled=False,
     opts = dict(observer=observe_one_v2,typed_fetch=typed_fetch)
     if enabled is not True or not economic.legal_identity(ident):
         return economic.capture_one(runner,args,kwargs,ident,market_witness=ticker_witness,**opts)
-    return capture_stage(economic.capture_one,runner,args,kwargs,ident,ticker_witness=ticker_witness,**opts)
+    return capture_stage(economic.capture_one,runner,args,kwargs,ident,ticker_witness=ticker_witness,dna_pre_cap_enabled=dna_pre_cap_enabled,**opts)
