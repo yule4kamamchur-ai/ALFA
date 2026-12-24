@@ -28,6 +28,22 @@ def ref(base,name,token,fetch=src.once):
     q=fetch('https://api.github.com'+h.ref_path(base,name),headers={'Authorization':'Bearer '+token})
     req(type(q) is list and len(q)==1 and q[0].get('ref')==name and q[0].get('object',{}).get('type')=='commit' and e.oid(q[0]['object'].get('sha'),40))
     return q[0]['object']['sha']
+def optional_ref(base,name,token,fetch=src.once):
+    """Authenticated exact matching-ref lookup for explicitly optional refs.
+
+    An actual empty provider list alone means absence. Never reinterpret a
+    failed request, 404, malformed/prefix-matching or duplicate ref as absent.
+    Required-present ref() above remains unchanged.
+    """
+    q=fetch('https://api.github.com'+h.ref_path(base,name),headers={'Authorization':'Bearer '+token})
+    req(type(q) is list and len(q)<=1)
+    if not q:return None
+    x=q[0]
+    req(type(x) is dict and x.get('ref')==name and type(x.get('object')) is dict and
+        x['object'].get('type')=='commit' and e.oid(x['object'].get('sha'),40))
+    return x['object']['sha']
+
+
 def raw_state(source,env,commit,fetch=src.once,*,raw_get=None):
     # Exact immutable public Git tree binds state AND memory blob; no second
     # download of large memory. Original signed writer already checked memory
