@@ -9,6 +9,7 @@ on:
       - 'ops/segment_economic/candidate_staged_source.py'
       - '.github/workflows/alfa-paper.yml'
       - 'ops/research_dna_pre_cap/test_candidate_target_pre_ref_wiring.py'
+      - 'ops/research_dna_pre_cap/test_target_pre_ref_failure_diagnostic.py'
       - '.github/workflows/alfa-target-pre-ref-off-ci.yml'
 permissions:
   contents: read
@@ -24,4 +25,6 @@ jobs:
       - name: Source-only target wiring, lineage and bounds
         env:
           PYTHONDONTWRITEBYTECODE: '1'
-        run: python3 -B ops/research_dna_pre_cap/test_candidate_target_pre_ref_wiring.py
+        run: |
+          python3 -B ops/research_dna_pre_cap/test_candidate_target_pre_ref_wiring.py
+          python3 -B ops/research_dna_pre_cap/test_target_pre_ref_failure_diagnostic.py
