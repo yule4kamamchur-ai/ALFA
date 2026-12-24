@@ -142,7 +142,11 @@ def publish(env=os.environ):
     rd=readonly_env(env);permit,scope,rid,n=r.load_lane(rd,int(time.time()))
     p.exact(env['ALFA_ECONOMIC_APPROVED_BUILD'],permit['build'])
     p.exact(env['ACTUAL_PUBLIC_PERSIST_OUTCOME'],'success')
-    p.need(env.get('ALFA_CANDIDATE_BOUNDED_MODE')=='true' and env.get('ALFA_CANDIDATE_ONLY_CAPTURE')=='true')
+    if p.is_auto(permit):
+        p.exact(env.get('ALFA_CANDIDATE_AUTO_MODE'),'true')
+        p.exact(env.get('ALFA_CANDIDATE_AUTO_CAPTURE'),'true')
+    else:
+        p.need(env.get('ALFA_CANDIDATE_BOUNDED_MODE')=='true' and env.get('ALFA_CANDIDATE_ONLY_CAPTURE')=='true')
     p.need(env.get('WRITER_INSTALLATION_ID')==env.get('WITNESS_INSTALLATION_ID'))
     ep.pin_oidc_wheel(env)
     frame,source=src.read_verified_current()

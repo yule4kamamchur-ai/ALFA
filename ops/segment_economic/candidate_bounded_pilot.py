@@ -25,6 +25,7 @@ GEN_READER_JOB = 159212395967
 GEN_STEP = 'Confirm one private candidate receipt and original completed native run, no write'
 BASELINE = 'fa9a9df98a8b6b3a64f424c8581529c1d92ba6a9'
 VERSION = 'ALFA_CANDIDATE_BOUNDED_SUCCESSOR_V1'
+AUTO = 'ALFA_CANDIDATE_AUTO_WORKFLOW_RUN_V1'
 ACK_PREFIX = VERSION + ' ACK '
 class Hold(ValueError):
     pass
@@ -68,18 +69,37 @@ def tip(t):
 def tip_commitment(t):
     return h([VERSION,'tip',tip(t)])
 
-def run(r, *, run_id, number, build, workflow, path, completed):
+def is_auto(permit):
+    return type(permit) is dict and permit.get('mode')==AUTO
+
+def run(r, *, run_id, number, build, workflow, path, completed, event='workflow_dispatch'):
     # Normalized actual GitHub REST metadata; timestamps are UTC epoch seconds.
     obj(r,'id number build workflow path repo head_repo actor trigger attempt event branch status conclusion created updated')
     for k in ('id','number','workflow','repo','head_repo','actor','trigger','attempt','created','updated'):
         num(r[k])
     for k,v in dict(id=run_id,number=number,build=build,workflow=workflow,path=path,
                     repo=REPO,head_repo=REPO,actor=OWNER,trigger=OWNER,attempt=1,
-                    event='workflow_dispatch',branch='main').items():
+                    event=event,branch='main').items():
         exact(r[k],v)
     exact(r['status'],'completed' if completed else 'in_progress')
     exact(r['conclusion'],'success' if completed else None)
     need(r['created'] <= r['updated'])
+
+def verifier_run(row,permit,*,completed,source_run=None,source_number=None):
+    # AUTO workflow_run actor must be independently REST-confirmed owner, not
+    # an assumed service actor. A different provider actor is fail-closed.
+    if is_auto(permit):
+        exact(permit['verifier_path'],'.github/workflows/alfa-candidate-bounded-auto-verify.yml')
+        exact(permit['verifier_step'],'Read private receipt')
+        d=dict(row)
+        source_id=num(d.pop('auto_source_run'));number=num(d.pop('auto_source_number'))
+        if source_run is not None:exact(source_id,source_run)
+        if source_number is not None:exact(number,source_number)
+        event='workflow_run'
+    else:
+        d=row;event='workflow_dispatch'
+    run(d,run_id=num(d['id']),number=num(d['number']),build=permit['build'],
+        workflow=permit['verifier_workflow'],path=permit['verifier_path'],completed=completed,event=event)
 
 def check_job(j,r,*,step,job_id=None):
     obj(j,'id run_id attempt build name status conclusion started completed steps')
@@ -123,7 +143,7 @@ def _plan(permit, protected_digest, current_listing, genesis, history, private_c
     compare is independently read Git compare on prior verified source and
     current source parent, not a substitute for continuity of economic data.
     """
-    obj(permit,'repo workflow path build owner attempt first_number expiry genesis_tip_commitment genesis_ack verifier_workflow verifier_path verifier_step')
+    obj(permit,'repo workflow path build owner attempt first_number expiry genesis_tip_commitment genesis_ack verifier_workflow verifier_path verifier_step'+(' mode' if is_auto(permit) else ''))
     for k,v in dict(repo=REPO,workflow=WORKFLOW,path=PATH,owner=OWNER,attempt=1).items():
         exact(permit[k],v)
     n=num(permit['first_number']); expiry=num(permit['expiry']); num(now)
@@ -168,8 +188,7 @@ def _plan(permit, protected_digest, current_listing, genesis, history, private_c
             need(t[key] not in objects)
             objects.add(t[key])
         v=x['verifier']
-        run(v,run_id=num(v['id']),number=num(v['number']),build=build,
-            workflow=permit['verifier_workflow'],path=permit['verifier_path'],completed=True)
+        verifier_run(v,permit,completed=True,source_run=source['id'],source_number=source['number'])
         need(source['id'] not in seen and v['id'] not in seen and source['id']!=v['id'])
         seen.update((source['id'],v['id']))
         check_job(x['job'],v,step=permit['verifier_step'])

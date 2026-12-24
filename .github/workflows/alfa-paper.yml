@@ -87,7 +87,22 @@ jobs:
         env:
           ALFA_SHADOW_SINK_TOKEN: ${{ secrets.ALFA_SOLO_CANARY_SINK_TOKEN }}
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -m ops.alfa_shadow_transport prepare
+      - name: Optional AUTO bounded private preflight (never blocks primary)
+        id: auto_permit
+        if: ${{ success() && !inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_CANDIDATE_AUTO_PREFILTER == 'true' && vars.ALFA_CANDIDATE_AUTO_FILTER_BUILD == github.sha && contains(vars.ALFA_CANDIDATE_AUTO_RUN_NUMBERS, format(',{0},', github.run_number)) && vars.ALFA_CANDIDATE_AUTO_ENABLED == 'true' && vars.ALFA_CANDIDATE_AUTO_APPROVED_BUILD == github.sha && vars.ALFA_CANDIDATE_BOUNDED_MODE != 'true' && steps.shadow_prepare.outcome != 'success' && !(vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS')) }}
+        continue-on-error: true
+        env:
+          ALFA_CANDIDATE_AUTO_MODE: 'true'
+          ALFA_CANDIDATE_AUTO_APPROVED_BUILD: ${{ vars.ALFA_CANDIDATE_AUTO_APPROVED_BUILD }}
+          ALFA_CANDIDATE_BOUNDED_READ_ONLY: 'true'
+          ALFA_CANDIDATE_BOUNDED_PERMIT: ${{ secrets.ALFA_CANDIDATE_AUTO_PERMIT }}
+          ALFA_CANDIDATE_BOUNDED_DIGEST: ${{ secrets.ALFA_CANDIDATE_AUTO_DIGEST }}
+          ALFA_CANDIDATE_ONLY_SOURCE_RUN_ID: ${{ secrets.ALFA_CANDIDATE_ONLY_SOURCE_RUN_ID }}
+          ALFA_CANDIDATE_ONLY_ACK: ${{ secrets.ALFA_CANDIDATE_ONLY_ACK }}
+          PUBLIC_SOURCE_READ_TOKEN: ${{ github.token }}
+        run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL timeout 12s python3 -I -B ops/segment_economic/candidate_bounded_auto.py preflight
       - name: Run exactly one PAPER cycle using public GET data
+        id: paper_scan
         env:
           # Off until the reviewed release is explicitly activated. No new scheduler.
           ALFA_PAPER_CAT_A_GUARDS: ${{ vars.ALFA_PAPER_CAT_A_GUARDS == 'true' && 'true' || 'false' }}
@@ -96,6 +111,8 @@ jobs:
           ALFA_AUDITED_NEW_SEGMENT_CAPTURE: ${{ !inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS') }}
           ALFA_RESET_PRIOR_RUNTIME_SHA: ${{ steps.restore.outputs.runtime_sha }}
           ALFA_OWNER_SESSION_RESET_V2_APPROVED: ${{ inputs.reset_session_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected }}
+          ALFA_CANDIDATE_AUTO_CAPTURE: ${{ steps.auto_permit.outcome == 'success' && steps.auto_permit.outputs.eligible == 'true' }}
+          ALFA_CANDIDATE_AUTO_APPROVED_BUILD: ${{ vars.ALFA_CANDIDATE_AUTO_APPROVED_BUILD }}
           ALFA_CANDIDATE_ONLY_REQUESTED: ${{ inputs.candidate_only_v2 }}
           ALFA_CANDIDATE_ONLY_CAPTURE: ${{ inputs.candidate_only_v2 && steps.candidate_permit.outcome == 'success' && !inputs.reset_session_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && ((vars.ALFA_CANDIDATE_BOUNDED_MODE == 'true' && vars.ALFA_CANDIDATE_BOUNDED_APPROVED_BUILD == github.sha) || (vars.ALFA_CANDIDATE_BOUNDED_MODE != 'true' && vars.ALFA_CANDIDATE_ONLY_APPROVED_BUILD == github.sha)) }}
           ALFA_CANDIDATE_ONLY_APPROVED_BUILD: ${{ vars.ALFA_CANDIDATE_BOUNDED_MODE == 'true' && vars.ALFA_CANDIDATE_BOUNDED_APPROVED_BUILD || vars.ALFA_CANDIDATE_ONLY_APPROVED_BUILD }}
@@ -111,6 +128,8 @@ jobs:
           if [[ "$ALFA_OWNER_SESSION_RESET_V2_APPROVED" == true ]]; then
             [[ "$ALFA_NEW_LEDGER" == false ]]
             env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 alfa_runtime.py "${args[@]}"
+          elif [[ "$ALFA_CANDIDATE_AUTO_CAPTURE" == true && "$ALFA_NEW_LEDGER" == false ]]; then
+            env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -I -B ops/segment_economic/candidate_bounded_auto.py scan
           elif [[ ( "$ALFA_CANDIDATE_ONLY_CAPTURE" == true || "$ALFA_AUDITED_NEW_SEGMENT_CAPTURE" == true ) && "$ALFA_NEW_LEDGER" == false ]]; then
             source_args=()
             if [[ "$ALFA_CANDIDATE_ONLY_CAPTURE" == true ]]; then source_args+=(candidate-only-v2); fi
@@ -135,12 +154,12 @@ jobs:
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -m ops.alfa_shadow_transport publish
       - name: Prepare pinned source-verification library without private credentials
         id: economic_dep
-        if: ${{ success() && ((!inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS') && steps.paper_persist.outcome == 'success') || (inputs.candidate_only_v2 && steps.candidate_permit.outcome == 'success' && !inputs.reset_session_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && ((vars.ALFA_CANDIDATE_BOUNDED_MODE == 'true' && vars.ALFA_CANDIDATE_BOUNDED_APPROVED_BUILD == github.sha) || (vars.ALFA_CANDIDATE_BOUNDED_MODE != 'true' && vars.ALFA_CANDIDATE_ONLY_APPROVED_BUILD == github.sha)) && steps.paper_persist.outcome == 'success')) }}
+        if: ${{ success() && ((!inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS') && steps.paper_persist.outcome == 'success') || (inputs.candidate_only_v2 && steps.candidate_permit.outcome == 'success' && !inputs.reset_session_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && ((vars.ALFA_CANDIDATE_BOUNDED_MODE == 'true' && vars.ALFA_CANDIDATE_BOUNDED_APPROVED_BUILD == github.sha) || (vars.ALFA_CANDIDATE_BOUNDED_MODE != 'true' && vars.ALFA_CANDIDATE_ONLY_APPROVED_BUILD == github.sha)) && steps.paper_persist.outcome == 'success') || (steps.auto_permit.outcome == 'success' && steps.auto_permit.outputs.eligible == 'true' && steps.paper_scan.outcome == 'success' && steps.paper_scan.outputs.stage_ready == 'true' && steps.paper_persist.outcome == 'success')) }}
         continue-on-error: true
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash ops/segment_economic/prepare-pyjwt.sh
       - name: Scoped private shadow_writer
         id: shadow_writer
-        if: ${{ success() && ((!inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS') && steps.paper_persist.outcome == 'success' && steps.economic_dep.outcome == 'success') || (inputs.candidate_only_v2 && steps.candidate_permit.outcome == 'success' && !inputs.reset_session_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && ((vars.ALFA_CANDIDATE_BOUNDED_MODE == 'true' && vars.ALFA_CANDIDATE_BOUNDED_APPROVED_BUILD == github.sha) || (vars.ALFA_CANDIDATE_BOUNDED_MODE != 'true' && vars.ALFA_CANDIDATE_ONLY_APPROVED_BUILD == github.sha)) && steps.paper_persist.outcome == 'success' && steps.economic_dep.outcome == 'success')) }}
+        if: ${{ success() && ((!inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS') && steps.paper_persist.outcome == 'success' && steps.economic_dep.outcome == 'success') || (inputs.candidate_only_v2 && steps.candidate_permit.outcome == 'success' && !inputs.reset_session_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && ((vars.ALFA_CANDIDATE_BOUNDED_MODE == 'true' && vars.ALFA_CANDIDATE_BOUNDED_APPROVED_BUILD == github.sha) || (vars.ALFA_CANDIDATE_BOUNDED_MODE != 'true' && vars.ALFA_CANDIDATE_ONLY_APPROVED_BUILD == github.sha)) && steps.paper_persist.outcome == 'success' && steps.economic_dep.outcome == 'success') || (steps.auto_permit.outcome == 'success' && steps.auto_permit.outputs.eligible == 'true' && steps.paper_scan.outcome == 'success' && steps.paper_scan.outputs.stage_ready == 'true' && steps.paper_persist.outcome == 'success' && steps.economic_dep.outcome == 'success')) }}
         continue-on-error: true
         uses: actions/create-github-app-token@29824e69f54612133e76f7eaac726eef6c875baf
         with:
@@ -151,7 +170,7 @@ jobs:
           permission-contents: write
       - name: Scoped private shadow_witness
         id: shadow_witness
-        if: ${{ success() && ((!inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS') && steps.paper_persist.outcome == 'success' && steps.economic_dep.outcome == 'success') || (inputs.candidate_only_v2 && steps.candidate_permit.outcome == 'success' && !inputs.reset_session_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && ((vars.ALFA_CANDIDATE_BOUNDED_MODE == 'true' && vars.ALFA_CANDIDATE_BOUNDED_APPROVED_BUILD == github.sha) || (vars.ALFA_CANDIDATE_BOUNDED_MODE != 'true' && vars.ALFA_CANDIDATE_ONLY_APPROVED_BUILD == github.sha)) && steps.paper_persist.outcome == 'success' && steps.economic_dep.outcome == 'success')) }}
+        if: ${{ success() && ((!inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS') && steps.paper_persist.outcome == 'success' && steps.economic_dep.outcome == 'success') || (inputs.candidate_only_v2 && steps.candidate_permit.outcome == 'success' && !inputs.reset_session_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && ((vars.ALFA_CANDIDATE_BOUNDED_MODE == 'true' && vars.ALFA_CANDIDATE_BOUNDED_APPROVED_BUILD == github.sha) || (vars.ALFA_CANDIDATE_BOUNDED_MODE != 'true' && vars.ALFA_CANDIDATE_ONLY_APPROVED_BUILD == github.sha)) && steps.paper_persist.outcome == 'success' && steps.economic_dep.outcome == 'success') || (steps.auto_permit.outcome == 'success' && steps.auto_permit.outputs.eligible == 'true' && steps.paper_scan.outcome == 'success' && steps.paper_scan.outputs.stage_ready == 'true' && steps.paper_persist.outcome == 'success' && steps.economic_dep.outcome == 'success')) }}
         continue-on-error: true
         uses: actions/create-github-app-token@29824e69f54612133e76f7eaac726eef6c875baf
         with:
@@ -206,6 +225,37 @@ jobs:
           else
             /usr/bin/python3 -I -B ops/segment_economic/candidate_only_entrypoint.py publish
           fi
+      - name: Attach AUTO bounded private source-only receipt after ordinary persist
+        id: auto_writer
+        if: ${{ success() && !inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && inputs.bootstrap == false && steps.auto_permit.outcome == 'success' && steps.auto_permit.outputs.eligible == 'true' && steps.paper_scan.outcome == 'success' && steps.paper_scan.outputs.stage_ready == 'true' && steps.paper_persist.outcome == 'success' && steps.economic_dep.outcome == 'success' && steps.shadow_writer.outcome == 'success' && steps.shadow_witness.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          ALFA_CANDIDATE_AUTO_MODE: 'true'
+          ALFA_CANDIDATE_AUTO_CAPTURE: 'true'
+          ALFA_CANDIDATE_AUTO_APPROVED_BUILD: ${{ vars.ALFA_CANDIDATE_AUTO_APPROVED_BUILD }}
+          ALFA_CANDIDATE_BOUNDED_READ_ONLY: 'true'
+          ALFA_CANDIDATE_BOUNDED_PERMIT: ${{ secrets.ALFA_CANDIDATE_AUTO_PERMIT }}
+          ALFA_CANDIDATE_BOUNDED_DIGEST: ${{ secrets.ALFA_CANDIDATE_AUTO_DIGEST }}
+          ALFA_CANDIDATE_AUTO_ORIGINAL_PINS: ${{ secrets.ALFA_CANDIDATE_ONLY_PINS }}
+          ALFA_CANDIDATE_ONLY_SOURCE_RUN_ID: ${{ secrets.ALFA_CANDIDATE_ONLY_SOURCE_RUN_ID }}
+          ALFA_CANDIDATE_ONLY_ACK: ${{ secrets.ALFA_CANDIDATE_ONLY_ACK }}
+          ALFA_SEGMENT_EPOCH_PINS: ${{ secrets.ALFA_SEGMENT_EPOCH_PINS }}
+          ALFA_ECONOMIC_GENESIS: ${{ secrets.ALFA_ECONOMIC_GENESIS }}
+          ALFA_ECONOMIC_CUTOVER: ${{ secrets.ALFA_ECONOMIC_CUTOVER }}
+          ALFA_ECONOMIC_APPROVED_BUILD: ${{ vars.ALFA_CANDIDATE_AUTO_APPROVED_BUILD }}
+          PRIVATE_WITNESS_TOKEN: ${{ steps.shadow_witness.outputs.token }}
+          WITNESS_INSTALLATION_ID: ${{ steps.shadow_witness.outputs.installation-id }}
+          PUBLIC_SOURCE_READ_TOKEN: ${{ github.token }}
+          PRIVATE_REF_TOKEN: ${{ steps.shadow_writer.outputs.token }}
+          WRITER_INSTALLATION_ID: ${{ steps.shadow_writer.outputs.installation-id }}
+          ACTUAL_PUBLIC_PERSIST_OUTCOME: ${{ steps.paper_persist.outcome }}
+        run: /usr/bin/python3 -I -B ops/segment_economic/candidate_bounded_auto.py publish
+      - name: Confirm AUTO private writer outcome
+        if: ${{ always() && steps.auto_permit.outcome == 'success' && steps.auto_permit.outputs.eligible == 'true' }}
+        continue-on-error: true
+        env:
+          AUTO_WRITER_OUTCOME: ${{ steps.auto_writer.outcome }}
+        run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -I -B ops/segment_economic/candidate_bounded_auto.py outcome
       - name: Prepare hash-only receipt for exact successful public persist
         id: target10_persist_receipt
         if: ${{ success() && !inputs.candidate_only_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_PUBLISH_PERSIST_RECEIPT == 'true' && steps.paper_persist.outcome == 'success' }}
