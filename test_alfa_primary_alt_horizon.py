@@ -23,6 +23,105 @@ class PricePath(unittest.TestCase):
         self.assertTrue(all(x[1]<c['signal_known_ts'] for x in p['paths']))
         self.assertGreater(p['atr_h1'],0)
         self.assertEqual(h.verify_alt_horizon(c,m+[[m[-1][0]+h.M15,1.,2.,.5,1.]],hr,now),p)
+    def test_first_predicate_diagnostics_preserve_proof_and_none(self):
+        from unittest.mock import patch
+        c,m,hr,now=self.fixture()
+        good=h.verify_alt_horizon(c,m,hr,now);notes=[]
+        self.assertEqual(h.verify_alt_horizon(c,m,hr,now,_diagnostic=notes.append),good)
+        self.assertEqual(notes,[])
+        edits=[
+            ({'primary_target_origin':'ALTERNATIVE_EXT'},m,hr,'TARGET_POLICY_UNKNOWN'),
+            ({'tp':102.01},m,hr,'TARGET_IDENTITY_UNKNOWN'),
+            ({h.READY:now},m,hr,'TARGET_CLOCK_UNKNOWN'),
+            ({'stop':101.,'primary_target_frozen':[c[k] if k!='stop' else 101. for k in h.FIELDS]},m,hr,'TARGET_GEOMETRY_UNKNOWN'),
+            ({h.SOURCE:None},m,hr,'SOURCE_UNKNOWN'),
+            ({},m[:50]+m[51:],hr,'FRAME_UNKNOWN'),
+            ({h.SOURCE:{**c[h.SOURCE],'center_ts':m[0][0]-h.M15}},m,hr,'SOURCE_PIVOT_UNKNOWN'),
+            ({h.SOURCE:{**c[h.SOURCE],'confirmed_ms':1}},m,hr,'SOURCE_CLOCK_UNKNOWN'),
+            ({h.SOURCE:{**c[h.SOURCE],'native_level':102.01}},m,hr,'SOURCE_GEOMETRY_UNKNOWN'),
+            ({},m[-30:],hr,'ATR_HISTORY_UNKNOWN')]
+        for changes,mm,hh,want in edits:
+            with self.subTest(reason=want):
+                cc={**c,**changes};notes=[]
+                self.assertIsNone(h.verify_alt_horizon(cc,mm,hh,now,_diagnostic=notes.append))
+                self.assertEqual(notes,[want])
+                self.assertIsNone(h.verify_alt_horizon(cc,mm,hh,now))
+        real_atr=h._atr;calls=[]
+        def no_history(rows):
+            calls.append(None)
+            return real_atr(rows) if len(calls)<=2 else 0.
+        notes=[]
+        with patch.object(h,'_atr',side_effect=no_history):
+            self.assertIsNone(h.verify_alt_horizon(c,m,hr,now,_diagnostic=notes.append))
+        self.assertEqual(notes,['NO_COMPATIBLE_WINDOWS'])
+        flat=[[b[0],100.,100.2,99.8,100.] for b in m];flat[20][2]=102.
+        c2={**c,h.SOURCE:dict(step=h.M15,center_ts=flat[20][0],native_level=102.,distance=2.,confirmed_ms=flat[22][0])}
+        notes=[]
+        self.assertIsNone(h.verify_alt_horizon(c2,flat,hr,now,_diagnostic=notes.append))
+        self.assertEqual(notes,['NO_TP_FIRST'])
+        notes=[]
+        with patch.object(h,'_frame',side_effect=ValueError('fixture')):
+            self.assertIsNone(h.verify_alt_horizon(c,m,hr,now,_diagnostic=notes.append))
+        self.assertEqual(notes,['EVALUATION_ERROR'])
+
+    def test_exact_issue_diagnostics_and_final_outcome_counts(self):
+        import alfa_target_origin_diagnostics as diag
+        from alfa_decision_audit import CycleAudit
+        c,m,hr,now=self.fixture()
+        c.update(signal_event_key='LTC_USDT:1:EVENT:123',model_schema='TEST_NATIVE')
+        c['primary_target_frozen']=[c[k] for k in h.FIELDS]
+        source=c[h.SOURCE];ready=c[h.READY]
+        with h.cycle(now,[{'symbol':c['symbol'],h.READY:ready}],True):
+            before=deepcopy(c);h.issue(c,m,hr,now,source)
+            self.assertEqual(c[h.PROOF],h.verify_alt_horizon(before,m,hr,now))
+            self.assertTrue(h.live_verified(c))
+            self.assertEqual(h.diagnostic_status(deepcopy(c),now),'VERIFIED_CONDITIONAL_PRICE_PATH')
+            ext={**before,'primary_target_origin':'ALTERNATIVE_EXT'}
+            bad={**before,'tp':101.8};bad['primary_target_frozen']=[bad[k] for k in h.FIELDS]
+            h.note_diagnostic(bad,now,'NOT_ATTEMPTED_SOURCE_MISSING')
+            audit=CycleAudit(now,origin_diagnostics=True)
+            for row,reason in ((c,'ALFA_PRIMARY_NET_TP_LT_10'),(ext,diag.ALT_REASON),(bad,diag.ALT_REASON)):
+                audit.target(0,row,{'reason':reason})
+            out=audit.finish({},[],[],[],[],[],final_rejections={})['alt_origin_audit']
+            self.assertEqual(out['status'],'OBSERVED')
+            self.assertEqual(out['base_horizon_status']['VERIFIED_CONDITIONAL_PRICE_PATH'],1)
+            self.assertEqual(out['base_horizon_status']['NOT_ATTEMPTED_SOURCE_MISSING'],1)
+            self.assertEqual(out['base_horizon_refused_status']['VERIFIED_CONDITIONAL_PRICE_PATH'],0)
+            self.assertEqual((out['base_attempted_observations'],out['base_unattempted_observations'],out['base_verified_observations'],out['base_unknown_observations']),(1,1,1,1))
+            self.assertEqual(out['history_status'],{'NOT_EVALUATED_BY_CATEGORICAL_GATE':1,'NOT_ATTEMPTED_SOURCE_MISSING':1})
+            self.assertEqual(out['known_unique_base_events'],1)
+            self.assertEqual(out['known_unique_base_variants'],2)
+            self.assertNotIn(c['signal_event_key'],str(out))
+            self.assertTrue(h.diagnostic_complete(now))
+            impossible=diag.summarize([diag.snapshot(bad)],['ADMITTED'],now,history_statuses=['NOT_ATTEMPTED_SOURCE_MISSING'])
+            self.assertEqual(impossible['status'],'INCOMPLETE')
+            h.note_diagnostic(bad,now,'NO_TP_FIRST') # contradictory duplicate
+            self.assertFalse(h.diagnostic_complete(now))
+            self.assertEqual(audit.finish({},[],[],[],[],[])['alt_origin_audit']['status'],'INCOMPLETE')
+            self.assertTrue(h.live_verified(c)) # diagnostic cannot affect proof
+        self.assertFalse(h.diagnostic_complete(now))
+        self.assertFalse(h.live_verified(c))
+        with h.cycle(now,[{'symbol':before['symbol'],h.READY:None}],True):
+            h.issue(before,m,hr,now,source)
+            self.assertNotIn(h.PROOF,before)
+            self.assertEqual(h.diagnostic_status(before,now),'NOT_ATTEMPTED_INPUT_CLOCK')
+        with h.cycle(now,[{'symbol':before['symbol'],h.READY:ready}],False):
+            h.issue(before,m,hr,now,source)
+            self.assertIsNone(h.diagnostic_status(before,now))
+            self.assertNotIn(h.PROOF,before)
+        with h.cycle(now,[{'symbol':before['symbol'],h.READY:ready}],True):
+            issued=deepcopy(before);h.issue(issued,m,hr,now,source)
+            changed=deepcopy(issued);changed[h.DIGEST]='0'*64
+            self.assertIsNone(h.diagnostic_status(changed,now))
+            self.assertFalse(h.diagnostic_complete(now))
+            self.assertTrue(h.live_verified(issued))
+        with h.cycle(now,[{'symbol':before['symbol'],h.READY:ready}],True):
+            partial=deepcopy(before);h.note_diagnostic(partial,now,'NOT_ATTEMPTED_SOURCE_MISSING')
+            self.assertFalse(h.diagnostic_complete(now)) # missing audit observation
+            partial[h.DIGEST]='0'*64
+            self.assertIsNone(h.diagnostic_status(partial,now))
+            self.assertFalse(h.diagnostic_complete(now))
+
     def test_source_clock_geometry_fail_closed(self):
         c,m,hr,now=self.fixture()
         for edits in ({'primary_target_origin':'ALTERNATIVE_EXT'},{'tp':102.01},{h.READY:now},{h.SOURCE:{**c[h.SOURCE],'center_ts':m[41][0]}},{'signal_known_ts':now+1},{'v168_tp_band':'EXT_35'}):
@@ -44,6 +143,7 @@ class PricePath(unittest.TestCase):
                 self.assertEqual([x['tp'] for x in targets if x[p.PRIMARY_TARGET_ORIGIN]=='NATIVE_BASE'],[104.8])
                 alt=next(x for x in targets if x[p.PRIMARY_TARGET_ORIGIN]=='ALTERNATIVE_BASE')
                 self.assertNotIn(h.PROOF,alt)
+                self.assertEqual(h.diagnostic_status(alt,fx.NOW),'NOT_ATTEMPTED_FRAME_MISSING')
                 self.assertEqual(p._primary_target_origin_reason(alt,required=True),'ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN')
 
     def test_actual_origin_gate(self):

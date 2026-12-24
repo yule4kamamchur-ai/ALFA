@@ -4,7 +4,8 @@ No I/O, no new data request, no target generation or price/decision mutation.
 from collections import Counter
 import math,re
 
-VERSION="ALFA_PRIMARY_ALT_ORIGIN_COUNTS_V1"
+VERSION="ALFA_PRIMARY_ALT_ORIGIN_COUNTS_V2"
+from alfa_primary_alt_horizon import BASE_STATUS
 MAX_ROWS=10000
 ALT_REASON="ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN"
 ORIGINS=("NATIVE_DETECTOR","NATIVE_BASE","ALTERNATIVE_BASE","ALTERNATIVE_EXT","MISSING","OTHER")
@@ -71,7 +72,7 @@ def _source(obs,now,ordinal,snap,hashval):
     # Not a seal, history receipt, probability or admission certificate.
     return "SOURCE_OBSERVED_UNSEALED"
 
-def summarize(rows,reasons,now,*,include_unsealed=False,source_observer=None):
+def summarize(rows,reasons,now,*,include_unsealed=False,source_observer=None,history_statuses=None):
     """Counts only. Normal public summary never inspects optional private scope.
     Explicit offline/private callers may inspect unsealed source availability;
     that output is not used by CycleAudit or public state.
@@ -79,6 +80,16 @@ def summarize(rows,reasons,now,*,include_unsealed=False,source_observer=None):
     try:
         if len(rows)!=len(reasons) or len(rows)>MAX_ROWS or any(r is None for r in rows):
             raise ValueError("DIAGNOSTIC_COVERAGE")
+        if history_statuses is None:
+            # Explicit offline callers without a same-cycle issuance sidecar do
+            # not imply that a BASE was categorically rejected or evaluated.
+            history_statuses=['BASE_DIAGNOSTIC_NOT_OBSERVED' if r[0]=='ALTERNATIVE_BASE' else
+                'NOT_EVALUATED_BY_CATEGORICAL_GATE' if r[0]=='ALTERNATIVE_EXT' else
+                'NATIVE_NOT_APPLICABLE' if r[0] in ('NATIVE_DETECTOR','NATIVE_BASE') else
+                'NOT_EVALUATED_INVALID_ORIGIN' for r in rows]
+            allowed_base=BASE_STATUS+('BASE_DIAGNOSTIC_NOT_OBSERVED',)
+        else:allowed_base=BASE_STATUS
+        if len(history_statuses)!=len(rows):raise ValueError('HORIZON_DIAGNOSTIC_COVERAGE')
         if include_unsealed is True:
             from alfa_market_receipt_provenance import sha
         all_origins=Counter(dict.fromkeys(ORIGINS,0))
@@ -88,10 +99,26 @@ def summarize(rows,reasons,now,*,include_unsealed=False,source_observer=None):
         rejected_kinds=Counter(dict.fromkeys(KINDS,0))
         sources=Counter(dict.fromkeys(SOURCES,0))
         events=set();variants=set();unknown_event=unknown_variant=refused=0
-        for i,(r,reason) in enumerate(zip(rows,reasons),1):
+        history=Counter();base_counts=Counter(dict.fromkeys(allowed_base,0));base_refused=Counter(dict.fromkeys(allowed_base,0))
+        base_events=set();base_variants=set();base_event_unknown=base_variant_unknown=0
+        status_events={k:set() for k in allowed_base};status_variants={k:set() for k in allowed_base}
+        for i,(r,reason,hs) in enumerate(zip(rows,reasons,history_statuses),1):
             origin,frozen,kind,sym,event,variant,_,_=r
             all_origins[origin]+=1;all_frozen[frozen]+=1
+            if origin=='ALTERNATIVE_BASE':
+                if (hs not in allowed_base or (hs=='VERIFIED_CONDITIONAL_PRICE_PATH' and reason==ALT_REASON) or
+                        (reason=='ADMITTED' and hs!='VERIFIED_CONDITIONAL_PRICE_PATH')):raise ValueError('HORIZON_DIAGNOSTIC_MISMATCH')
+                base_counts[hs]+=1
+                if event is None:base_event_unknown+=1
+                else:base_events.add(event);status_events[hs].add(event)
+                if variant is None:base_variant_unknown+=1
+                else:base_variants.add(variant);status_variants[hs].add(variant)
+                if reason==ALT_REASON:base_refused[hs]+=1
+            else:
+                expected='NOT_EVALUATED_BY_CATEGORICAL_GATE' if origin=='ALTERNATIVE_EXT' else 'NATIVE_NOT_APPLICABLE' if origin in ('NATIVE_DETECTOR','NATIVE_BASE') else 'NOT_EVALUATED_INVALID_ORIGIN'
+                if hs!=expected:raise ValueError('HORIZON_DIAGNOSTIC_MISMATCH')
             if reason!=ALT_REASON:continue
+            history[hs]+=1
             refused+=1;rejected_origins[origin]+=1;rejected_frozen[frozen]+=1;rejected_kinds[kind]+=1
             sources[_source(source_observer,now,i,r,sha) if include_unsealed is True else 'NOT_PUBLICLY_VERIFIED']+=1
             if event is None:unknown_event+=1
@@ -104,6 +131,14 @@ def summarize(rows,reasons,now,*,include_unsealed=False,source_observer=None):
             refused_target_kinds=dict(rejected_kinds),source_witness_status=dict(sources),
             known_unique_refused_events=len(events),unknown_event_identity_observations=unknown_event,
             known_unique_refused_variants=len(variants),unknown_variant_identity_observations=unknown_variant,
-            history_status={"NOT_EVALUATED_BY_CATEGORICAL_GATE":refused})
+            history_status=dict(history),base_horizon_status=dict(base_counts),base_horizon_refused_status=dict(base_refused),
+            base_attempted_observations=sum(base_counts[k] for k in BASE_STATUS if not k.startswith('NOT_ATTEMPTED_')),
+            base_unattempted_observations=sum(base_counts[k] for k in BASE_STATUS if k.startswith('NOT_ATTEMPTED_')),
+            base_verified_observations=base_counts['VERIFIED_CONDITIONAL_PRICE_PATH'],
+            base_unknown_observations=sum(base_counts.values())-base_counts['VERIFIED_CONDITIONAL_PRICE_PATH'],
+            known_unique_base_events=len(base_events),known_unique_base_variants=len(base_variants),
+            unknown_base_event_identity_observations=base_event_unknown,unknown_base_variant_identity_observations=base_variant_unknown,
+            base_unique_events_by_status={k:len(v) for k,v in status_events.items()},base_unique_variants_by_status={k:len(v) for k,v in status_variants.items()},
+            per_status_unique_events_can_overlap=True,conditional_price_path_is_not_admission=True)
     except Exception:
         return dict(version=VERSION,status="INCOMPLETE",reason="DIAGNOSTIC_UNAVAILABLE")

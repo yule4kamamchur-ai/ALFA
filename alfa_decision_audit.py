@@ -9,6 +9,7 @@ from contextvars import ContextVar
 import math
 import alfa_candidate_receipts_v2 as candidate_v2
 import alfa_target_origin_diagnostics as origin_diag
+import alfa_primary_alt_horizon as horizon_diag
 
 _PRIVATE = ContextVar('alfa_private_decision_trace', default=None)
 VERSION = 'ALFA_DECISION_COVERAGE_1'
@@ -48,6 +49,7 @@ class CycleAudit:
         self.trade_count_missing_reasons = Counter()
         self.targets = []
         self.target_origins = [] if origin_diagnostics is True else None
+        self.target_horizons = [] if origin_diagnostics is True else None
         self.raw = []
         self.market = {}
         self.errors = 0
@@ -114,6 +116,8 @@ class CycleAudit:
         if self.target_origins is not None and len(self.target_origins)<origin_diag.MAX_ROWS:
             try:self.target_origins.append(origin_diag.snapshot(candidate))
             except Exception:self.target_origins.append(None)
+            try:self.target_horizons.append(horizon_diag.diagnostic_status(candidate,self.now))
+            except Exception:self.target_horizons.append(None)
         candidate_v2.target(candidate,self.now,raw_id)
 
     @_safe
@@ -159,7 +163,9 @@ class CycleAudit:
         return dict(version=VERSION,asof_ts=self.now,status='INCOMPLETE' if self.errors else 'OBSERVED',
             **dict(self.counts),route_status_counts=dict(route_counts),raw_dispositions=dict(self.raw_reasons),
             target_count=len(self.targets),target_outcomes=dict(outcomes),pool_count=len(pool),
-            **({'alt_origin_audit':(dict(version=origin_diag.VERSION,status='INCOMPLETE',reason='PARENT_AUDIT_INCOMPLETE') if self.errors else origin_diag.summarize(self.target_origins,origin_reasons,self.now))} if self.target_origins is not None else {}),
+            **({'alt_origin_audit':(dict(version=origin_diag.VERSION,status='INCOMPLETE',reason='PARENT_AUDIT_INCOMPLETE') if self.errors else
+                 dict(version=origin_diag.VERSION,status='INCOMPLETE',reason='HORIZON_DIAGNOSTIC_INCOMPLETE') if not horizon_diag.diagnostic_complete(self.now) else
+                 origin_diag.summarize(self.target_origins,origin_reasons,self.now,history_statuses=self.target_horizons))} if self.target_origins is not None else {}),
             admitted_count=len(selected),
             # This immutable scan is persisted before any external delivery/readback.
             # Do not infer success or configuration from capture or environment flags.
