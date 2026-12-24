@@ -4,6 +4,7 @@ M5/M15/H1/H4 zones, independent of SuperTrend. PAPER only.
 from __future__ import annotations
 import math
 import os
+import alfa_alt_target_receipt_provenance as alt_receipts
 
 def two_step_enabled():
     return os.getenv('BZU_SMC_TWO_STEP_LIMIT','true').lower() in ('true','1','yes')
@@ -17,7 +18,7 @@ LABELS=dict(zip(ROUTES,('Order block / BOS','FVG / imbalance','Accumulation / di
 STEPS=(300000,900000,3600000,14400000)
 
 
-def structure_map(series,now,tick):
+def structure_map(series,now,tick,*,symbol=None):
     """Closed-bar zones. A displacement must break a preceding range for OB;
     a three-bar gap is an imbalance proxy, not direct order-flow information.
     Keep only zones whose distal edge has not been breached after creation.
@@ -37,6 +38,7 @@ def structure_map(series,now,tick):
                     if any((x.low<low-tick if s==1 else x.high>high+tick) for x in post):return
                     hits=sum(x.low<=high and x.high>=low for x in post)
                     out.append(dict(kind=kind,side=s,low=low,high=high,known=known,step=step,touches=hits,atr=a))
+                    alt_receipts.zone(symbol,out[-1],rows[max(0,i-15):])
                 edge=hi if s==1 else lo
                 bos=s*(b.close-edge)>=.08*a and s*(b.close-b.open)>=.65*a and s*(b.close-(b.high+b.low)/2)>=.15*a
                 if bos:

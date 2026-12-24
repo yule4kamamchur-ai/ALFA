@@ -32,6 +32,7 @@ import mexc_rehabilitation_v180 as rehab
 from alfa_decision_audit import CycleAudit
 import alfa_candidate_receipts_v2 as candidate_v2
 import alfa_market_receipt_provenance as market_receipts
+import alfa_alt_target_receipt_provenance as alt_receipts
 import alfa_relative_research as relative_research
 import alfa_alt_trend_research as alt_trend
 import alfa_alt_trend_pilot as alt_trend_pilot
@@ -1619,7 +1620,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
             d['entry_routes']=dict.fromkeys(ALL_ROUTES,'DATA_UNAVAILABLE');continue
         stc=st.select(sc,base,[],book['consumed_signals'],now,'ST_M15_CONTROL',m1=m1,m15=m15,h1=h1,contract=base['contract_spec'],spec=specs[sym]);d['st_reason']=stc.get('st166',{}).get('reason')
         new,route_reasons=entries.select(sc,base,book['consumed_signals'],now,m1=m1,m5=m5,m15=m15,h1=h1,spec=specs[sym],defer_target=True)
-        smc_zones=smc.structure_map(series,now,float(base['tick']))
+        smc_zones=smc.structure_map(series,now,float(base['tick']),symbol=sym)
         early_new,early_reasons,local=early.select(sc,base,book['consumed_signals'],now,m1=m1,m5=m5,m15=m15,h1=h1,spec=specs[sym])
         smc_new,smc_reasons=smc.select(sc,base,series,specs[sym],now,book['consumed_signals'],smc_zones,local=local)
         if private_policy is None and cat_a.guards_enabled():
@@ -1655,6 +1656,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
             rejections=[] if name in RESEARCH_ROUTES else d['rejections']
             key=(name,rawc.get('signal_id'),rawc.get('order_type'),rawc.get('entry'),rawc.get('stop'),rawc.get('tp'))
             audit_id=audit.candidate(sym,name,rawc)
+            if private_policy is None:alt_receipts.raw_signal(audit_id,rawc,sym)
             if key in seen:
                 audit.raw_result(audit_id,'DUPLICATE');continue
             seen.add(key);d['detected']+=1
@@ -1700,7 +1702,9 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
                 if PRIMARY_TARGET_ORIGIN in c:option[PRIMARY_TARGET_ORIGIN]=c[PRIMARY_TARGET_ORIGIN]
                 d['target_options'].append(option)
                 audit.target(audit_id,c,option)
-                if private_policy is None:market_receipts.target(audit,c)
+                if private_policy is None:
+                    market_receipts.target(audit,c)
+                    alt_receipts.target(audit,c)
                 # Learn on economically rejected, but structurally and contract-valid, ideas.
                 c['v1685_features']=potential.features(c,series,now)
                 if use_dna:
@@ -1711,6 +1715,7 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
                     option.update(v171_asset_class=c['v171_asset_class'],v171_entry=c.get('v171_entry'),v171_evidence=meta['v171_evidence'],v171_preferred=meta['v171_preferred'],net_tp_usd=z['v168_net_tp_usd'],planned_loss_usd=z['portfolio_reserved_risk_usd'],risk_status=z.get('v171_risk_status'),expected_usd=None)
                     watch_pool.append(c)
                     actual=size(c,candidate_book,cap)
+                    if private_policy is None and actual is None:alt_receipts.rejection(c)
                     option['money_ok']=reference_sizing(z)['v168_net_tp_usd']>=dna.minimum_tp(c)-1e-8 and (reference_sizing(z)['portfolio_reserved_risk_usd']>=dna.RISK_TARGET-1e-8 or not dna.full_risk_required(c))
                     if option['money_ok']:c['_v178_pair_sizing']=z
                     option.update(v1711_regime=meta['v1711_regime'],v1711_local_expansion=meta['v1711_local_expansion'])

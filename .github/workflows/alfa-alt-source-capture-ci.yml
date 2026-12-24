@@ -1,0 +1,24 @@
+name: ALFA private ALT source capture fixtures
+on:
+  pull_request:
+    paths:
+      - 'alfa_alt_target_receipt_provenance.py'
+      - 'alfa_market_receipt_provenance.py'
+      - 'mexc_potential_v1684.py'
+      - 'mexc_smc_v1686.py'
+      - 'mexc_profit_v168.py'
+      - 'test_alfa_alt_target_receipt_provenance.py'
+      - '.github/workflows/alfa-alt-source-capture-ci.yml'
+permissions:
+  contents: read
+jobs:
+  private-alt-source-fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Offline ALT provenance receipts and native unchanged fixtures
+        run: python3 -B -m unittest -v test_alfa_alt_target_receipt_provenance
