@@ -1,0 +1,137 @@
+name: ALFA isolated completed-job log access proof
+on:
+  push:
+    branches: [research/staged-v1-job-log-probe-20261224]
+    paths: [.github/workflows/alfa-staged-job-log-probe.yml]
+permissions: {}
+jobs:
+  marker:
+    if: ${{ github.run_attempt == 1 && github.repository_id == '1503999681' && github.ref == 'refs/heads/research/staged-v1-job-log-probe-20261224' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Emit deterministic synthetic marker
+        shell: bash
+        run: printf '%s %s\n' 'ALFA_STAGED_LOG_PROBE_V1' 'ACK'
+  read:
+    needs: marker
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+    steps:
+      - name: Independently read completed marker job while this run is active
+        shell: bash
+        env:
+          PUBLIC_ACTIONS_READ_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import datetime as dt
+          import json, os, re
+          from urllib.error import HTTPError
+          from urllib.parse import urlsplit
+          from urllib.request import Request, build_opener, HTTPRedirectHandler
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args): return None
+
+          def need(ok):
+              if not ok: raise ValueError("HOLD")
+
+          def number(x):
+              need(type(x) is int and 0 < x < 2**53)
+              return x
+
+          def clock(s):
+              need(type(s) is str and s.endswith('Z'))
+              return int(dt.datetime.fromisoformat(s[:-1]+'+00:00').timestamp())
+
+          def get(url, headers, limit):
+              need(type(url) is str and len(url)<=8192 and url.startswith('https://'))
+              try:
+                  with build_opener(NoRedirect()).open(Request(url,headers=headers,method='GET'),timeout=10) as r:
+                      need(len(r.headers.get_all('Location') or [])<=1)
+                      return r.status,dict(r.headers),r.read(limit+1)
+              except HTTPError as e:
+                  try:
+                      need(len(e.headers.get_all('Location') or [])<=1)
+                      return e.code,dict(e.headers),b''
+                  finally:e.close()
+
+          def main():
+              repo='yule4kamamchur-ai/ALFA'
+              branch='research/staged-v1-job-log-probe-20261224'
+              path='.github/workflows/alfa-staged-job-log-probe.yml'
+              base='https://api.github.com/repos/'+repo
+              need(os.environ.get('GITHUB_REPOSITORY')==repo and
+                   os.environ.get('GITHUB_REPOSITORY_ID')=='1503999681' and
+                   os.environ.get('GITHUB_EVENT_NAME')=='push' and
+                   os.environ.get('GITHUB_RUN_ATTEMPT')=='1' and
+                   os.environ.get('GITHUB_REF')=='refs/heads/'+branch and
+                   os.environ.get('GITHUB_WORKFLOW_REF')==repo+'/'+path+'@refs/heads/'+branch)
+              rid=number(int(os.environ['GITHUB_RUN_ID']))
+              actor=number(int(os.environ['GITHUB_ACTOR_ID']))
+              build=os.environ['GITHUB_SHA']
+              need(re.fullmatch('[0-9a-f]{40}',build) is not None and
+                   os.environ.get('GITHUB_WORKFLOW_SHA')==build)
+              auth={'Authorization':'Bearer '+os.environ['PUBLIC_ACTIONS_READ_TOKEN'],
+                    'Accept':'application/vnd.github+json','User-Agent':'ALFA-staged-log-proof',
+                    'X-GitHub-Api-Version':'2022-11-28'}
+              def api(suffix):
+                  status,_,body=get(base+suffix,auth,1_000_000)
+                  need(status==200 and 0<len(body)<=1_000_000)
+                  return json.loads(body)
+              def active():
+                  r=api('/actions/runs/'+str(rid))
+                  need(r['id']==rid and r['run_attempt']==1 and r['event']=='push' and
+                       r['head_sha']==build and r['head_branch']==branch and r['path']==path and
+                       r['repository']['id']==r['head_repository']['id']==1503999681 and
+                       r['actor']['id']==r['triggering_actor']['id']==actor and
+                       r['status']=='in_progress' and r['conclusion'] is None)
+                  return number(r['workflow_id'])
+              wf=active()
+              listing=api('/actions/runs/'+str(rid)+'/attempts/1/jobs?per_page=100')
+              need(listing['total_count']==2 and type(listing['jobs']) is list and len(listing['jobs'])==2)
+              jobs={j['name']:j for j in listing['jobs']}
+              need(set(jobs)=={'marker','read'})
+              j=jobs['marker']; reader=jobs['read']
+              jid=number(j['id']);need(number(reader['id'])!=jid)
+              need(reader['status']=='in_progress' and reader['conclusion'] is None)
+              j2=api('/actions/jobs/'+str(jid))
+              for candidate in (j,j2):
+                  need(candidate['id']==jid and candidate['run_id']==rid and
+                       candidate['run_attempt']==1 and candidate['head_sha']==build and
+                       candidate['name']=='marker' and candidate['status']=='completed' and
+                       candidate['conclusion']=='success')
+                  rows=[x for x in candidate['steps'] if x['name']=='Emit deterministic synthetic marker']
+                  need(len(rows)==1 and rows[0]['status']=='completed' and rows[0]['conclusion']=='success')
+              need(j['started_at']==j2['started_at'] and j['completed_at']==j2['completed_at'])
+              start=clock(j2['started_at']);end=clock(j2['completed_at'])
+              need(start<=end<=clock(reader['started_at']))
+              status,headers,_=get(base+'/actions/jobs/'+str(jid)+'/logs',auth,0)
+              need(status==302)
+              locations=[v for k,v in headers.items() if k.lower()=='location']
+              need(len(locations)==1)
+              url=locations[0];u=urlsplit(url)
+              need(u.scheme=='https' and type(u.hostname) is str and u.netloc==u.hostname and
+                   not u.fragment and not u.username and u.path.startswith('/') and
+                   not any(c.isspace() for c in url) and
+                   (u.hostname.endswith('.actions.githubusercontent.com') or
+                    u.hostname.endswith('.blob.core.windows.net')))
+              status,_,body=get(url,{'User-Agent':'ALFA-staged-log-proof'},100_000)
+              need(status==200 and 0<len(body)<=100_000)
+              marker='ALFA_STAGED_LOG_PROBE_V1'+' '+'ACK'
+              matches=[line for line in body.decode('utf-8','strict').splitlines() if marker in line]
+              need(len(matches)==1)
+              match=re.fullmatch(r'([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z) '+re.escape(marker),matches[0])
+              need(match is not None and start<=clock(match.group(1))<=end)
+              need(active()==wf)
+              print('COMPLETED_JOB_LOG_AVAILABLE_WHILE_RUN_IN_PROGRESS=true')
+              print('VERIFIED_UTC='+dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'))
+
+          try:main()
+          except Exception:
+              print('HOLD_COMPLETED_JOB_LOG_PROOF_NO_RETRY')
+              raise SystemExit(2) from None
+          PY
