@@ -182,7 +182,7 @@ class DepthLastScheduleTests(unittest.TestCase):
                         {'symbol':sym,'settleTime':now,'fundingRate':.002},
                         {'symbol':sym,'settleTime':now+1,'fundingRate':.004}]}}
                 return fixture(url)
-            with patch.dict(os.environ), patch("time.time",return_value=now/1000), patch.object(par,'positions',return_value=positions):
+            with patch.dict(os.environ), patch("time.time",return_value=now/1000), patch("time.time_ns",return_value=(now-1)*1000000), patch.object(par,'positions',return_value=positions):
                 a._paper_environment()
                 os.environ.pop('GITHUB_RUN_ID',None)
                 os.environ['ALFA_PRIMARY_DEPTH_LAST']=late
@@ -226,7 +226,7 @@ class DepthLastScheduleTests(unittest.TestCase):
                 if deny:raise HTTPError(url,403,'Forbidden',None,None)
                 if '/depth/LINK_USDT' in url or '/deals/SOL_USDT' in url:raise TimeoutError()
                 return fixture(url)
-            with patch.dict(os.environ),patch('time.time',return_value=now/1000):
+            with patch.dict(os.environ),patch('time.time',return_value=now/1000),patch('time.time_ns',return_value=(now-1)*1000000):
                 a._paper_environment();os.environ['ALFA_PRIMARY_DEPTH_LAST']=late
                 if off:os.environ['BZU_V164_FLOW']='false'
                 state=sc.run_scan(fetcher=fetch,now_ms=now,primary_profit=True)

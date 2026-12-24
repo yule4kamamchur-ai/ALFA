@@ -15,13 +15,13 @@ HORIZONS=(15,60,240,1080)
 def complete(rows,step,now):
     return [b for b in closed_prefix(rows or [],step,now) if all(math.isfinite(x) for x in (b.open,b.high,b.low,b.close)) and 0<b.low<=min(b.open,b.close)<=max(b.open,b.close)<=b.high]
 
-def zones(c,series,now,smc_zones=()):
+def zones(c,series,now,smc_zones=(),*,capture_alt=False):
     """Confirmed multi-scale pivots. Use nearest edge, merge redundant levels.
     Prior penetrations weaken a level; the confirmed pivot remains a possible barrier.
     Reject targets passed after the current signal, not all earlier crossings.
     """
     e,s,tick,d=float(c['entry']),int(c['side']),float(c['tick']),float(c['risk'])
-    levels=[]
+    levels=[];sources={}
     for step,bars in zip(STEPS[1:],series[1:]):
         r=complete(bars,step,now)[-145:];a=scale(r)
         depth=2 if step==300000 else 1
@@ -35,6 +35,7 @@ def zones(c,series,now,smc_zones=()):
             # Historical crossings do not erase a price level after price returns behind it.
             crossed=any(s*((x.high if s==1 else x.low)-p)>tick for x in r[i+depth+1:])
             raw=(s*(p-e),step,not crossed);levels.append(raw)
+            if capture_alt and step in (900000,3600000):sources[id(raw)]=dict(step=step,center_ts=b.ts,native_level=p,distance=raw[0],confirmed_ms=b.ts+step*(depth+1))
             alt_receipts.pivot(c,raw,step,p,b.ts+step*(depth+1),around+r[i+depth+1:]+(r[-15:] if step==300000 else []))
     for zone in smc_zones:
         # Target the proximal edge of an opposing live supply/demand zone.
@@ -51,15 +52,17 @@ def zones(c,series,now,smc_zones=()):
         else:
             out.append(dict(distance=distance,strength=step,touches=1,untouched=untouched))
             alt_receipts.representative(out[-1],raw)
+            if capture_alt and id(raw) in sources:out[-1]['_primary_alt_source']=sources[id(raw)]
     return out
 
 
-def levels(c,series,now,smc_zones=()):
+def levels(c,series,now,smc_zones=(),*,capture_alt=False):
     """Preserve the detector target; add real structural targets without an R cap.
     One closest zone per R band is selected by caller to bound shadow memory.
     """
+    if capture_alt and '_primary_alt_source' in c:c={k:v for k,v in c.items() if k!='_primary_alt_source'}
     s,e,tick,d=int(c['side']),float(c['entry']),float(c['tick']),float(c['risk'])
-    z=zones(c,series,now,smc_zones);tol=max(2*tick,.12*d)
+    z=zones(c,series,now,smc_zones,capture_alt=True) if capture_alt else zones(c,series,now,smc_zones);tol=max(2*tick,.12*d)
     def info(tp):
         dist=s*(tp-e);between=[x for x in z if x['distance']+tol<dist]
         return dict(barriers=len(between),barrier_levels=[e+s*x['distance'] for x in between],barrier_strength=sum((1 if x['strength']<=900000 else 2 if x['strength']<=3600000 else 3)*(1 if x['untouched'] else .5) for x in between))
@@ -75,6 +78,7 @@ def levels(c,series,now,smc_zones=()):
         kind=next((q['kind'] for q in smc_zones if q['side']==-s and abs((q['low'] if s==1 else q['high'])-tp)<=tick),None)
         out.append({**c,'tp':tp,'target_kind':'V1684_CONFIRMED_ZONE',**({'v1686_target_zone':kind} if kind else {}),**{'v1684_'+k:v for k,v in info(tp).items()}})
         alt_receipts.target_level(out[-1],x)
+        if capture_alt and '_primary_alt_source' in x:out[-1]['_primary_alt_source']=x['_primary_alt_source']
     # Measured move from a real, closed pre-break range. Projection, not an
     # observed resistance level. Never increase the projection to meet $7.
     trig=c.get('v1688_trigger')
