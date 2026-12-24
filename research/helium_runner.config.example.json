@@ -1,0 +1,9 @@
+{
+  "repo_dir": "/opt/alfa/ALFA",
+  "state_dir": "/var/lib/alfa-helium-private",
+  "checkpoint_file": "/var/lib/alfa-helium-witness/checkpoint.json",
+  "target_ref": "origin/alfa-runtime",
+  "memory_path": "state/multi_scanner_memory.json",
+  "interval_sec": 120,
+  "fetch": true
+}
