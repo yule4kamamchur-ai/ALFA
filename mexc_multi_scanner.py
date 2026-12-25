@@ -1510,7 +1510,7 @@ def refresh_boundary_rows(data, counts, cut, sync_cut, fetcher, denied, on_error
 
 
 def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_pct=3., max_leverage=5.,
-             memory=None, apply_locks=True, primary_profit=False) -> dict[str, Any]:
+             memory=None, apply_locks=True, primary_profit=False, jit_depth_trial=False) -> dict[str, Any]:
     """Bounded parallel data collection, independent failures, quote fetched last."""
     started=time.monotonic(); cut=now_ms if now_ms is not None else int(time.time()*1000)
     provenance=market_receipts.current()
@@ -1519,6 +1519,14 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
     active_symbols={a["symbol"]:a for a in (memory.get("oil_active"),memory.get("cm_active"),memory.get("metal_active")) if a}
     import mexc_parallel_v164 as parallel
     parallel_on=parallel.enabled() or primary_profit
+    # Detached frozen-clock fixture only; ordinary runtime has no call site or env enable.
+    if jit_depth_trial is not False:
+        from alfa_depth_receipt_provenance import active as private_depth_observer
+        if (jit_depth_trial is not True or type(now_ms) is not int or fetcher is _http_json or provenance is not None or private_depth_observer() is not None
+            or not primary_profit or apply_locks or not parallel.flow_enabled()
+            or os.getenv('ALFA_PRIMARY_DEPTH_LAST','false').strip().lower()!='true'):
+            raise ValueError('JIT Depth native trial requires detached frozen fixture')
+    jit_depth_report={'status':'NOT_EVALUATED_NO_NATIVE_DEPTH_ROSTER','actual_performance':'NOT_EVALUATED'} if jit_depth_trial is True else None
     trend_positions={}
     research_positions=[]
     try: parallel_positions=parallel.positions(memory)
@@ -1762,7 +1770,11 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
     if late_depth:
         try:
             depth_start=time.monotonic()
-            depths=collect(micro_symbols,MEXC_BASE,short_fetch,kinds=('depth',))
+            if jit_depth_trial is True:
+                from alfa_jit_depth_native import collect_trial
+                depths,jit_depth_report=collect_trial(collect,research_inputs,micro_symbols,cut,quote_ts,short_fetch,MEXC_BASE)
+            else:
+                depths=collect(micro_symbols,MEXC_BASE,short_fetch,kinds=('depth',))
             for sym in micro_symbols:micro[sym].update(depths[sym])
             timings['microstructure_s']=round(micro_elapsed+time.monotonic()-depth_start,3)
         except Exception:
@@ -1772,7 +1784,7 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
     timings["scan_s"]=round(time.monotonic()-started,3)
     return {"version":SCANNER_VERSION,"exchange":"MEXC","updated_ts":now,"scan_started_ts":cut,
         "updated_kyiv":datetime.fromtimestamp(now/1000,tz=timezone.utc).astimezone(KYIV_TZ).strftime("%d.%m.%Y %H:%M"),
-        "health":{"microstructure_schedule":"DEPTH_LAST" if late_depth else "ORIGINAL","status":"DEGRADED" if errors or any(r.get("status_ua")=="ДАНІ НЕСВІЖІ" or not r.get("candles_1m") for r in results) else "OK","timings":timings,"expected_interval_sec":int(os.getenv("MEXC_SCAN_INTERVAL_SEC","180")),"assets":len(results),"expected_assets":len(scan_specs),"errors":len(errors),"recovered":recovered,"derived":derived,"source":"GITHUB_ACTIONS" if os.getenv("GITHUB_RUN_ID") else "WORKER_OR_LOCAL","run_id":os.getenv("GITHUB_RUN_ID"),"run_attempt":os.getenv("GITHUB_RUN_ATTEMPT"),"api_base":MEXC_BASE,"api_http_statuses":http_statuses,"access_denied":bool(denied),"fanout_skipped":skipped},
+        "health":{**({"jit_depth_trial":jit_depth_report} if jit_depth_trial is True else {}),"microstructure_schedule":"DEPTH_LAST" if late_depth else "ORIGINAL","status":"DEGRADED" if errors or any(r.get("status_ua")=="ДАНІ НЕСВІЖІ" or not r.get("candles_1m") for r in results) else "OK","timings":timings,"expected_interval_sec":int(os.getenv("MEXC_SCAN_INTERVAL_SEC","180")),"assets":len(results),"expected_assets":len(scan_specs),"errors":len(errors),"recovered":recovered,"derived":derived,"source":"GITHUB_ACTIONS" if os.getenv("GITHUB_RUN_ID") else "WORKER_OR_LOCAL","run_id":os.getenv("GITHUB_RUN_ID"),"run_attempt":os.getenv("GITHUB_RUN_ATTEMPT"),"api_base":MEXC_BASE,"api_http_statuses":http_statuses,"access_denied":bool(denied),"fanout_skipped":skipped},
         "defaults":{"deposit_usdt":deposit,"risk_pct":risk_pct,"max_leverage":max_leverage},
         "btc_macro":btc_macro,"top_pick":top,"instruments":ranked,"ready_count":sum(r["status"]=="READY" for r in ranked),
         "watch_count":sum(r["status"]=="WATCH" for r in ranked),"errors":errors, **({"_v164_inputs":research_inputs,"_v164_flow":micro} if parallel_on or memory.get(parallel.KEY) else {})}
