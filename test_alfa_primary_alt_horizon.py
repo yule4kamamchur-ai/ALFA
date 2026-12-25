@@ -499,19 +499,89 @@ class H1ExactFrameReplayDetachedAdapter(unittest.TestCase):
                      {'target_origin':'ALTERNATIVE_EXT'},{'horizon_status':'NO_TP_FIRST'},{'outcome':'ADMITTED'}):
             self.assertFalse(adapter._match_actual(c,{**r,**edit}))
 
-    def test_missing_ephemeral_frame_is_HOLD_no_fabricated_pair(self):
+    def test_missing_ephemeral_frame_or_budget_HOLD_no_second_A(self):
         import alfa_h1_opposing_zone_frame_off as adapter
-        from tempfile import TemporaryDirectory
-        from pathlib import Path
-        da=dict(native_dna_ab_source={'status':'SOURCE_STORED_EPHEMERAL'},
-                native_dna_ab_receipts={},base_context_diag={'status':'OBSERVED','truncated':False},
-                alt_origin_audit={'status':'OBSERVED','base_source_missing_provenance':{'status':'OBSERVED','by_producer':{'OPPOSING_ZONE_H1':1}}})
-        with TemporaryDirectory() as td:
-            q=adapter.evaluate_exact_frame_off(Path(td),{}, {},{'main_summary':{'decision_audit':da}})
+        from unittest.mock import patch
+        with patch.object(adapter.replay,'_arm',side_effect=AssertionError('second native A forbidden')):
+            q=adapter.evaluate_existing_a_off(None,{}, {},{},None,adapter._Trace())
+            self.assertEqual(q['reason'],'SOURCE_UNAVAILABLE')
+            q=adapter.evaluate_existing_a_off({}, {}, {}, {}, {}, adapter._Trace())
+            self.assertEqual(q['reason'],'DETACHED_BUDGET_UNKNOWN_OR_INSUFFICIENT')
         self.assertEqual(q['status'],'HOLD')
-        self.assertEqual(q['reason'],'SOURCE_UNAVAILABLE')
         self.assertFalse(q['activation_allowed'])
         self.assertFalse(q['raw_publication'])
         self.assertEqual(q['actual_execution_status'],'NOT_EVALUATED')
+
+    def test_existing_A_reuse_exact_sealed_generated_native_frame_no_second_replay(self):
+        # New parity fixture. Ordinary native A evidence is generated once
+        # from the saved test fetcher; detached A is then executed once with
+        # the explicit observer. Consumer cannot call A again or publish raw.
+        import os
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from time import perf_counter_ns
+        from unittest.mock import patch
+        import mexc_profit_v168 as p
+        import mexc_multi_scanner as sc
+        import test_alfa_runtime as stock
+        from test_market_diagnostics import _series
+        from test_native_dna_ab_source_replay import SourceReplayTests,src,replay
+        from mexc_storage_v1716 import archival_cycle
+        import alfa_h1_opposing_zone_frame_off as adapter
+        now=stock.DepthLastScheduleTests.NOW
+        with TemporaryDirectory() as tmp,patch.dict(os.environ),patch('time.time',return_value=now/1000),patch('time.time_ns',return_value=now*1000000):
+            root=Path(tmp);SourceReplayTests().cfg(root);os.environ.pop('GITHUB_RUN_ID',None)
+            os.environ['ALFA_PRIMARY_DEPTH_LAST']='true'
+            calls=[]
+            def fetch(url):
+                calls.append(url);return stock.fixture(url)
+            state=sc.run_scan(fetcher=fetch,now_ms=now,memory={},apply_locks=False,primary_profit=True)
+            row=next(r for r in state['instruments'] if r['symbol']=='LINK_USDT')
+            row.update(quote_valid=True,analysis_fresh=True,trend_tick_valid=True,quote_ts=now,bid=99.99,ask=100.,price=100.,tick=.01)
+            series=_series(now,100.)
+            for key,tf,bars in zip(('candles_1m','candles_5m','candles_15m','_trend_h1'),('Min1','Min5','Min15','Min60'),series):
+                rs=[dict(t=b.ts//1000,o=b.open,h=b.high,l=b.low,c=b.close,v=1000.) for b in bars]
+                row[key]=rs;row.setdefault('_potential_series',{})[tf]=rs
+            helper=stock.TwoRiskSlotsTests();helper.p=p;helper.NOW=now
+            raw=helper.candidate('LINK_USDT',side=1,order='MARKET')
+            raw.update(setup='SUPERTREND_M15_M1_PULLBACK',family='TREND_PULLBACK',regime='TREND',
+                       signal_id='FIXTURE_REUSE_A',signal_event_key='LINK_USDT:1:EVENT:999992',
+                       signal_known_ts=now-1000,trigger_tf='M1',status='READY',rejection_codes=[],
+                       entry=100.,stop=99.,tp=105.,risk=1.,tick=.01,net_rr=4.8,target_kind='DETECTOR',
+                       spread_cost_rate=.0004,rank_score=90.,score=90.,bid=99.99,ask=100.,price=100.)
+            inputs=state.pop('_v164_inputs');flow=state.pop('_v164_flow')
+            inputs['LINK_USDT']['_alpha_candidates']=[raw]
+            prior=dict(_v168_asof=now,_v167_slots=[p.slot(s) for s in p.universe.ACTIVE_SYMBOLS])
+            prior[p.paper_session.KEY]={'id':'ALFA_PAPER_CLEAN_START_20261223_V2','started_ts':now-60000,
+                 'baseline':dict(trades=0,wins=0,net_usd=0.,gross_profit=0.,gross_loss=0.),
+                 'prior_cycles':0,'prior_admissions':0,'asset_baseline':{},'origin_baseline':{}}
+            before=deepcopy(prior);n_calls=len(calls)
+            cap=src.before(state,inputs,flow,[],True);self.assertEqual(cap['status'],'PREPARED')
+            book=deepcopy(prior)
+            @archival_cycle
+            def actual():
+                return p.update(sc,book,state,inputs,[],allow_new=True,flow=flow)
+            summary=actual();src.finish(cap,prior,summary);replay._persist_shape(book)
+            da=summary['decision_audit'];meta=da['native_dna_ab_source']
+            frame,error=src.load_exact(root/'alfa-private',meta,prior,da['native_dna_ab_receipts'])
+            self.assertIsNone(error)
+            trace=adapter._Trace()
+            with trace.capture():
+                a=replay._arm(frame,prior,False,summary['primary_depth_final_gate'])
+            self.assertGreater(da['target_count'],0)
+            self.assertEqual(a['summary']['decision_audit']['native_dna_ab_receipts'],da['native_dna_ab_receipts'])
+            self.assertEqual(a['summary']['decision_audit']['base_context_diag'],da['base_context_diag'])
+            self.assertEqual(a['summary']['decision_audit']['alt_origin_audit'],da['alt_origin_audit'])
+            self.assertFalse(trace.failed)
+            actual_state={'updated_ts':now,'main_summary':summary}
+            with patch.object(replay,'_arm',side_effect=AssertionError('second native A forbidden')):
+                q=adapter.evaluate_existing_a_off(frame,prior,book,actual_state,a,trace,deadline_ns=perf_counter_ns()+5_000_000_000)
+            self.assertTrue(q.get('actual_context_parity'),q)
+            self.assertTrue(q.get('actual_placement_parity'),q)
+            self.assertIn(q['status'],('NO_ELIGIBLE_SOURCE','OBSERVED_DETACHED_SOURCE_PARITY'))
+            self.assertEqual(prior,before);self.assertEqual(len(calls),n_calls)
+            self.assertFalse(q['activation_allowed']);self.assertFalse(q['raw_publication'])
+            self.assertEqual(trace.targets,{})
+            print('H1_OFF_EXISTING_A_PARITY observer_ms=',q['observer_ms'],'generated fixture only')
 
 if __name__=='__main__':unittest.main()
