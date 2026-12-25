@@ -164,6 +164,36 @@ class NativeReplayReceiptTests(unittest.TestCase):
             self.assertEqual(result['reason'],reason)
             self.assertNotIn('ops',result)
 
+    def test_value_cap_exact_sanitized_opt_in_preserves_original_delta(self):
+        opts=dict(source_frame_sha256='a'*64,nominal_asof=self.now)
+        a={'consumed_signals':{'x':1}}
+        b={'consumed_signals':'private-fixture-'*1500}
+        slow={'v168_probe_history':[]}
+        large={'v168_probe_history':['fixture'*3000]}
+        keys={('exact_fixture_'+str(i).zfill(4)+'x'*75):i for i in range(240)}
+        order_a={'consumed_signals':keys};order_b={'consumed_signals':dict(reversed(list(keys.items())))}
+        for before,after,op,field,cls,encoded in (
+            (a,b,'set','value','NATIVE_OTHER',len(r._json_bytes(b['consumed_signals']))),
+            (slow,large,'splice','values','NATIVE_PROBES',len(r._json_bytes(large['v168_probe_history']))),
+            (order_a,order_b,'dict_order','keys','NATIVE_OTHER',len(r._json_bytes(list(order_b['consumed_signals']))))):
+            measurement={}
+            frozen=copy.deepcopy((before,after))
+            plain=r.make_model_book_delta(before,after,'1'*40,'2'*40,**opts)
+            diagnosed=r.make_model_book_delta(before,after,'1'*40,'2'*40,value_measure=measurement,**opts)
+            self.assertEqual(plain,diagnosed)
+            self.assertEqual(plain['reason'],'DELTA_VALUE_CAP')
+            self.assertEqual((before,after),frozen)
+            self.assertEqual(measurement,dict(status='OBSERVED_SANITIZED_VALUE_CAP',operation=op,field=field,
+                path_class=cls,value_type='STRING' if op=='set' else 'LIST',encoded_bytes=encoded,limit_bytes=r.DELTA_MAX_VALUE_BYTES))
+            self.assertNotIn('fixture',str(measurement))
+            self.assertNotIn('ops',diagnosed)
+        m={}
+        d=r.make_model_book_delta({'cycles':1},{'cycles':2},'1'*40,'2'*40,value_measure=m,**opts)
+        self.assertEqual(d['status'],'READY_EXACT_MODEL_DELTA')
+        self.assertEqual(m,{'status':'NOT_EVALUATED'})
+        with self.assertRaisesRegex(ValueError,'DELTA_VALUE_MEASUREMENT_SCOPE'):
+            r.make_model_book_delta({},b,'1'*40,'2'*40,value_measure=m,**opts)
+
     def test_exact_market_funnel_aggregate_only_privacy_exception(self):
         from alfa_market_diagnostics import MarketCycle
         group=MarketCycle(self.now).report()['by_raw_and_target_order']['MARKET']
