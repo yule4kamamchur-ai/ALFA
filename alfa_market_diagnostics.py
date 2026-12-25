@@ -206,18 +206,14 @@ class MarketCycle:
         if stage=='NATIVE_SELECTED':
             # Selection is distinct from actual OPEN/PENDING. Confirm only
             # an exact native active receipt whose identity and time match.
-            sig=_text(c.get('signal_id'))
             known_variant=_variant(c,event)
-            records=[a for a in active if isinstance(a,dict) and known_variant is not None and a.get('signal_id')==sig
-                     and a.get('symbol')==c.get('symbol') and a.get('side')==c.get('side')
-                     and _order(a.get('order_type') or a.get('route'))==order
-                     and a.get('signal_event_key')==event[2] and a.get('model_schema')==c.get('model_schema')
-                     and all(type(a.get(k)) in (int,float) and a.get(k)==c.get(k) for k in ('entry','stop','tp'))]
+            records=[a for a in active if isinstance(a,dict) and known_variant is not None
+                     and _variant(a,_event(a.get('symbol'),a.get('side'),a.get('signal_event_key')))==known_variant]
             receipt='UNKNOWN'
             if len(records)==1:
                 a=records[0]
-                if order=='MARKET' and a.get('phase')=='OPEN' and a.get('opened_ts')==self.now:receipt='MARKET_OPEN_CONFIRMED'
-                elif order=='LIMIT' and a.get('phase')=='PENDING_LIMIT' and a.get('placed_ts')==self.now:receipt='LIMIT_PLACED_CONFIRMED'
+                if order=='MARKET' and a.get('phase')=='OPEN' and type(a.get('opened_ts')) is int and a.get('opened_ts')==self.now:receipt='MARKET_OPEN_CONFIRMED'
+                elif order=='LIMIT' and a.get('phase')=='PENDING_LIMIT' and type(a.get('placed_ts')) is int and a.get('placed_ts')==self.now:receipt='LIMIT_PLACED_CONFIRMED'
             g['native_selected_receipt'][receipt]+=1
 
     @_guard

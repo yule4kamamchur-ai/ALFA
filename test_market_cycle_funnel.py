@@ -81,7 +81,10 @@ class TestMarketCycleFunnel(unittest.TestCase):
                 [{**cand(),'phase':'OPEN','opened_ts':NOW},{**cand(),'phase':'OPEN','opened_ts':NOW}],
                 [{**cand(signal_event_key=None),'phase':'OPEN','opened_ts':NOW}],
                 [{**cand(model_schema='WRONG'),'phase':'OPEN','opened_ts':NOW}],
-                [{**cand(tp=105.),'phase':'OPEN','opened_ts':NOW}]):
+                [{**cand(tp=105.),'phase':'OPEN','opened_ts':NOW}],
+                [{**cand(v167_route='WRONG'),'phase':'OPEN','opened_ts':NOW}],
+                [{**cand(side=True),'phase':'OPEN','opened_ts':NOW}],
+                [{**cand(),'phase':'OPEN','opened_ts':float(NOW)}]):
             a=da.CycleAudit(NOW,market_diagnostics=True);c=cand();a.target(1,c,{'money_ok':True})
             out=a.finish({},[c],[c],[c],[c],[c],final_rejections={},native_active=active)
             m=out['market_limit_funnel']['by_raw_and_target_order']['MARKET']
