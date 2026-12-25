@@ -6,6 +6,7 @@ not prove final rank or gate passes. This module makes no direct network calls.
 Native scanner supplies its existing fetcher and native collect; no extra GET.
 """
 import math
+import json
 import threading
 import time
 from mexc_direction import signal_event_key
@@ -15,6 +16,26 @@ ORIGIN='https://api.mexc.com'
 COOLDOWN_NS=15_000_000_000
 MAX_AGE_MS=2000
 MAX_PRIORITY=2
+
+
+class FrozenFixtureTransport:
+    """No callable/network fallback: replay only exact JSON payloads from arm A."""
+    def __init__(self,payloads):
+        if type(payloads) is not dict or not all(type(k) is str and type(v) is dict for k,v in payloads.items()):
+            raise ValueError('Expected explicit frozen JSON response map')
+        self._json={k:json.dumps(v,allow_nan=False,separators=(',',':')) for k,v in payloads.items()}
+        self._calls=[]
+        self._lock=threading.Lock()
+
+    def __call__(self,url):
+        with self._lock:
+            self._calls.append(url)
+            if url not in self._json:raise ValueError('Missing frozen fixture URL')
+            return json.loads(self._json[url])
+
+    @property
+    def calls(self):
+        with self._lock:return list(self._calls)
 
 
 class _ProcessLedger:
@@ -91,9 +112,12 @@ class DepthCycle:
                     self.status[sym]='HTTP_429';raise ValueError('Native depth API 429')
                 stamp,_,_=_book(payload,sym)
                 rx=time.time_ns()//1_000_000
-                if not 0<=rx-stamp<=MAX_AGE_MS:
-                    self.status[sym]='STALE_OR_FUTURE_AT_RECEIPT';raise ValueError('Native depth receipt age')
-                self.status[sym]='RECEIPT_VALID'
+                if stamp>rx:
+                    self.status[sym]='FUTURE_AT_RECEIPT';raise ValueError('Native depth future receipt')
+                # Preserve the native flow parser/evidence on valid >=2s rows;
+                # such rows are NEVER JIT-fresh. Native parser applies its own
+                # 30s policy, unchanged. No admission and no second request.
+                self.status[sym]='RECEIPT_VALID_2S' if rx-stamp<=MAX_AGE_MS else 'JIT_STALE_AT_RECEIPT'
                 return payload
             except Exception as exc:
                 if _rate_limited(exc):
@@ -109,14 +133,15 @@ class DepthCycle:
 
     def report(self):
         return {'cycle_ms':self.cycle_ms,'requested_symbols':len(self.symbols),
-                'actual_gets':len(self.attempted),'max_per_symbol':1,
+                'fixture_fetch_attempts':len(self.attempted),'max_per_symbol':1,
                 'receipt_status':dict(self.status),'final_decision_age':'NOT_EVALUATED',
                 'full_native_revalidation':'HOLD','actual_performance':'NOT_EVALUATED'}
 
 
 def collect_trial(collect,raw_inputs,symbols,cycle_ms,quote_ts,fetcher,base):
     """Existing native parser/collector, same roster; no external activation."""
-    if base.rstrip('/')!=ORIGIN:raise ValueError('Native trial requires exact MEXC origin')
+    if base.rstrip('/')!=ORIGIN or type(fetcher) is not FrozenFixtureTransport:
+        raise ValueError('Native trial requires exact MEXC origin and frozen fixture transport')
     plan=precursor_plan(raw_inputs,symbols,quote_ts)
     priority=plan['priority_symbols'];early=[s for s in symbols if s not in priority]
     cycle=DepthCycle(cycle_ms,symbols,fetcher)

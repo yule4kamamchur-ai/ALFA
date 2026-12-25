@@ -1522,7 +1522,8 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
     # Detached frozen-clock fixture only; ordinary runtime has no call site or env enable.
     if jit_depth_trial is not False:
         from alfa_depth_receipt_provenance import active as private_depth_observer
-        if (jit_depth_trial is not True or type(now_ms) is not int or fetcher is _http_json or provenance is not None or private_depth_observer() is not None
+        from alfa_jit_depth_native import FrozenFixtureTransport
+        if (jit_depth_trial is not True or type(now_ms) is not int or type(fetcher) is not FrozenFixtureTransport or time.time_ns()//1000000!=now_ms or provenance is not None or private_depth_observer() is not None
             or not primary_profit or apply_locks or not parallel.flow_enabled()
             or os.getenv('ALFA_PRIMARY_DEPTH_LAST','false').strip().lower()!='true'):
             raise ValueError('JIT Depth native trial requires detached frozen fixture')

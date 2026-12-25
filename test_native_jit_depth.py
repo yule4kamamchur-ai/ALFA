@@ -33,7 +33,7 @@ class NativeDepthJITTests(unittest.TestCase):
                     with self.assertRaises(HTTPError):first.result(timeout=2)
                     with self.assertRaises(ValueError):second.result(timeout=2)
                 self.assertEqual(len(calls),1)
-                self.assertEqual(cycle.report()['actual_gets'],1)
+                self.assertEqual(cycle.report()['fixture_fetch_attempts'],1)
                 self.assertEqual(state.cooldown_until_ns,16_000_000_000)
             finally:cycle.close()
             with self.assertRaises(ValueError):native.DepthCycle(NOW,['SOL_USDT'],limited)
@@ -60,6 +60,13 @@ class NativeDepthJITTests(unittest.TestCase):
                 with self.assertRaises(ValueError):cycle.fetch(url)
                 self.assertEqual(len(calls),2)
             finally:cycle.close()
+            stale=payload();stale['data']['timestamp']=NOW-2001
+            cycle=native.DepthCycle(NOW+2,['SOL_USDT'],lambda url:stale)
+            try:
+                self.assertEqual(cycle.fetch(url),stale)
+                self.assertEqual(cycle.report()['receipt_status']['SOL_USDT'],'JIT_STALE_AT_RECEIPT')
+                self.assertEqual(cycle.report()['fixture_fetch_attempts'],1)
+            finally:cycle.close()
 
     def test_actual_native_scanner_and_existing_management_evidence_parity(self):
         import test_alfa_runtime as fx
@@ -80,7 +87,7 @@ class NativeDepthJITTests(unittest.TestCase):
                  'alpha_exit_policy':'V168_STRUCTURAL'}
         self.assertTrue(p.old_evidence(witness));helper.book['v168_probe_history']=[witness]
         seed={par.KEY:{'books':{p.PROFILE:helper.book}}}
-        data=[];reqs=[]
+        data=[];reqs=[];baseline_payloads={};all_traces=[]
         with patch.dict(os.environ),patch('time.time',return_value=now/1000),patch('time.time_ns',return_value=now*1000000),patch.object(native,'_GLOBAL',native._ProcessLedger()):
             fx.a._paper_environment();os.environ.pop('GITHUB_RUN_ID',None);os.environ['ALFA_PRIMARY_DEPTH_LAST']='true'
             for trial in (False,True):
@@ -90,29 +97,66 @@ class NativeDepthJITTests(unittest.TestCase):
                     row=fx.fixture(url)
                     if '/depth/' in url:
                         row.update(success=True,code=0);row['data']['version']=1
+                    baseline_payloads[url]=deepcopy(row)
                     return row
-                state=sc.run_scan(fetcher=fetch,now_ms=now,memory=mem,apply_locks=False,primary_profit=True,jit_depth_trial=trial)
+                frozen=native.FrozenFixtureTransport(baseline_payloads) if trial else None
+                state=sc.run_scan(fetcher=frozen if trial else fetch,now_ms=now,memory=mem,apply_locks=False,primary_profit=True,jit_depth_trial=trial)
+                if trial:calls=frozen.calls
                 self.assertEqual(len([u for u in calls if '/depth/' in u]),7)
                 self.assertEqual(len(set(u for u in calls if '/depth/' in u)),7)
                 if trial:
                     report=state['health'].pop('jit_depth_trial')
-                    self.assertEqual(report['actual_gets'],7)
+                    self.assertEqual(report['fixture_fetch_attempts'],7)
                     self.assertEqual(report['full_native_revalidation'],'HOLD')
                 else:self.assertNotIn('jit_depth_trial',state['health'])
                 state['health']['timings']={}
-                # Native management/evidence on the same frozen scan, no new entries.
-                root=mem[par.KEY]
-                out=par.update(sc,root,state,state.pop('_v164_inputs'),state.pop('_v164_flow'),
-                               allow_new=False,primary_profit=True,allow_new_primary=False)
+                # Actual full native algorithm once per isolated arm, with
+                # observers only. No detector injection or forced candidate here.
+                root=mem[par.KEY];trace={}
+                def identity(pool):
+                    return [tuple(c.get(k) for k in ('symbol','signal_event_key','signal_id','side','entry','stop','tp','order_type','v167_route','model_schema')) for c in pool]
+                def observe_gate(name,fn):
+                    def call(pool,*args,**kwargs):
+                        before=identity(pool)
+                        result=fn(pool,*args,**kwargs)
+                        trace[name]=(before,identity(result[0]))
+                        return result
+                    return call
+                real_admit=p.admit_ranked
+                def observe_admit(scanner,book,eligible,*args,**kwargs):
+                    trace['final_ranked']=identity(p.ranked_candidates(eligible))
+                    chosen=real_admit(scanner,book,eligible,*args,**kwargs)
+                    trace['selected']=identity(chosen)
+                    return chosen
+                with patch.object(p.gate,'filter_pool',side_effect=observe_gate('V176',p.gate.filter_pool)),                     patch.object(p.v175,'filter_pool',side_effect=observe_gate('BTC',p.v175.filter_pool)),                     patch.object(p.alt_trend_pilot,'filter_pool',side_effect=observe_gate('ALT_PILOT',p.alt_trend_pilot.filter_pool)),                     patch.object(p,'weak_route_paper_pool',side_effect=observe_gate('WEAK',p.weak_route_paper_pool)),                     patch.object(p,'admit_ranked',side_effect=observe_admit):
+                    out=par.update(sc,root,state,state.pop('_v164_inputs'),state.pop('_v164_flow'),
+                                   allow_new=True,primary_profit=True,allow_new_primary=True)
                 self.assertFalse(any(r.get('mode')=='ERROR' for r in out['accounts'].values()))
-                data.append((root,state,out));reqs.append(Counter(calls))
-            self.assertEqual(reqs[0],reqs[1]);self.assertEqual(data[0],data[1])
+                self.assertIn('final_ranked',trace);self.assertIn('selected',trace)
+                data.append((root,state,out));reqs.append(Counter(calls));all_traces.append(trace)
+            self.assertEqual(reqs[0],reqs[1]);self.assertEqual(data[0],data[1]);self.assertEqual(all_traces[0],all_traces[1])
+            trace=all_traces[0]
+            print('JIT_NATIVE_FIXTURE_PAIR', {name:len(value) if name in ('final_ranked','selected') else [len(x) for x in value] for name,value in trace.items()},
+                  'NO_FINAL_ELIGIBLE_NOT_EVALUATED' if not trace['final_ranked'] else 'FIXTURE_FINAL_RANK_ONLY_NOT_LIVE')
+
+    def test_real_or_unbounded_fetcher_rejected_before_any_request(self):
+        import test_alfa_runtime as fx
+        import mexc_multi_scanner as sc
+        calls=[]
+        def unsafe(url):calls.append(url);return {}
+        with patch.dict(os.environ),patch('time.time_ns',return_value=NOW*1000000):
+            fx.a._paper_environment();os.environ['ALFA_PRIMARY_DEPTH_LAST']='true'
+            with self.assertRaises(ValueError):
+                sc.run_scan(fetcher=unsafe,now_ms=NOW,memory={},apply_locks=False,primary_profit=True,jit_depth_trial=True)
+            with self.assertRaises(ValueError):
+                sc.run_scan(fetcher=native.FrozenFixtureTransport({}),now_ms=NOW+1,memory={},apply_locks=False,primary_profit=True,jit_depth_trial=True)
+        self.assertEqual(calls,[])
 
     def test_native_precursor_rank_late_only_no_second_request(self):
         import test_alfa_runtime as fx
         import mexc_multi_scanner as sc
         now=fx.DepthLastScheduleTests.NOW
-        actual=sc.analyze_instrument;calls=[]
+        actual=sc.analyze_instrument;calls=[];captured={}
         def detector(spec,*args,**kwargs):
             out=actual(spec,*args,**kwargs)
             sym=spec['symbol']
@@ -127,11 +171,14 @@ class NativeDepthJITTests(unittest.TestCase):
         def fetch(url):
             calls.append(url);row=fx.fixture(url)
             if '/depth/' in url:row.update(success=True,code=0);row['data']['version']=1
+            captured[url]=deepcopy(row)
             return row
         with patch.dict(os.environ),patch('time.time',return_value=now/1000),patch('time.time_ns',return_value=now*1000000),patch.object(native,'_GLOBAL',native._ProcessLedger()),patch.object(sc,'analyze_instrument',side_effect=detector):
             fx.a._paper_environment();os.environ.pop('GITHUB_RUN_ID',None);os.environ['ALFA_PRIMARY_DEPTH_LAST']='true'
-            state=sc.run_scan(fetcher=fetch,now_ms=now,memory={},apply_locks=False,primary_profit=True,jit_depth_trial=True)
-        d=[urlsplit(u).path.split('/')[-1] for u in calls if '/depth/' in u]
+            sc.run_scan(fetcher=fetch,now_ms=now,memory={},apply_locks=False,primary_profit=True)
+            frozen=native.FrozenFixtureTransport(captured)
+            state=sc.run_scan(fetcher=frozen,now_ms=now,memory={},apply_locks=False,primary_profit=True,jit_depth_trial=True)
+        d=[urlsplit(u).path.split('/')[-1] for u in frozen.calls if '/depth/' in u]
         self.assertEqual(len(d),7);self.assertEqual(len(set(d)),7)
         self.assertEqual(set(d[-2:]),{'SOL_USDT','LINK_USDT'})
         report=state['health']['jit_depth_trial']
