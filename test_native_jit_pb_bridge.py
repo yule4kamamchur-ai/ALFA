@@ -210,7 +210,7 @@ class BoundedPBAcquisitionTests(unittest.TestCase):
             b,f,pace=case.setup_broker()
             for sym in sorted(tr.SYMBOLS-{LTC,SOL}):b.fetch('B',tr._depth(sym))
             for sym in (LTC,SOL):b.fetch('B',tr._funding(sym))
-            cap=object.__new__(tr.PBArmCapture);cap.broker=b;cap.priority=(LTC,SOL);cap.closed=False
+            cap=object.__new__(tr.PBArmCapture);cap.broker=b;cap.priority=(LTC,SOL);cap.closed=False;cap.failure=None;cap.started={LTC,SOL}
             cap.scope=SimpleNamespace(nominal_ms=T);cap.deadline=11.
             cap.streams={sym:SimpleNamespace(error=None,closing=False,source=None,
                 thread=SimpleNamespace(is_alive=lambda:True)) for sym in cap.priority}
@@ -223,9 +223,32 @@ class BoundedPBAcquisitionTests(unittest.TestCase):
         b,f,cap=ready();before=len(f.calls);clock=[10.]
         b.pace=lambda:clock.__setitem__(0,12.)
         with patch('alfa_jit_live_transport._wall',return_value=T),patch('time.monotonic',side_effect=lambda:clock[0]):
-            with self.assertRaisesRegex(tr.Hold,'PB_SEED_CLOCK_OR_STOP'):b.fetch('B',tr._depth(LTC),pb_guard=cap)
+            with self.assertRaisesRegex(tr.Hold,'PB_GLOBAL_SOURCE_STOP'):b.fetch('B',tr._depth(LTC),pb_guard=cap)
         self.assertEqual(len(f.calls),before)
         self.assertNotIn(('B',tr._depth(LTC)),b.ledger)
+        # An error on the first stream must stop even the other symbol's
+        # otherwise valid seed before existing limiter or physical wire.
+        b,f,cap=ready();before=len(f.calls);cap.streams[LTC].error='WS_CLOSED'
+        with patch('alfa_jit_live_transport._wall',return_value=T),patch('time.monotonic',return_value=10.):
+            with self.assertRaisesRegex(tr.Hold,'PB_GLOBAL_SOURCE_STOP'):b.fetch('B',tr._depth(SOL),pb_guard=cap)
+        self.assertEqual(len(f.calls),before)
+        self.assertNotIn(('B',tr._depth(SOL)),b.ledger)
+
+    def test_process_deadline_alarm_fences_and_restores(self):
+        import signal
+        from alfa_jit_live_transport import _pb_process_alarm,Hold
+        old=object()
+        with patch('signal.getitimer',return_value=(0.0,0.0)),patch('signal.signal',return_value=old) as handler, \
+             patch('signal.setitimer') as timer,patch('time.monotonic',return_value=10.):
+            with self.assertRaisesRegex(Hold,'PB_PROCESS_DEADLINE'):
+                with _pb_process_alarm(13.) as disarm:
+                    handler.call_args_list[0].args[1](None,None)
+            self.assertEqual(timer.call_args_list[0].args,(signal.ITIMER_REAL,3.))
+            self.assertEqual(timer.call_args_list[-1].args,(signal.ITIMER_REAL,0))
+            self.assertEqual(handler.call_args_list[-1].args,(signal.SIGALRM,old))
+        with patch('signal.getitimer',return_value=(1.0,0.0)):
+            with self.assertRaisesRegex(Hold,'PB_PROCESS_DEADLINE_SCOPE'):
+                with _pb_process_alarm(13.):pass
 
     def test_seed_budget_order_and_hard_live_release_off(self):
         from alfa_jit_live_transport import PBArmCapture,capture_pb_priority_arm,Hold
@@ -234,7 +257,8 @@ class BoundedPBAcquisitionTests(unittest.TestCase):
         # instantiate a real socket or live broker.
         calls=[];priority=('LINK_USDT','SOL_USDT')
         class Stream:
-            def __init__(self,sym):self.sym=sym
+            def __init__(self,sym):
+                self.sym=sym;self.error=None;self.closing=False;self.thread=SimpleNamespace(is_alive=lambda:True)
             def start(self):calls.append(('subscribe',self.sym))
             def attach(self,seed):calls.append(('attach',self.sym))
             def wait_ready(self):calls.append(('ready',self.sym))
@@ -244,12 +268,22 @@ class BoundedPBAcquisitionTests(unittest.TestCase):
             def receipt(self,arm,url):return {}
         cap=object.__new__(PBArmCapture);cap.priority=priority;cap.scope=SimpleNamespace(nominal_ms=1800000000000)
         cap.broker=Broker();cap.streams={sym:Stream(sym) for sym in priority};cap.seed_count=0;cap.deadline=10.
+        cap.closed=False;cap.failure=None;cap.started=set()
         with patch('alfa_jit_live_transport._wall',return_value=1800000000100),patch('time.monotonic',return_value=0.):
             cap.collect()
         self.assertEqual(calls,[('subscribe','LINK_USDT'),('subscribe','SOL_USDT'),
             ('seed','LINK_USDT'),('attach','LINK_USDT'),('seed','SOL_USDT'),('attach','SOL_USDT'),
             ('ready','LINK_USDT'),('ready','SOL_USDT')])
         self.assertEqual(cap.seed_count,2)
+        calls.clear();cap.started=set();cap.seed_count=0
+        class FailedStream(Stream):
+            def start(self):
+                super().start();self.error='WS_CLOSED'
+        cap.streams={priority[0]:FailedStream(priority[0]),priority[1]:Stream(priority[1])}
+        with patch('alfa_jit_live_transport._wall',return_value=1800000000100),patch('time.monotonic',return_value=0.):
+            with self.assertRaisesRegex(Hold,'PB_GLOBAL_SOURCE_STOP'):cap.collect()
+        self.assertEqual(calls,[('subscribe','LINK_USDT')])
+        self.assertEqual(cap.seed_count,0)
         with self.assertRaisesRegex(Hold,'PB_LIVE_SOURCE_RELEASE_MISSING'):
             with capture_pb_priority_arm(None,None,None,()):pass
 

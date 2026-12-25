@@ -225,7 +225,8 @@ class BoundFetcher:
 # arm with preliminary eligible priority. It reuses the same REST broker seed
 # budget and official bounded wire parser, not a second market scanner.
 from contextlib import contextmanager
-from threading import Thread,Condition
+from threading import Thread,Condition,current_thread,main_thread
+import signal
 from ops.alfa_mexc_pb_depth_off import decode as decode_pb,Hold as PBHold
 from ops.alfa_mexc_pb_source_off import Source as PBSource
 from ops.alfa_mexc_pb_wire import WS as PBWire
@@ -244,7 +245,7 @@ class _BufferedPBStream:
         self.symbol=symbol;self.candidate=candidate;self.deadline=deadline
         self.condition=Condition();self.buffer=deque();self.buffer_bytes=0;self.frames=0
         self.source=None;self.error=None;self.closing=False;self.thread=None
-        self.wire=PBWire(deadline)
+        self.wire=PBWire(deadline);self.failure_callback=None
 
     def start(self):
         self.wire.open()
@@ -270,11 +271,13 @@ class _BufferedPBStream:
                     self.condition.notify_all()
             if not self.closing:raise Hold('PB_SOURCE_DEADLINE')
         except Exception as exc:
+            notify=False
             with self.condition:
                 if not self.closing:
-                    self.error=str(exc) if isinstance(exc,(PBHold,Hold)) else type(exc).__name__
+                    self.error=str(exc) if isinstance(exc,(PBHold,Hold)) else type(exc).__name__;notify=True
                     if self.source is not None:self.source.invalidate()
                 self.condition.notify_all()
+            if notify and self.failure_callback is not None:self.failure_callback(self.error)
 
     def _consume(self,body,receive):
         # Must be called under condition. No market payload written/logged.
@@ -340,15 +343,34 @@ class PBArmCapture:
         if auth is not _PB_CAPTURE_AUTH:raise Hold('PB_CAPTURE_AUTH')
         from alfa_jit_pb_bridge import native_spec_digest
         self.scope=scope;self.stage=stage;self.broker=broker;self.priority=tuple(priority)
-        self.deadline=deadline;self.streams={};self.seed_count=0;self.closed=False
+        self.deadline=deadline;self.streams={};self.seed_count=0;self.closed=False;self.started=set();self.failure=None
         eligible=stage.primary._preflow[1]
         for sym in self.priority:
             candidates=[c for c in eligible if c.get('symbol')==sym]
             if not candidates or len({native_spec_digest(c) for c in candidates})!=1:
                 raise Hold('PB_NATIVE_PRIORITY_OR_SPEC_UNKNOWN')
-            self.streams[sym]=_BufferedPBStream(sym,deepcopy(candidates[0]),deadline)
+            stream=_BufferedPBStream(sym,deepcopy(candidates[0]),deadline)
+            stream.wire.guard=self.check_all_started
+            stream.failure_callback=self.fail_stream
+            self.streams[sym]=stream
+
+    def fail_stream(self,reason):
+        # Reader sets stream.error before requesting this global stop; the
+        # actual wire callback can observe failure even while broker lock is held.
+        self.failure=self.failure or reason
+        with self.broker.lock:self.broker._halt('PB_STREAM_'+reason)
+
+    def check_all_started(self):
+        if (self.closed or self.failure or self.broker.stop or time.monotonic()>=self.deadline
+            or _wall()//60000!=self.scope.nominal_ms//60000):
+            raise Hold('PB_GLOBAL_SOURCE_STOP')
+        for sym in tuple(self.started):
+            stream=self.streams[sym]
+            if stream.error or stream.closing or stream.thread is None or not stream.thread.is_alive():
+                raise Hold('PB_GLOBAL_SOURCE_STOP')
 
     def before_seed_wire(self,url):
+        self.check_all_started()
         match=[s for s in self.priority if url==_depth(s)]
         if (len(match)!=1 or self.closed or self.broker.stop or time.monotonic()>=self.deadline
             or _wall()//60000!=self.scope.nominal_ms//60000):raise Hold('PB_SEED_CLOCK_OR_STOP')
@@ -359,16 +381,23 @@ class PBArmCapture:
     def collect(self):
         # Subscribe/buffer first, then one broker-owned seed per chosen
         # symbol, after current funding and all nonpriority B requests.
-        for stream in self.streams.values():stream.start()
         for sym,stream in self.streams.items():
+            self.check_all_started()
+            stream.start();self.started.add(sym)
+            self.check_all_started()
+        for sym,stream in self.streams.items():
+            self.check_all_started()
             if self.broker.stop or time.monotonic()>=self.deadline or _wall()//60000!=self.scope.nominal_ms//60000:
                 raise Hold('PB_SEED_CLOCK_OR_STOP')
             url=_depth(sym);self.broker.fetch('B',url,timeout=min(7.,max(.001,self.deadline-time.monotonic())),pb_guard=self)
+            self.check_all_started()
             self.seed_count+=1;stream.attach(self.broker.receipt('B',url))
-        for stream in self.streams.values():stream.wait_ready()
+        for stream in self.streams.values():
+            self.check_all_started();stream.wait_ready()
+        self.check_all_started()
 
     def healthy(self):
-        return (not self.closed and not self.broker.stop and self.seed_count==len(self.priority)
+        return (not self.closed and not self.failure and not self.broker.stop and self.seed_count==len(self.priority)
             and all(not s.error and not s.closing and s.source is not None and s.thread is not None
                     and s.thread.is_alive() for s in self.streams.values())
             and time.monotonic()<self.deadline)
@@ -394,6 +423,20 @@ class PBArmCapture:
 
 
 @contextmanager
+def _pb_process_alarm(deadline):
+    if current_thread() is not main_thread() or signal.getitimer(signal.ITIMER_REAL)!=(0.0,0.0):
+        raise Hold('PB_PROCESS_DEADLINE_SCOPE')
+    def interrupt(*_):raise Hold('PB_PROCESS_DEADLINE')
+    old_handler=signal.signal(signal.SIGALRM,interrupt)
+    def disarm():signal.setitimer(signal.ITIMER_REAL,0)
+    try:
+        signal.setitimer(signal.ITIMER_REAL,max(.001,deadline-time.monotonic()))
+        yield disarm
+    finally:
+        disarm();signal.signal(signal.SIGALRM,old_handler)
+
+
+@contextmanager
 def capture_pb_priority_arm(scope,stage,broker,priority):
     from alfa_jit_live_adapter import _live_arm_allowed,PB_NATIVE_PAIR_READY
     if (not PB_NATIVE_PAIR_READY or not _live_arm_allowed(scope,scope.nominal_ms)
@@ -404,11 +447,17 @@ def capture_pb_priority_arm(scope,stage,broker,priority):
     left_ms=(scope.nominal_ms//60000+1)*60000-_wall()
     if left_ms<500:raise Hold('PB_COMMON_MINUTE_WINDOW')
     deadline=time.monotonic()+min(10.,left_ms/1000.)
-    captured=PBArmCapture(_PB_CAPTURE_AUTH,scope,stage,broker,priority,deadline)
-    try:
-        captured.collect();yield captured
-    except Exception as exc:
-        # No reconnect, no second seed, no fallback REST decision on this arm.
-        with broker.lock:broker._halt(str(exc) if isinstance(exc,(Hold,PBHold)) else type(exc).__name__)
-        raise
-    finally:captured.close()
+    # Exact production-like read-only proof runs only in its isolated main
+    # process. A socket timeout alone cannot bound blocking DNS/driver code.
+    captured=None
+    with _pb_process_alarm(deadline) as disarm:
+        try:
+            captured=PBArmCapture(_PB_CAPTURE_AUTH,scope,stage,broker,priority,deadline)
+            captured.collect();yield captured
+        except Exception as exc:
+            # No reconnect, no second seed, no fallback REST decision on this arm.
+            with broker.lock:broker._halt(str(exc) if isinstance(exc,(Hold,PBHold)) else type(exc).__name__)
+            raise
+        finally:
+            disarm()
+            if captured is not None:captured.close()
