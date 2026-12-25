@@ -226,7 +226,8 @@ class SourceReplayTests(unittest.TestCase):
             self.assertEqual(broken['prospective_consecutive_ready'],0)
             self.assertEqual(broken['decisions'],current['decisions'])
             self.assertEqual(broken['model_delta'],current['model_delta'])
-            rec=broken['model_failure_receipts'][0]
+            rec=broken['model_failure_receipts'][-1]
+            self.assertEqual(broken['model_failure_receipts'][:-1],current['model_failure_receipts'])
             self.assertEqual(rec['operation_diagnostic'],operation)
             self.assertEqual(rec['observed_minimum_operations'],301)
             self.assertEqual(rec['diagnostic_status'],'OBSERVED_SANITIZED')
@@ -235,7 +236,7 @@ class SourceReplayTests(unittest.TestCase):
             self.assertEqual(held['model_failure_receipts'],broken['model_failure_receipts'])
             hostile=deepcopy(failed)
             hostile['model_delta']['operation_diagnostic']['histogram']={'RAW_SECRET_PATH':301}
-            sanitized=src.append_decisions(current,hostile,m)['model_failure_receipts'][0]
+            sanitized=src.append_decisions(current,hostile,m)['model_failure_receipts'][-1]
             self.assertIsNone(sanitized['operation_diagnostic'])
             self.assertEqual(sanitized['observed_minimum_operations'],257)
             self.assertNotIn('RAW_SECRET_PATH',str(sanitized))

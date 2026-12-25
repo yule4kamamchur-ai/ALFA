@@ -175,9 +175,10 @@ class RowSeedNativeParityTests(unittest.TestCase):
                 __getitem__=get=__bool__=__len__=__contains__=__iter__=items=keys=values=trap
                 def __deepcopy__(self,memo):return self
             results=[];ranked_outputs=[]
-            for engine,cache in ((baseline,'reference'),(optimized,'absent'),(optimized,'poison')):
+            for engine,cache in ((baseline,'reference'),(optimized,'absent'),(optimized,'placeholder'),(optimized,'poison')):
                 x=deepcopy(src); root=deepcopy(seed); ev=[]; decisions=[];ranked=[]
                 if cache=='absent':root.pop('last_summary',None)
+                if cache=='placeholder':root['last_summary']=None
                 if cache=='poison':root['last_summary']=PoisonDisplay({'balance_usdt':-1e9,'open_count':999,'invalid':'STALE_DISPLAY_ONLY'})
                 def evidence_cache(history,asof):
                     ev.append(deepcopy((history,asof)))
@@ -216,10 +217,23 @@ class RowSeedNativeParityTests(unittest.TestCase):
                                 sc._json_bytes(x)))
                 ranked_outputs.append(ranked)
             self.assertEqual(results[0],results[1])
-            self.assertEqual(results[1],results[2])
+            # Existing display key must retain its exact insertion position:
+            # placeholder None and poisoned contents both overwrite it.
+            self.assertEqual(results[2],results[3])
+            # Absent cache creates a key at the end, a real positional
+            # difference, not a decision difference. Never claim full byte
+            # equality across absence/position change. Compare every ordered
+            # decision-state byte and regenerated summary separately.
+            left,right=results[1],results[2]
+            decision_left={k:v for k,v in left[0].items() if k!='last_summary'}
+            decision_right={k:v for k,v in right[0].items() if k!='last_summary'}
+            self.assertEqual(sc._json_bytes(decision_left),sc._json_bytes(decision_right))
+            self.assertEqual(sc._json_bytes(pack_memory({par.KEY:{'books':{p.PROFILE:decision_left}}})),
+                             sc._json_bytes(pack_memory({par.KEY:{'books':{p.PROFILE:decision_right}}})))
+            self.assertEqual((left[1],left[2],left[3],left[5],left[6]),(right[1],right[2],right[3],right[5],right[6]))
             self.assertTrue(ranked_outputs[1],"Native rank/admission path not executed")
-            self.assertEqual(ranked_outputs[1],ranked_outputs[2])
-            print("CACHE_NATIVE_PARITY exact_absent_poison=true active_LIMIT+V171_evidence+rank+financial+persist_bytes=true fixture_only")
+            self.assertEqual(ranked_outputs[1],ranked_outputs[2]);self.assertEqual(ranked_outputs[2],ranked_outputs[3])
+            print("CACHE_NATIVE_PARITY exact_placeholder_poison_full_bytes=true absent_ordered_decision_bytes_and_summary=true active_LIMIT+V171_evidence+rank+financial=true fixture_only")
             # Healthy unseeded native parallel profiles also remain equivalent.
             parallel=[]
             for engine in (baseline,optimized):
