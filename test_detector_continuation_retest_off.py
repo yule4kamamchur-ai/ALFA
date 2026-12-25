@@ -48,6 +48,11 @@ def synthetic_base():
              volume_24h=1000000.,rvol=1.,range_pos=.5)
     h.liquidation_fixture(b)
     b.update(bid=.5969,ask=.5970,price=.5970,quote_ts=NOW)
+    # Generated native mark must bind to exactly the generated bid/ask.
+    # stock.liquidation_fixture had bid=ask=entry, not the supplied spread.
+    import alfa_primary_liquidation as liq
+    b['liquidation_mark']=liq.capture_mark(dict(symbol=b['symbol'],timestamp=NOW,
+        bid1=b['bid'],ask1=b['ask'],fairPrice=b['price']),NOW)
     return b
 
 
