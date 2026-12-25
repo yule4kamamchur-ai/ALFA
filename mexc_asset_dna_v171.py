@@ -5,6 +5,7 @@ OHLC zones are proxies, not observations of resting client stops.
 from __future__ import annotations
 import math, os
 from statistics import mean
+from contextvars import ContextVar
 from mexc_direction import contiguous, scale
 from mexc_geometry import directional_round
 from mexc_potential_v1684 import complete
@@ -129,6 +130,9 @@ def ttl_reach_budget(five, side, atr_m5, now, ttl_seconds):
     return dict(status='CONDITIONAL_HISTORICAL_SCREEN',budget=budget,windows=len(excursions),window_seconds=horizon*300)
 
 
+_ST_DETECTOR_RETEST_SCOPE=ContextVar('ST_DETECTOR_RETEST_SCOPE',default=None)
+
+
 def _confirmed_st_detector_level(c, raw):
     """Exact source binding for the OFF detector-owned retest proposal.
 
@@ -183,7 +187,12 @@ def detector_retest_origin_proposal(sc,c,series,zones,now,*,base,consumed,spec):
              and r.get('signal_event_key')==c.get('signal_event_key')]
     if len(matches)!=1 or _confirmed_st_detector_level(c,matches[0]) is None:
         result.update(status='HOLD_NATIVE_DETECTOR_NOT_CONFIRMED',detector_reason=diagnostics.get(detector.RETEST));return result
-    extra,reason=displaced(c,series,zones,now,_confirmed_detector_retest=matches[0])
+    token=object()
+    scope=_ST_DETECTOR_RETEST_SCOPE.set((token,c,now,matches[0]))
+    try:
+        extra,reason=displaced(c,series,zones,now,_confirmed_detector_retest=token)
+    finally:
+        _ST_DETECTOR_RETEST_SCOPE.reset(scope)
     seen={(a['entry'],a['stop']) for a in baseline}
     result.update(additional=[a for a in extra if (a['entry'],a['stop']) not in seen],
                   proposal_reason=reason,detector_reason=diagnostics.get(detector.RETEST),status='NATIVE_ORIGIN_CANDIDATE_ONLY')
@@ -211,7 +220,10 @@ def displaced(c,series,zones,now,*,reachability_research=None,_confirmed_detecto
     # liquidity level is not evidence for this episode.
     source=c.get('v1686_zone')
     if _confirmed_detector_retest is not None:
-        detector_level=_confirmed_st_detector_level(c,_confirmed_detector_retest)
+        proof=_ST_DETECTOR_RETEST_SCOPE.get()
+        if proof is None or proof[0] is not _confirmed_detector_retest or proof[1] is not c or proof[2]!=now:
+            return [],'V171_DETECTOR_RETEST_PROOF_UNKNOWN'
+        detector_level=_confirmed_st_detector_level(c,proof[3])
         if source or detector_level is None:return [],'V171_DETECTOR_RETEST_PROOF_UNKNOWN'
         level,known=detector_level
         levels=[(level,level,known,'ORIGIN_RETEST')]
