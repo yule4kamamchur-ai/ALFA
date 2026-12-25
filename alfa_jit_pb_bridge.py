@@ -83,10 +83,10 @@ def _seed_record(seed,sym,r,actual):
 
 
 class Batch:
-    def __init__(self,auth,pairs,seeds,candidates,priority,actual):
+    def __init__(self,auth,pairs,seeds,candidates,priority,actual,capture=None):
         _need(auth is _AUTH and type(pairs) is dict and type(seeds) is dict and 0<len(pairs)<=MAX_PRIORITY
             and set(pairs)<=set(priority),'PB_PRIORITY_SCOPE')
-        self.actual=actual;self.items={}
+        self.actual=actual;self.items={};self.capture=capture
         for sym,pair in pairs.items():
             _need(type(pair) is tuple and len(pair)==2 and type(pair[0]) is Source and type(pair[1]) is BookReceipt,
                 'PB_EXACT_SOURCE_RECEIPT_REQUIRED')
@@ -114,6 +114,7 @@ class Batch:
     def validate(self,sym,record=None,flow=None,*,wall=None):
         try:
             source,r,projection,rec=self.items[sym]
+            if self.capture is not None and not self.capture.healthy():return False
             if record is not None and record!=rec:return False
             if flow is not None:
                 if {k:v for k,v in flow.items() if k.startswith('depth_') or k in ('best_bid','best_ask')}!=projection:return False
@@ -134,6 +135,46 @@ def fixture_scope(pairs,seeds,candidates,priority,actual,fixture_transport):
     token=_SCOPE.set(batch)
     try:yield batch
     finally:_SCOPE.reset(token)
+
+
+@contextmanager
+def live_batch_scope(capture,scope,pairs,seeds,candidates,actual):
+    from alfa_jit_live_transport import PBArmCapture
+    from alfa_jit_live_adapter import _live_arm_allowed,PB_NATIVE_PAIR_READY
+    _need(PB_NATIVE_PAIR_READY and type(capture) is PBArmCapture and capture.scope is scope
+        and _live_arm_allowed(scope,scope.nominal_ms) and capture.healthy() and _SCOPE.get() is None
+        and type(pairs) is dict and set(pairs)==set(capture.priority)
+        and all(pair[0] is capture.streams[sym].source for sym,pair in pairs.items()),'PB_LIVE_CAPTURE_SCOPE')
+    from alfa_jit_live_transport import _depth
+    _need(all(seeds[sym]==scope.broker.receipt('B',_depth(sym),actual) for sym in pairs),'PB_BROKER_SEED_BINDING')
+    batch=Batch(_AUTH,pairs,seeds,candidates,capture.priority,actual,capture=capture)
+    token=_SCOPE.set(batch)
+    try:yield batch
+    finally:_SCOPE.reset(token)
+
+
+def current_batch():
+    return _SCOPE.get()
+
+
+@contextmanager
+def bind_native_context(batch):
+    _need(type(batch) is Batch and batch.capture is not None and batch.capture.healthy()
+        and _SCOPE.get() in (None,batch)
+        and all(batch.validate(sym) for sym in batch.items),'PB_NATIVE_CONTEXT_SOURCE_CHANGED')
+    token=_SCOPE.set(batch)
+    try:yield
+    finally:_SCOPE.reset(token)
+
+
+def live_seed_matches(scope,record,sym,actual):
+    from alfa_jit_live_transport import _depth
+    batch=_SCOPE.get()
+    try:
+        return (type(batch) is Batch and batch.capture is not None and batch.capture.scope is scope
+            and batch.actual==actual and batch.validate(sym,record)
+            and record['seed_receipt_sha256']==_hash(scope.broker.receipt('B',_depth(sym),actual)))
+    except (KeyError,TypeError,ValueError,RuntimeError):return False
 
 
 def is_pb(record):

@@ -83,6 +83,72 @@ MAX_IDENTITIES = 4096
 MAX_REASONS = 64
 CYCLE_VERSION = 'ALFA_MARKET_LIMIT_CYCLE_FUNNEL_V2'
 ORDERS = ('MARKET','LIMIT','UNKNOWN')
+# Optional backwards-compatible joint evidence. Never publish arbitrary
+# reason strings or candidate identifiers in this added field.
+PREVIEW_JOINT_VERSION = 'ALFA_FUNDED_PREVIEW_STAGE_OUTCOME_V1'
+PREVIEW_JOINT_REASONS = frozenset((
+    'ADMITTED',
+    'NOT_SELECTED',
+    'ADMISSION_UNAVAILABLE',
+    'SIGNAL_GATE_FILTER',
+    'BTC_PRESSURE_FILTER',
+    'ALFA_ALT_TREND_CONTEXT_UNAVAILABLE',
+    'ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN',
+    'V171_PROBATION_NEEDS_EXPANSION',
+    'ALFA_PRIMARY_FUNDED_FULL_RISK_UNAVAILABLE',
+    'V171_NONPREF_MARKET_NEEDS_PROOF',
+    'V1711_IGNITION_NEEDS_LOCAL_STRUCTURE',
+    'V176_BTC_BULLISH_SHORT_GUARD',
+    'V168_SYMBOL_BUSY',
+    'V1711_FLAT_WITHOUT_BREAK',
+    'V176_BTC_BULLISH_SHORT_LEADER',
+    'V171_MEMORY_RETEST_NEEDS_TREND',
+    'ALFA_ALT_TREND_COUNTER_UNCONFIRMED',
+    'ALFA_PRIMARY_GROSS_RR_LT_2_00',
+    'ALFA_WEAK_ROUTE_PAPER_V1',
+    'V1711_LOCAL_OPPOSING',
+    'ALFA_PRIMARY_DEPTH_STALE_2000',
+    'ALFA_PRIMARY_DEPTH_UNKNOWN_2000',
+    'CAT_A_EXHAUSTED_IMPULSE',
+    'CAT_A_HTF_NEUTRAL_BOTH_ZERO',
+    'CAT_A_BREAK_ONLY_IN_TRANSITION',
+    'ALFA_PRIMARY_NET_TP_LT_10',
+    'ALFA_PRIMARY_NET_RR_GT_5_00',
+    'ALFA_PRIMARY_NET_RR_UNKNOWN',
+    'ALFA_PRIMARY_GROSS_RR_UNKNOWN',
+    'ALFA_PRIMARY_LIQUIDATION_DATA_UNKNOWN',
+    'ALFA_PRIMARY_DYNAMIC_LIMIT_NET_TP_UNVERIFIED',
+    'NATIVE_ADMISSION_NOT_OBSERVED',
+    'NATIVE_REPLACEMENT_PORTFOLIO_CAP',
+    'V171_NO_DISPLACED_STRUCTURE',
+    'V171_MKT_NO_H1_ANCHOR_IN_BAND',
+    'V168_ROUTE_REVALIDATION',
+    'V171_NET_TP_LT_8',
+    'V171_FULL_RISK_UNAVAILABLE',
+    'V171_MKT_STRUCTURE_STALE',
+    'ALFA_PRIMARY_TARGET_IDENTITY_CHANGED',
+    'ALFA_PRIMARY_NET_TP_UNKNOWN',
+    'ALFA_PRIMARY_FUNDED_COLLATERAL_UNKNOWN',
+    'ALFA_PRIMARY_FUNDED_COLLATERAL_UNAVAILABLE',
+    'V168_ACTIVE_RISK_BUSY',
+    'V168_INVALID_GEOMETRY',
+    'V168_INVALID_STOP_SPEC',
+    'V168_STOP_TOO_TIGHT',
+    'V168_TARGET_R_RANGE',
+    'V168_INVALID_COST',
+    'V168_CONTRACT_LEVERAGE',
+    'ALFA_PRIMARY_EXPERIMENTAL_MARGIN_CONFLICT',
+    'V168_MARGIN',
+    'V168_NET_TP_LT_7',
+    'V168_NEGATIVE_EVIDENCE',
+    'V168_FORECAST_UNCERTAIN',
+    'CAT_A_LOW_NET_RR',
+    'CAT_A_CONFIGURATION_HOLD',
+    'CAT_A_DUPLICATE_SIGNAL',
+    'CAT_A_BLOCKED',
+))
+PREVIEW_JOINT_STAGES = ('PRE_FINAL_NOT_ELIGIBLE','ADMISSION_UNAVAILABLE','SIGNAL_GATE_FILTER',
+    'BTC_PRESSURE_FILTER','POST_PRESSURE_FILTER','FINAL_REJECTED','FINAL_NOT_SELECTED','NATIVE_SELECTED')
 
 
 def _order(value):
@@ -139,7 +205,8 @@ class MarketCycle:
         self.groups={kind:dict(raw=0,raw_unknown_event=0,raw_results=Counter(),raw_events=set(),
             dna=Counter(),dna_market_absence=Counter(),targets=0,target_unknown_event=0,target_unknown_variant=0,
             target_events=set(),target_variants=set(),target_from_raw_order=Counter(),funded_preview=Counter(),stages=Counter(),
-            outcomes=Counter(),final_rejection_reasons=Counter(),native_selected_receipt=Counter()) for kind in ORDERS}
+            outcomes=Counter(),final_rejection_reasons=Counter(),native_selected_receipt=Counter(),
+            preview_pass_joint={stage:Counter() for stage in PREVIEW_JOINT_STAGES}) for kind in ORDERS}
 
     def _unique(self, values, key, group, unknown):
         if key is None:group[unknown]+=1
@@ -203,6 +270,9 @@ class MarketCycle:
         elif ident in pools[0]:stage='ADMISSION_UNAVAILABLE'
         else:stage='PRE_FINAL_NOT_ELIGIBLE'
         g['stages'][stage]+=1;_count(g['outcomes'],reason)
+        if money=='FUNDED_PREVIEW_PASS':
+            label=reason if type(reason) is str and reason in PREVIEW_JOINT_REASONS else 'UNKNOWN_REASON'
+            g['preview_pass_joint'][stage][label]+=1
         if stage=='NATIVE_SELECTED':
             # Selection is distinct from actual OPEN/PENDING. Confirm only
             # an exact native active receipt whose identity and time match.
@@ -215,6 +285,17 @@ class MarketCycle:
                 if order=='MARKET' and a.get('phase')=='OPEN' and type(a.get('opened_ts')) is int and a.get('opened_ts')==self.now:receipt='MARKET_OPEN_CONFIRMED'
                 elif order=='LIMIT' and a.get('phase')=='PENDING_LIMIT' and type(a.get('placed_ts')) is int and a.get('placed_ts')==self.now:receipt='LIMIT_PLACED_CONFIRMED'
             g['native_selected_receipt'][receipt]+=1
+
+    def _preview_joint_report(self,g):
+        by_stage={stage:dict(counts) for stage,counts in g['preview_pass_joint'].items() if counts}
+        n=sum(sum(counts.values()) for counts in by_stage.values())
+        expected=g['funded_preview'].get('FUNDED_PREVIEW_PASS',0)
+        unknown=sum(counts.get('UNKNOWN_REASON',0) for counts in by_stage.values())
+        status=('INCOMPLETE' if self.errors or self.overflow or self.unmapped_raw_result or n!=expected else
+            'UNKNOWN_REASON_PRESENT' if unknown else 'OBSERVED')
+        return dict(version=PREVIEW_JOINT_VERSION,status=status,observations=n,
+            expected_funded_preview_pass=expected,unknown_reason_observations=unknown,
+            by_stage_and_reason=by_stage)
 
     @_guard
     def report(self):
@@ -230,7 +311,7 @@ class MarketCycle:
                 target_from_raw_order=dict(g['target_from_raw_order']),
                 funded_preview=dict(g['funded_preview']),stages=dict(g['stages']),outcomes=dict(g['outcomes']),
                 final_rejection_reasons=dict(g['final_rejection_reasons']),
-                native_selected_receipts=dict(g['native_selected_receipt']))
+                native_selected_receipts=dict(g['native_selected_receipt']),funded_preview_pass_joint=self._preview_joint_report(g))
         return dict(version=CYCLE_VERSION,asof_ts=self.now,
             status='INCOMPLETE' if self.errors or self.overflow or self.unmapped_raw_result else 'OBSERVED',
             observer_errors=self.errors,identity_overflow=self.overflow,unmapped_raw_results=self.unmapped_raw_result,

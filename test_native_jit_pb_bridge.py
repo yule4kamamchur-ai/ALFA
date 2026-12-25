@@ -28,9 +28,9 @@ def seed_payload(sym,bid,ask,tick,stamp,n=10):
 def _item(p,q,n):return field(1,str(p))+field(2,str(q))+field(3,n)
 
 
-def pb_frame(sym,version,cts,bids=(),asks=()):
+def pb_frame(sym,version,cts,bids=(),asks=(),end=None):
     payload=b''.join(field(1,_item(*x)) for x in asks)+b''.join(field(2,_item(*x)) for x in bids)
-    payload+=field(3,version)+field(4,version)+field(6,cts)
+    payload+=field(3,version)+field(4,version if end is None else end)+field(6,cts)
     return field(1,sym)+field(2,'push.depth')+field(3,cts+1)+field(2016,payload)
 
 
@@ -157,4 +157,101 @@ class NativePBBridgeTests(unittest.TestCase):
                 'actual_book_age_ms':30,'source_kind':'PB_ENGINE_BOOK','native_admission':None,
                 'actual_market_eligibility':'NOT_EVALUATED','network_requests':0})
 
+
+class BoundedPBAcquisitionTests(unittest.TestCase):
+    def test_subscribe_buffer_before_one_seed_preserves_actual_receive(self):
+        from alfa_jit_live_transport import _BufferedPBStream
+        from test_native_jit_depth import NOW
+        nominal=NOW;actual=NOW+500;sym='SOL_USDT'
+        c={'symbol':sym,'tick':.01,'contract_spec':{'contractSize':1.,'volUnit':1.,'minVol':1.}}
+        seed={'payload':seed_payload(sym,99.99,100.,.01,nominal+150),'wire_ms':nominal+120,'receive_ms':nominal+200}
+        seed['payload']['data']['version']=2
+        stream=_BufferedPBStream(sym,c,100.)
+        # Actual buffered frames arrived before HTTP seed completion; only
+        # complete old version is discarded, later exact version retained.
+        stream._consume(pb_frame(sym,2,nominal+151),nominal+160)
+        stream._consume(pb_frame(sym,3,nominal+161,bids=(('99.99','10000',82),)),nominal+170)
+        with patch('alfa_jit_live_transport._wall',return_value=nominal+210):
+            stream.attach(seed)
+        self.assertEqual(stream.source._book.version,3)
+        self.assertEqual(stream.source._book.last.receive_ms,nominal+170)
+        self.assertEqual(stream.source._book.bid_counts[Decimal('99.99')],82)
+        with patch('alfa_jit_live_transport._wall',return_value=nominal+230):
+            stream._consume(pb_frame(sym,4,nominal+220,bids=(('99.99','10000',83),)),nominal+225)
+        r=stream.source.observe(decision_ms=actual)
+        self.assertEqual((r.seed_version,r.seed_receive_ms,r.version,r.receive_ms,r.bid_counts[0][1]),
+            (2,nominal+200,4,nominal+225,83))
+        self.assertEqual(stream.buffer_bytes,0)
+        with patch('alfa_jit_live_transport._wall',return_value=actual+1):
+            with self.assertRaisesRegex(ValueError,'VERSION_GAP_OR_CLOCK'):
+                stream._consume(pb_frame(sym,5,nominal+190),nominal+195)
+        self.assertTrue(stream.source._book.dead)
+
+    def test_overlap_or_duplicate_after_seed_fails_no_rebase(self):
+        from alfa_jit_live_transport import _BufferedPBStream,Hold
+        from test_native_jit_depth import NOW
+        sym='SOL_USDT';c={'symbol':sym,'tick':.01,'contract_spec':{'contractSize':1.,'volUnit':1.,'minVol':1.}}
+        seed={'payload':seed_payload(sym,99.99,100.,.01,NOW+150),'wire_ms':NOW+120,'receive_ms':NOW+200}
+        seed['payload']['data']['version']=2
+        for frames in ((pb_frame(sym,2,NOW+160,end=3),),
+                       (pb_frame(sym,3,NOW+160),pb_frame(sym,3,NOW+161))):
+            stream=_BufferedPBStream(sym,c,100.)
+            for i,frame in enumerate(frames):stream._consume(frame,NOW+170+i)
+            with patch('alfa_jit_live_transport._wall',return_value=NOW+210):
+                with self.assertRaisesRegex(Hold,'PB_SEED_OVERLAP_OR_DUPLICATE'):stream.attach(seed)
+            self.assertIsNone(stream.source)
+
+    def test_sealed_broker_seed_guard_before_and_after_existing_limiter(self):
+        import alfa_jit_live_transport as tr
+        from test_jit_live_transport_funding import TransportTests,T,LTC,SOL
+        from types import SimpleNamespace
+        case=TransportTests()
+        def ready():
+            b,f,pace=case.setup_broker()
+            for sym in sorted(tr.SYMBOLS-{LTC,SOL}):b.fetch('B',tr._depth(sym))
+            for sym in (LTC,SOL):b.fetch('B',tr._funding(sym))
+            cap=object.__new__(tr.PBArmCapture);cap.broker=b;cap.priority=(LTC,SOL);cap.closed=False
+            cap.scope=SimpleNamespace(nominal_ms=T);cap.deadline=11.
+            cap.streams={sym:SimpleNamespace(error=None,closing=False,source=None,
+                thread=SimpleNamespace(is_alive=lambda:True)) for sym in cap.priority}
+            return b,f,cap
+        b,f,cap=ready();before=len(f.calls)
+        with patch('alfa_jit_live_transport._wall',return_value=T),patch('time.monotonic',return_value=10.):
+            b.fetch('B',tr._depth(LTC),pb_guard=cap)
+            with self.assertRaisesRegex(tr.Hold,'DUPLICATE_ATTEMPT'):b.fetch('B',tr._depth(LTC),pb_guard=cap)
+        self.assertEqual(len(f.calls),before+1)
+        b,f,cap=ready();before=len(f.calls);clock=[10.]
+        b.pace=lambda:clock.__setitem__(0,12.)
+        with patch('alfa_jit_live_transport._wall',return_value=T),patch('time.monotonic',side_effect=lambda:clock[0]):
+            with self.assertRaisesRegex(tr.Hold,'PB_SEED_CLOCK_OR_STOP'):b.fetch('B',tr._depth(LTC),pb_guard=cap)
+        self.assertEqual(len(f.calls),before)
+        self.assertNotIn(('B',tr._depth(LTC)),b.ledger)
+
+    def test_seed_budget_order_and_hard_live_release_off(self):
+        from alfa_jit_live_transport import PBArmCapture,capture_pb_priority_arm,Hold
+        from types import SimpleNamespace
+        # Explicit fixture only: exercise actual bounded orchestration, never
+        # instantiate a real socket or live broker.
+        calls=[];priority=('LINK_USDT','SOL_USDT')
+        class Stream:
+            def __init__(self,sym):self.sym=sym
+            def start(self):calls.append(('subscribe',self.sym))
+            def attach(self,seed):calls.append(('attach',self.sym))
+            def wait_ready(self):calls.append(('ready',self.sym))
+        class Broker:
+            stop=None
+            def fetch(self,arm,url,timeout,**kwargs):calls.append(('seed',url.split('/')[-1].split('?')[0]))
+            def receipt(self,arm,url):return {}
+        cap=object.__new__(PBArmCapture);cap.priority=priority;cap.scope=SimpleNamespace(nominal_ms=1800000000000)
+        cap.broker=Broker();cap.streams={sym:Stream(sym) for sym in priority};cap.seed_count=0;cap.deadline=10.
+        with patch('alfa_jit_live_transport._wall',return_value=1800000000100),patch('time.monotonic',return_value=0.):
+            cap.collect()
+        self.assertEqual(calls,[('subscribe','LINK_USDT'),('subscribe','SOL_USDT'),
+            ('seed','LINK_USDT'),('attach','LINK_USDT'),('seed','SOL_USDT'),('attach','SOL_USDT'),
+            ('ready','LINK_USDT'),('ready','SOL_USDT')])
+        self.assertEqual(cap.seed_count,2)
+        with self.assertRaisesRegex(Hold,'PB_LIVE_SOURCE_RELEASE_MISSING'):
+            with capture_pb_priority_arm(None,None,None,()):pass
+
 if __name__=='__main__':unittest.main()
+

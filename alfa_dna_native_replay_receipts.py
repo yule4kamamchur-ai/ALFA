@@ -430,13 +430,56 @@ _MARKET_COUNT_SCALARS=frozenset(('raw_observations','raw_known_unique_events','r
     'target_known_unique_variants','target_unknown_variant_observations'))
 _MARKET_COUNT_MAPS=frozenset(('raw_outcomes','dna_variant_observations','dna_market_absence_reasons',
     'target_from_raw_order','funded_preview','stages','outcomes','final_rejection_reasons','native_selected_receipts'))
+_PREVIEW_JOINT_KEY='funded_preview_pass_joint'
+def _market_preview_joint(group):
+    # Only the producer's fixed aggregate schema, never arbitrary identifiers
+    # or nested records. It is optional for older exact runtime snapshots.
+    from alfa_market_diagnostics import PREVIEW_JOINT_VERSION, PREVIEW_JOINT_REASONS, PREVIEW_JOINT_STAGES
+    j=group.get(_PREVIEW_JOINT_KEY)
+    if type(j) is not dict or set(j)!={'version','status','observations','expected_funded_preview_pass','unknown_reason_observations','by_stage_and_reason'}:
+        return False
+    if j['version']!=PREVIEW_JOINT_VERSION or j['status'] not in ('OBSERVED','UNKNOWN_REASON_PRESENT','INCOMPLETE'):
+        return False
+    if not all(type(j[k]) is int and j[k]>=0 for k in ('observations','expected_funded_preview_pass','unknown_reason_observations')):
+        return False
+    by=j['by_stage_and_reason']
+    if type(by) is not dict or not set(by)<=set(PREVIEW_JOINT_STAGES):
+        return False
+    total=unknown=0
+    reasons={}
+    for stage,counts in by.items():
+        if (type(counts) is not dict or not counts or not set(counts)<=PREVIEW_JOINT_REASONS|{'UNKNOWN_REASON'}
+            or not all(type(n) is int and n>0 for n in counts.values())):
+            return False
+        n=sum(counts.values())
+        if n>group['stages'].get(stage,0):return False
+        total+=n;unknown+=counts.get('UNKNOWN_REASON',0)
+        for reason,count in counts.items():
+            if reason!='UNKNOWN_REASON':reasons[reason]=reasons.get(reason,0)+count
+    # Exact native outcome marginals precede this joint count. Legacy marginal
+    # overflow is bounded by __OTHER__, never used to infer a known label.
+    missing=0
+    for reason,count in reasons.items():
+        if reason in group['outcomes']:
+            if count>group['outcomes'][reason]:return False
+        else:missing+=count
+    if missing>group['outcomes'].get('__OTHER__',0):return False
+    expected=group['funded_preview'].get('FUNDED_PREVIEW_PASS',0)
+    if (total!=j['observations'] or expected!=j['expected_funded_preview_pass'] or unknown!=j['unknown_reason_observations']
+        or not 0<=total<=expected<=group['target_observations']):
+        return False
+    if j['status']=='INCOMPLETE':return True
+    return total==expected and j['status']==('UNKNOWN_REASON_PRESENT' if unknown else 'OBSERVED')
+
 def _market_count_bucket(v):
     import re
-    return (type(v) is dict and set(v)==_MARKET_COUNT_SCALARS|_MARKET_COUNT_MAPS
+    fields=_MARKET_COUNT_SCALARS|_MARKET_COUNT_MAPS
+    return (type(v) is dict and set(v) in (fields,fields|{_PREVIEW_JOINT_KEY})
         and all(type(v[k]) is int and v[k]>=0 for k in _MARKET_COUNT_SCALARS)
         and all(type(v[k]) is dict and len(v[k])<=64 and all(type(n) is int and n>=0
             and type(s) is str and re.fullmatch(r'[A-Z0-9_]{1,128}',s)
-            for s,n in v[k].items()) for k in _MARKET_COUNT_MAPS))
+            for s,n in v[k].items()) for k in _MARKET_COUNT_MAPS)
+        and (_PREVIEW_JOINT_KEY not in v or _market_preview_joint(v)))
 
 class _PrivacyShape(ValueError):
     def __init__(self,kind,path):
@@ -450,10 +493,19 @@ class _PrivacyShape(ValueError):
 
 def _validate_market_summary(book):
     node=book
-    for key in _MARKET_COUNT_PATH:
+    for key in _MARKET_GROUP_PATH:
         if type(node) is not dict or key not in node:return
         node=node[key]
-    if not _market_count_bucket(node):raise _PrivacyShape('DISPLAY_MARKET_COUNTER_SCHEMA',_MARKET_COUNT_PATH)
+    if type(node) is not dict:return
+    # Retain legacy strict MARKET check. Validate optional new joint in every
+    # producer order group, including LIMIT and UNKNOWN which were not raw
+    # container exceptions before.
+    for order in ('MARKET','LIMIT','UNKNOWN'):
+        if order not in node:continue
+        group=node[order]
+        if order=='MARKET' or (type(group) is dict and _PREVIEW_JOINT_KEY in group):
+            if not _market_count_bucket(group):
+                raise _PrivacyShape('DISPLAY_MARKET_COUNTER_SCHEMA',_MARKET_GROUP_PATH+(order,))
 
 def _check_path(path):
     if type(path) is not list or not path or len(path)>DELTA_MAX_DEPTH:
@@ -465,6 +517,8 @@ def _check_path(path):
             if k<0:raise ValueError('DELTA_PATH')
         else:
             _check_key(k)
+            if _normalized_key(k)==_normalized_key(_PREVIEW_JOINT_KEY) and (k!=_PREVIEW_JOINT_KEY or not _is_market_group_path(path[:i])):
+                raise _PrivacyShape('DISPLAY_MARKET_COUNTER_SCHEMA',path[:i+1])
             if i<len(path)-1 and _normalized_key(k) in ('trades','deals','depth','book','tape','volumelevels','pricelevels','market'):
                 if tuple(path[:i+1])!=_MARKET_COUNT_PATH:raise _PrivacyShape('RAW_CONTAINER_PATH',path[:i+1])
 
@@ -486,6 +540,8 @@ def _check_value(value,path=()):
                 raise _PrivacyShape('RAW_TRADE_DICT',where)
             for k,x in v.items():
                 _check_key(k)
+                if _normalized_key(k)==_normalized_key(_PREVIEW_JOINT_KEY) and (k!=_PREVIEW_JOINT_KEY or not _is_market_group_path(where)):
+                    raise _PrivacyShape('DISPLAY_MARKET_COUNTER_SCHEMA',tuple(where)+(k,))
                 if _normalized_key(k) in ('trades','deals','depth','book','tape','volumelevels','pricelevels','market') and type(x) in (dict,list):
                     if tuple(where)+(k,)!=_MARKET_COUNT_PATH or not _market_count_bucket(x):
                         raise _PrivacyShape('RAW_CONTAINER_VALUE',tuple(where)+(k,))

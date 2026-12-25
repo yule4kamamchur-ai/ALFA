@@ -12,6 +12,7 @@ from copy import deepcopy
 ROOT=Path(__file__).resolve().parents[2]
 HEX40=re.compile(r"[0-9a-f]{40}\Z")
 HEX64=re.compile(r"[0-9a-f]{64}\Z")
+PB_PROOF_MODE=False  # exact one-shot release only, never env/CLI activation
 
 
 class Hold(RuntimeError):pass
@@ -38,11 +39,19 @@ def main(argv=None):
     parser=argparse.ArgumentParser()
     for arg in ("code-head","adapter-sha256","transport-sha256","checkpoint-head","policy-sha256"):
         parser.add_argument("--"+arg,required=True)
+    parser.add_argument('--pb-source-sha256',default=None)
+    parser.add_argument('--pb-parser-sha256',default=None)
+    parser.add_argument('--pb-wire-sha256',default=None)
+    parser.add_argument('--pb-binding-sha256',default=None)
     parser.add_argument("--checkpoint-dir",required=True,type=Path)
     args=parser.parse_args(argv)
     require(HEX40.fullmatch(args.code_head) and HEX40.fullmatch(args.checkpoint_head),"UNPINNED_CHECKOUT")
     require(all(HEX64.fullmatch(x) for x in (args.adapter_sha256,args.transport_sha256,args.policy_sha256)),"UNPINNED_SOURCE")
     require(sha_file(ROOT/"alfa_jit_live_adapter.py")==args.adapter_sha256 and sha_file(ROOT/"alfa_jit_live_transport.py")==args.transport_sha256,"SOURCE_MISMATCH")
+    if PB_PROOF_MODE:
+        pins={'ops/alfa_mexc_pb_source_off.py':args.pb_source_sha256,'ops/alfa_mexc_pb_depth_off.py':args.pb_parser_sha256,
+            'ops/alfa_mexc_pb_wire.py':args.pb_wire_sha256,'alfa_jit_pb_bridge.py':args.pb_binding_sha256}
+        require(all(type(x) is str and HEX64.fullmatch(x) and sha_file(ROOT/p)==x for p,x in pins.items()),'PB_SOURCE_PIN_MISMATCH')
     checkpoint=args.checkpoint_dir.resolve()
     require(checkpoint!=ROOT and ROOT not in checkpoint.parents,"CHECKPOINT_NOT_SEPARATE")
     require(git(ROOT,"rev-parse","HEAD")==args.code_head and git(checkpoint,"rev-parse","HEAD")==args.checkpoint_head,"CHECKOUT_MISMATCH")
@@ -72,10 +81,22 @@ def main(argv=None):
         broker=Broker(plan.urls,optional_urls=plan.optional_urls)
         frame=adapter.capture_common_native_frame(plan,memory,policy,broker)
         require(adapter.digest(memory)==before and checkpoint_files(checkpoint)==initial,"CHECKPOINT_MUTATED")
-        paired=adapter.run_native_pair(frame,memory,policy,plan,broker)
+        paired=adapter.run_native_pair(frame,memory,policy,plan,broker,pb_priority=PB_PROOF_MODE)
         require(adapter.digest(memory)==before and checkpoint_files(checkpoint)==initial,"CHECKPOINT_MUTATED")
         # Emit only safe aggregate result. No raw candidate/market/ledger data.
-        return {'status':paired['status'],'native_admission':None,'actual_performance':'NOT_EVALUATED'}
+        result={'status':paired['status'],'native_admission':None,'actual_performance':'NOT_EVALUATED'}
+        if PB_PROOF_MODE:
+            a=paired.get('A') or {};b=paired.get('B') or {};ag=a.get('native_gates') or {};bg=b.get('native_gates') or {}
+            result.update(A={'native_final_ranked':ag.get('native_postflow_ranked_count'),
+                    'native_would_reserve':(a.get('ordinary_A_selected') or {}).get('would_admit_count'),
+                    'actual_final_depth_gate':a.get('actual_final_depth_gate')},
+                B={'native_final_ranked':bg.get('native_postflow_ranked_count'),
+                    'native_would_reserve':bg.get('detached_selected_count'),
+                    'actual_final_depth_gate':b.get('actual_final_depth_gate'),'pb_acquisition':b.get('pb_acquisition')},
+                REST_attempts={arm:sum(x['arm']==arm for x in broker.attempt_log) for arm in ('COMMON','A','B')},
+                REST_depth_attempts={arm:sum(x['arm']==arm and '/depth/' in x['url'] for x in broker.attempt_log) for arm in ('A','B')},
+                production='UNCHANGED',exchange_execution='UNKNOWN')
+        return result
 
 
 if __name__=="__main__":

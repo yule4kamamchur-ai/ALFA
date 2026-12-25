@@ -86,12 +86,13 @@ class Book:
     """One verified REST seed + exact contiguous WS updates; any gap latches HOLD.
     No BBO event timestamp until first valid engine-clock update.
     """
-    def __init__(self,symbol,tick,payload,receive_ms):
+    def __init__(self,symbol,tick,payload,receive_ms,*,buffered_seed=False):
         self.symbol=symbol;self.tick=_d(tick);self.valid=False;self.dead=False;self.last=None
         if self.tick<=0 or type(payload) is not dict or payload.get("success") is not True or type(payload.get("code")) is not int or payload["code"]!=0:raise Hold("SEED_ENVELOPE")
         d=payload["data"];v=d.get("version");ts=d.get("timestamp")
         if d.get("symbol",symbol)!=symbol or type(v) is not int or v<=0 or type(ts) is not int or not 10**12<=ts<=receive_ms<10**13 or not 0<=receive_ms-ts<=2000:raise Hold("SEED_CLOCK")
-        self.version=v;self.seed_received=receive_ms
+        if type(buffered_seed) is not bool:raise Hold('SEED_BUFFER_SCOPE')
+        self.version=v;self.seed_received=receive_ms;self._buffered_seed=buffered_seed
         self.asks,self.ask_counts=_levels(d["asks"],self.tick,include_counts=True)
         self.bids,self.bid_counts=_levels(d["bids"],self.tick,include_counts=True)
         if not self.asks or not self.bids or len(self.asks)>1000 or len(self.bids)>1000 or any(q<=0 for q in (*self.asks.values(),*self.bids.values())) or max(self.bids)>=min(self.asks):raise Hold("SEED_BOOK")
@@ -100,7 +101,7 @@ class Book:
     def apply(self,u):
         if self.dead:raise Hold("LATCHED")
         try:
-            if u.symbol!=self.symbol or u.begin!=self.version+1 or u.receive_ms<self.seed_received or (self.last and (u.engine_ms<self.last.engine_ms or u.receive_ms<self.last.receive_ms)):raise Hold("VERSION_GAP_OR_CLOCK")
+            if u.symbol!=self.symbol or u.begin!=self.version+1 or (u.receive_ms<self.seed_received and not self._buffered_seed) or (self.last and (u.engine_ms<self.last.engine_ms or u.receive_ms<self.last.receive_ms)):raise Hold("VERSION_GAP_OR_CLOCK")
             asks=dict(self.asks);bids=dict(self.bids)
             ac=dict(self.ask_counts);bc=dict(self.bid_counts)
             for book,counts,rows,raw_counts in ((asks,ac,u.asks,u.ask_counts),(bids,bc,u.bids,u.bid_counts)):
@@ -115,6 +116,7 @@ class Book:
             # If known seed range disappears, a previously unseen level may be better.
             if not asks or not bids or max(bids)>=min(asks) or min(asks)>self.ask_boundary or max(bids)<self.bid_boundary or len(asks)>5000 or len(bids)>5000:raise Hold("BOOK_UNKNOWN")
             self.asks,self.bids=asks,bids;self.ask_counts,self.bid_counts=ac,bc;self.version=u.end;self.last=u;self.valid=True
+            if u.receive_ms>=self.seed_received:self._buffered_seed=False
         except Exception:self.dead=True;self.valid=False;raise
     def observe(self,decision_ms):
         if self.dead or not self.valid or self.last is None:raise Hold("NO_ENGINE_BOOK")

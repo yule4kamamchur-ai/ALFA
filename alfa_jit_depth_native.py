@@ -476,9 +476,14 @@ class FixturePrimaryContinuation:
         return self._context.run(self._preview_pb_t1,flow,actual_ms,depth_receipts,funding_receipts,pb_sources)
 
     def _preview_pb_t1(self,flow,actual_ms,depth_receipts,funding_receipts,pb_sources):
-        from alfa_jit_pb_bridge import fixture_scope
+        from alfa_jit_pb_bridge import fixture_scope,bind_native_context,Batch
         if self._live_scope is not None:
-            raise ValueError('PB live stream acquisition not released')
+            if type(pb_sources) is not Batch or pb_sources.capture is None or pb_sources.capture.scope is not self._live_scope:
+                raise ValueError('PB actual native capture scope missing')
+            with bind_native_context(pb_sources):
+                report=self._preview_t1(flow,actual_ms,depth_receipts,funding_receipts)
+                return {**report,'pb_engine_priority_count':len(pb_sources.items),
+                    'actual_market_source':'OBSERVED_PB_ENGINE_BOOK_ONLY'}
         with fixture_scope(pb_sources,depth_receipts,self._preflow[1],self._checkpoint['priority_symbols'],
             actual_ms,self._fixture_transport) as pb:
             mixed,receipts=pb.project(flow,depth_receipts)
@@ -708,7 +713,17 @@ class FixturePrimaryContinuation:
             report.update(status='HOLD_T1_ALT_OR_TARGET_PROOF_UNAVAILABLE');return report
 
     def resume_prepared_t1(self,flow,actual_ms):
+        from alfa_jit_pb_bridge import current_batch
+        batch=current_batch()
+        if batch is not None:
+            return self._context.run(self._resume_pb_prepared_t1,flow,actual_ms,batch)
         return self._context.run(self._resume_prepared_t1,flow,actual_ms)
+
+    def _resume_pb_prepared_t1(self,flow,actual_ms,batch):
+        from alfa_jit_pb_bridge import bind_native_context
+        if batch.capture is None or batch.capture.scope is not self._live_scope:
+            raise ValueError('PB actual prepared source scope missing')
+        with bind_native_context(batch):return self._resume_prepared_t1(flow,actual_ms)
 
     def _resume_prepared_t1(self,flow,actual_ms):
         if self._done or self._prepared_t1 is None:

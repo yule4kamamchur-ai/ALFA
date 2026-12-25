@@ -157,18 +157,24 @@ class Broker:
             try:d=parsedate_to_datetime(raw).timestamp()-self.wall()/1000
             except (ValueError,TypeError,OverflowError):d=0.
         self.cooldown_until=max(self.cooldown_until,self.mono()+max(15.,d if math.isfinite(d) else 15.))
-    def fetch(self,arm,url,timeout=7.):
+    def fetch(self,arm,url,timeout=7.,*,pb_guard=None):
         if not 0<timeout<=7.:raise Hold("INVALID_TIMEOUT")
         queue=self.wall()
         with self.lock:
             if self.stop or self.mono()<self.cooldown_until:raise Hold("STOPPED_"+str(self.stop))
             self._authorize(arm,url);key=(arm,url)
             if key in self.ledger:raise Hold("DUPLICATE_ATTEMPT")
-            self.pace();self.ledger.add(key);attempt=self.wall()
+            if pb_guard is not None:
+                if type(pb_guard) is not PBArmCapture or pb_guard.broker is not self or arm!='B':raise Hold('PB_SEED_GUARD_SCOPE')
+                pb_guard.before_seed_wire(url)
+            self.pace()
+            if pb_guard is not None:pb_guard.before_seed_wire(url)
+            self.ledger.add(key);attempt=self.wall()
             wire=None;wire_mono=None;recv=None;status=None;result="UNKNOWN"
             def on_wire():
                 nonlocal wire,wire_mono
                 if wire is not None:raise Hold("MULTIPLE_WIRE_SEND")
+                if pb_guard is not None:pb_guard.before_seed_wire(url)
                 wire=self.wall();wire_mono=self.mono()
                 if not 0<queue<=attempt<=wire:raise Hold("WIRE_CLOCK_ORDER")
             request=urllib.request.Request(url,method="GET",headers={"User-Agent":"ALFA-PAPER/1","Accept":"application/json","Connection":"close"})
@@ -213,3 +219,196 @@ class BoundFetcher:
     broker:Broker
     arm:str
     def __call__(self,url,timeout=7.):return self.broker.fetch(self.arm,url,timeout)
+
+
+# Exact provider PB stream acquisition is limited to a sealed native paired B
+# arm with preliminary eligible priority. It reuses the same REST broker seed
+# budget and official bounded wire parser, not a second market scanner.
+from contextlib import contextmanager
+from threading import Thread,Condition
+from ops.alfa_mexc_pb_depth_off import decode as decode_pb,Hold as PBHold
+from ops.alfa_mexc_pb_source_off import Source as PBSource
+from ops.alfa_mexc_pb_wire import WS as PBWire
+from collections import deque
+from copy import deepcopy
+
+_PB_CAPTURE_AUTH=object()
+PB_MAX_BUFFER_FRAMES=64
+PB_MAX_BUFFER_BYTES=2_097_152
+PB_MAX_TOTAL_FRAMES=128
+
+
+class _BufferedPBStream:
+    """One subscriber, exact actual receive clocks, one REST seed, no reconnect."""
+    def __init__(self,symbol,candidate,deadline):
+        self.symbol=symbol;self.candidate=candidate;self.deadline=deadline
+        self.condition=Condition();self.buffer=deque();self.buffer_bytes=0;self.frames=0
+        self.source=None;self.error=None;self.closing=False;self.thread=None
+        self.wire=PBWire(deadline)
+
+    def start(self):
+        self.wire.open()
+        payload=json.dumps({'method':'sub.depth','param':{'symbol':self.symbol}},separators=(',',':')).encode('ascii')
+        self.wire.send(1,payload)
+        self.thread=Thread(target=self._read,name='ALFA-PB-'+self.symbol,daemon=True);self.thread.start()
+
+    def _read(self):
+        try:
+            while not self.closing and time.monotonic()<self.deadline:
+                op,body,receive=self.wire.receive()
+                with self.condition:
+                    if self.closing:return
+                    self.frames+=1
+                    if self.frames>PB_MAX_TOTAL_FRAMES:raise Hold('PB_FRAME_BUDGET')
+                    if op==1:
+                        ctl=json.loads(body)
+                        if type(ctl) is not dict or ctl.get('channel') not in ('rs.sub.depth','pong') or ctl.get('data') not in ('success',None):
+                            raise Hold('PB_UNEXPECTED_TEXT')
+                    elif op==2:
+                        self._consume(body,receive)
+                    elif op not in (9,10):raise Hold('PB_UNEXPECTED_OPCODE')
+                    self.condition.notify_all()
+            if not self.closing:raise Hold('PB_SOURCE_DEADLINE')
+        except Exception as exc:
+            with self.condition:
+                if not self.closing:
+                    self.error=str(exc) if isinstance(exc,(PBHold,Hold)) else type(exc).__name__
+                    if self.source is not None:self.source.invalidate()
+                self.condition.notify_all()
+
+    def _consume(self,body,receive):
+        # Must be called under condition. No market payload written/logged.
+        if self.source is None:
+            if len(self.buffer)>=PB_MAX_BUFFER_FRAMES or self.buffer_bytes+len(body)>PB_MAX_BUFFER_BYTES:
+                raise Hold('PB_PRESEED_BUFFER_LIMIT')
+            self.buffer.append((body,receive));self.buffer_bytes+=len(body)
+        else:
+            self.source.apply_frame(body,receive_ms=receive,apply_ms=_wall())
+
+    def attach(self,seed):
+        from alfa_jit_pb_bridge import native_spec_digest
+        c=self.candidate;spec=c['contract_spec']
+        with self.condition:
+            if self.error or self.closing or self.source is not None:raise Hold('PB_SEED_ATTACH_SCOPE')
+            source=PBSource(symbol=self.symbol,generation='JIT-B-'+str(seed['wire_ms'])+'-'+self.symbol,
+                tick=str(c['tick']),contract_size=str(spec['contractSize']),volume_step=str(spec['volUnit']),
+                spec_source=native_spec_digest(c),seed_payload=seed['payload'],seed_receive_ms=seed['receive_ms'],
+                buffered_seed=True)
+            version=source._book.version;seed_version=version;started=False
+            # Subscribed before seed. Discard only complete updates already
+            # represented by the seed version; never slice a merged range.
+            for body,receive in self.buffer:
+                update=decode_pb(body,self.symbol,source._book.tick,receive)
+                if not started and update.end<=seed_version:continue
+                if update.begin<=version:raise Hold('PB_SEED_OVERLAP_OR_DUPLICATE')
+                source.apply_frame(body,receive_ms=receive,apply_ms=_wall())
+                version=update.end;started=True
+            self.buffer.clear();self.buffer_bytes=0;self.source=source
+            self.condition.notify_all()
+
+    def wait_ready(self):
+        with self.condition:
+            while True:
+                if self.error:raise Hold('PB_STREAM_'+self.error)
+                if self.closing:raise Hold('PB_STREAM_CLOSED')
+                if self.source is not None:
+                    with self.source._lock:
+                        b=self.source._book
+                        if (b.valid and not b.dead and b.last is not None and b.last.receive_ms>=self.source._seed_receive
+                            and len([p for p in b.bids if p>=b.bid_boundary])>=10
+                            and len([p for p in b.asks if p<=b.ask_boundary])>=10):
+                            return
+                left=self.deadline-time.monotonic()
+                if left<=0:raise Hold('PB_FULL_TOP10_OR_CONTIGUITY_UNKNOWN')
+                self.condition.wait(min(left,.25))
+
+    def close(self):
+        self.closing=True
+        try:
+            if self.wire.sock:
+                import socket
+                self.wire.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:pass
+        finally:self.wire.close()
+        if self.thread is not None:self.thread.join(timeout=.5)
+        if self.source is not None:self.source.invalidate()
+        if self.thread is not None and self.thread.is_alive():raise Hold('PB_READER_DID_NOT_STOP')
+
+
+class PBArmCapture:
+    def __init__(self,auth,scope,stage,broker,priority,deadline):
+        if auth is not _PB_CAPTURE_AUTH:raise Hold('PB_CAPTURE_AUTH')
+        from alfa_jit_pb_bridge import native_spec_digest
+        self.scope=scope;self.stage=stage;self.broker=broker;self.priority=tuple(priority)
+        self.deadline=deadline;self.streams={};self.seed_count=0;self.closed=False
+        eligible=stage.primary._preflow[1]
+        for sym in self.priority:
+            candidates=[c for c in eligible if c.get('symbol')==sym]
+            if not candidates or len({native_spec_digest(c) for c in candidates})!=1:
+                raise Hold('PB_NATIVE_PRIORITY_OR_SPEC_UNKNOWN')
+            self.streams[sym]=_BufferedPBStream(sym,deepcopy(candidates[0]),deadline)
+
+    def before_seed_wire(self,url):
+        match=[s for s in self.priority if url==_depth(s)]
+        if (len(match)!=1 or self.closed or self.broker.stop or time.monotonic()>=self.deadline
+            or _wall()//60000!=self.scope.nominal_ms//60000):raise Hold('PB_SEED_CLOCK_OR_STOP')
+        stream=self.streams[match[0]]
+        if stream.error or stream.closing or stream.source is not None or stream.thread is None or not stream.thread.is_alive():
+            raise Hold('PB_SEED_STREAM_UNAVAILABLE')
+
+    def collect(self):
+        # Subscribe/buffer first, then one broker-owned seed per chosen
+        # symbol, after current funding and all nonpriority B requests.
+        for stream in self.streams.values():stream.start()
+        for sym,stream in self.streams.items():
+            if self.broker.stop or time.monotonic()>=self.deadline or _wall()//60000!=self.scope.nominal_ms//60000:
+                raise Hold('PB_SEED_CLOCK_OR_STOP')
+            url=_depth(sym);self.broker.fetch('B',url,timeout=min(7.,max(.001,self.deadline-time.monotonic())),pb_guard=self)
+            self.seed_count+=1;stream.attach(self.broker.receipt('B',url))
+        for stream in self.streams.values():stream.wait_ready()
+
+    def healthy(self):
+        return (not self.closed and not self.broker.stop and self.seed_count==len(self.priority)
+            and all(not s.error and not s.closing and s.source is not None and s.thread is not None
+                    and s.thread.is_alive() for s in self.streams.values())
+            and time.monotonic()<self.deadline)
+
+    def observe(self):
+        from contextlib import ExitStack
+        if not self.healthy():raise Hold('PB_CAPTURE_NOT_LIVE')
+        with ExitStack() as locks:
+            for sym in sorted(self.streams):locks.enter_context(self.streams[sym].source._lock)
+            actual=_wall()
+            if actual//60000!=self.scope.nominal_ms//60000 or not self.healthy():
+                raise Hold('PB_DECISION_CLOCK_OR_SOURCE')
+            pairs={sym:(s.source,s.source.observe(decision_ms=actual)) for sym,s in self.streams.items()}
+            # Existing source receipts are checked again at final native wall.
+            return actual,pairs
+
+    def close(self):
+        self.closed=True;failed=False
+        for s in self.streams.values():
+            try:s.close()
+            except Exception:failed=True
+        if failed:raise Hold('PB_CAPTURE_CLOSE_UNVERIFIED')
+
+
+@contextmanager
+def capture_pb_priority_arm(scope,stage,broker,priority):
+    from alfa_jit_live_adapter import _live_arm_allowed,PB_NATIVE_PAIR_READY
+    if (not PB_NATIVE_PAIR_READY or not _live_arm_allowed(scope,scope.nominal_ms)
+        or scope.arm!='B' or broker is not scope.broker or broker.fixture_only
+        or tuple(priority)!=tuple(stage.checkpoint()['primary']['priority_symbols'])
+        or not 1<=len(priority)<=2 or tuple(priority)!=broker.priority.get('B')):
+        raise Hold('PB_LIVE_SOURCE_RELEASE_MISSING')
+    left_ms=(scope.nominal_ms//60000+1)*60000-_wall()
+    if left_ms<500:raise Hold('PB_COMMON_MINUTE_WINDOW')
+    deadline=time.monotonic()+min(10.,left_ms/1000.)
+    captured=PBArmCapture(_PB_CAPTURE_AUTH,scope,stage,broker,priority,deadline)
+    try:
+        captured.collect();yield captured
+    except Exception as exc:
+        # No reconnect, no second seed, no fallback REST decision on this arm.
+        with broker.lock:broker._halt(str(exc) if isinstance(exc,(Hold,PBHold)) else type(exc).__name__)
+        raise
+    finally:captured.close()
