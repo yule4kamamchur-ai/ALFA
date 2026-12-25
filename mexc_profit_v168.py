@@ -1781,7 +1781,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         stc=st.select(sc,base,[],book['consumed_signals'],now,'ST_M15_CONTROL',m1=m1,m15=m15,h1=h1,contract=base['contract_spec'],spec=specs[sym]);d['st_reason']=stc.get('st166',{}).get('reason')
         new,route_reasons=entries.select(sc,base,book['consumed_signals'],now,m1=m1,m5=m5,m15=m15,h1=h1,spec=specs[sym],defer_target=True)
         smc_zones=smc.structure_map(series,now,float(base['tick']),symbol=sym)
-        early_new,early_reasons,local=early.select(sc,base,book['consumed_signals'],now,m1=m1,m5=m5,m15=m15,h1=h1,spec=specs[sym])
+        early_new,early_reasons,local=early.select(sc,base,book['consumed_signals'],now,m1=m1,m5=m5,m15=m15,h1=h1,spec=specs[sym],market_break_retest=(_primary_budget_enabled() and dna.enabled() and dna.asset_class(sym)=='ALT' and cat_a.guards_enabled() and early.market_break_retest_enabled() and replaceable is None and not book.get(slot(sym)+'_active')))
         smc_new,smc_reasons=smc.select(sc,base,series,specs[sym],now,book['consumed_signals'],smc_zones,local=local)
         if private_policy is None and cat_a.guards_enabled():
             # Native wave() returns 0 for insufficient/gapped/stale bars or zero scale.
@@ -1830,6 +1830,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
             if route_diag.get(name) not in ('SHADOW','ELIGIBLE'):route_diag[name]='GEOMETRY_OK'
             c["v178_origin"]=paired.origin(c)
             c["v178_context"]=paired.context(htf_ctx,local,base.get("relative_alpha"),base.get("v178_relative"),c["side"],state.get("btc_macro"))
+            if early.is_break_retest_candidate(c):c['v178_context']['entry_model']=early.BREAK_RETEST
             try:
                 c["v178_context"]["alt_trend_v1"]=alt_trend.trend_verdict(alt_trend_frames.get(sym),c["side"],c["v178_context"],now)
             except Exception:
@@ -1845,6 +1846,20 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                         funded_pre_cap.record_funding(dna_source_ref['raw_id'],c,book,candidate_book,cap,replaceable,now,prepared_candidate_sha256=dna_source_ref['prepared_candidate_sha256'])
                 entry_variants,why=dna.displaced(c,series,smc_zones,now)
                 market,mkt_why=dna.market_variant_reason(c,series,now)
+                # This native BOS submodel has only a confirmed MARKET
+                # intent; do not send displaced LIMIT variants to targets.
+                # Keep the protected native DNA pre-cap seam byte-identical.
+                if name==early.BOS:
+                    is_retest=early.is_break_retest_candidate(c)
+                    if is_retest:entry_variants,why=[],mkt_why
+                    if market is not None:
+                        # Native H1 sizing may collapse distinct raw stops
+                        # onto an identical MARKET geometry for one BOS.
+                        # Preserve the earlier native original, not a clone.
+                        mk=('BOS_MARKET_GEOMETRY',market.get('signal_event_key'),market['side'],
+                            market['entry'],market['stop'],market['tp'],market.get('target_kind'))
+                        if is_retest and mk in seen:market=None;mkt_why=why='SAME_EVENT_NATIVE_MARKET_GEOMETRY'
+                        else:seen.add(mk)
                 if audit.market_cycle is not None:audit.dna_variant(audit_id,entry_variants,market,mkt_why)
                 if market is not None:entry_variants.append(market)
                 if not entry_variants:

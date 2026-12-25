@@ -200,6 +200,9 @@ class MarketCycle:
         self.errors=0
         self.overflow=0
         self.raw_rows={}
+        self.break_retest_raw=set()
+        self.break_retest=dict(raw=0,targets=0,raw_outcomes=Counter(),dna_market_absence=Counter(),
+            funded_preview=Counter(),outcomes=Counter(),stages=Counter(),native_selected_receipts=Counter())
         self.excluded_research_raw=0
         self.unmapped_raw_result=0
         self.groups={kind:dict(raw=0,raw_unknown_event=0,raw_results=Counter(),raw_events=set(),
@@ -224,13 +227,19 @@ class MarketCycle:
         self._unique(g['raw_events'],_event(sym,c.get('side'),c.get('signal_event_key')),g,'raw_unknown_event')
         if len(self.raw_rows)<MAX_IDENTITIES:
             self.raw_rows[idx]=order
+            if order=='MARKET' and c.get('v168_market_break_retest') is not None:
+                from mexc_early_v1687 import is_break_retest_candidate
+                if is_break_retest_candidate(c):
+                    self.break_retest_raw.add(idx);self.break_retest['raw']+=1
         else:self.overflow+=1
 
     @_guard
     def raw_result(self, idx, reason):
         # Excluded research rows deliberately have no mapping.
         order=self.raw_rows.get(idx)
-        if order is not None:_count(self.groups[order]['raw_results'],reason)
+        if order is not None:
+            _count(self.groups[order]['raw_results'],reason)
+            if idx in self.break_retest_raw:_count(self.break_retest['raw_outcomes'],reason)
         elif self.overflow:self.unmapped_raw_result+=1
 
     @_guard
@@ -243,7 +252,9 @@ class MarketCycle:
         key=('BOTH_TYPES' if had_market and had_limit else 'MARKET_ONLY' if had_market else
              'LIMIT_ONLY' if had_limit else 'NO_VARIANT')
         g['dna'][key]+=1
-        if order=='MARKET' and not had_market:_count(g['dna_market_absence'],reason)
+        if order=='MARKET' and not had_market:
+            _count(g['dna_market_absence'],reason)
+            if idx in self.break_retest_raw:_count(self.break_retest['dna_market_absence'],reason)
 
     @_guard
     def target(self, raw_id, c, o, reason, pools, final_rejections, active):
@@ -270,6 +281,12 @@ class MarketCycle:
         elif ident in pools[0]:stage='ADMISSION_UNAVAILABLE'
         else:stage='PRE_FINAL_NOT_ELIGIBLE'
         g['stages'][stage]+=1;_count(g['outcomes'],reason)
+        is_retest=raw_id in self.break_retest_raw
+        if is_retest:
+            self.break_retest['targets']+=1
+            self.break_retest['funded_preview'][money]+=1
+            self.break_retest['stages'][stage]+=1
+            _count(self.break_retest['outcomes'],reason)
         if money=='FUNDED_PREVIEW_PASS':
             label=reason if type(reason) is str and reason in PREVIEW_JOINT_REASONS else 'UNKNOWN_REASON'
             g['preview_pass_joint'][stage][label]+=1
@@ -285,6 +302,7 @@ class MarketCycle:
                 if order=='MARKET' and a.get('phase')=='OPEN' and type(a.get('opened_ts')) is int and a.get('opened_ts')==self.now:receipt='MARKET_OPEN_CONFIRMED'
                 elif order=='LIMIT' and a.get('phase')=='PENDING_LIMIT' and type(a.get('placed_ts')) is int and a.get('placed_ts')==self.now:receipt='LIMIT_PLACED_CONFIRMED'
             g['native_selected_receipt'][receipt]+=1
+            if is_retest:self.break_retest['native_selected_receipts'][receipt]+=1
 
     def _preview_joint_report(self,g):
         by_stage={stage:dict(counts) for stage,counts in g['preview_pass_joint'].items() if counts}
@@ -317,4 +335,5 @@ class MarketCycle:
             observer_errors=self.errors,identity_overflow=self.overflow,unmapped_raw_results=self.unmapped_raw_result,
             excluded_research_raw_observations=self.excluded_research_raw,
             by_raw_and_target_order=result,scope='PRIMARY_PAPER_ONLY',
+            native_market_break_retest={k:(dict(v) if isinstance(v,Counter) else v) for k,v in self.break_retest.items()},
             selected_is_not_inferred_fill=True,financial_results_source='EXISTING_PRIMARY_LEDGER')
