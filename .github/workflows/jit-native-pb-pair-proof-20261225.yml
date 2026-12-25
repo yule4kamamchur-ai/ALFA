@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   read-only-proof:
-    if: github.run_attempt == 1 && github.actor == 'yule4kamamchur-ai' && github.event.sender.login == 'yule4kamamchur-ai' && github.event.action == 'opened' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'research/jit-native-pb-pair-proof-20261225'
+    if: github.repository == 'yule4kamamchur-ai/ALFA' && github.repository_id == '1503999681' && github.run_attempt == 1 && github.actor == 'yule4kamamchur-ai' && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.event.sender.login == 'yule4kamamchur-ai' && github.event.sender.id == 286479969 && github.event.action == 'opened' && github.event.repository.id == 1503999681 && github.event.repository.full_name == github.repository && github.event.repository.owner.id == 286479969 && github.event.repository.private == false && github.event.pull_request.head.repo.id == 1503999681 && github.event.pull_request.head.repo.owner.id == 286479969 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.repo.private == false && github.event.pull_request.base.repo.id == 1503999681 && github.event.pull_request.base.repo.owner.id == 286479969 && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.base.repo.private == false && github.event.pull_request.head.ref == 'research/jit-native-pb-pair-proof-20261225' && github.event.pull_request.base.ref == 'main'
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
@@ -53,8 +53,8 @@ jobs:
           policy="$(python3 -I -B -c 'import json,hashlib; p=json.load(open("checkpoint/state/multi_scanner_state.json"))["main_policy"]; print(hashlib.sha256(json.dumps(p,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest())')"
           python3 -B code/ops/research_jit_depth/run_jit_pair_hosted.py \
             --code-head "$EXACT_CODE_HEAD" \
-            --adapter-sha256 "17dc4cce3efca780c92590ebac8a9a28e293841398cf36fd28c9ad6d8fd942ad" \
-            --transport-sha256 "bbb5123c7e86e2fb1ef796bf75afe80aacd1481f16e47b9c4d5181c950f07b90" \
+            --adapter-sha256 "5dedd1ede40c074f49475359c537b1026d1403a45f86cc07922cef34943bf775" \
+            --transport-sha256 "d74f8a3aba3ac13edbbfa169f8eb9587469fa25acce6d1587d8573ea93615f49" \
             --pb-source-sha256 "cebe8d13b5fd923cc8513818d412fbae550b3064246fd34a034a72be8156d0bd" \
             --pb-parser-sha256 "af99436cce052346a2d8be30df4aaca6a46b93f276c73335dde499c1b48bf1fa" \
             --pb-wire-sha256 "27c7d0e83d9e03aa4042f6cc2aed6b04f609cbb591a0195d08e15a1330359871" \

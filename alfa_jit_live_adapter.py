@@ -16,6 +16,10 @@ FULL_NATIVE_PAIR_READY=False
 PB_NATIVE_PAIR_READY=True  # proof branch only; exact read-only grant still mandatory
 READ_ONLY_PROOF_REF='research/jit-native-pb-pair-proof-20261225'
 READ_ONLY_MAIN_SHA='33b32535bbed1ff0c5dd2ba3096e0ef0f874ae16'
+READ_ONLY_REPO='yule4kamamchur-ai/ALFA'
+READ_ONLY_REPO_ID=1503999681
+READ_ONLY_OWNER_ID=286479969
+READ_ONLY_OWNER='yule4kamamchur-ai'
 _READ_ONLY_GRANT=ContextVar('alfa_one_shot_detached_measurement',default=None)
 _READ_ONLY_AUTH=object()
 _USED_PROOF_RUNS=set()
@@ -167,8 +171,11 @@ def authorize_one_shot_read_only(policy):
     _require(_verified(policy) and os.getenv('GITHUB_ACTIONS')=='true'
         and os.getenv('GITHUB_EVENT_NAME')=='pull_request'
         and os.getenv('GITHUB_RUN_ATTEMPT')=='1'
-        and os.getenv('GITHUB_REPOSITORY')=='yule4kamamchur-ai/ALFA'
-        and os.getenv('GITHUB_ACTOR')=='yule4kamamchur-ai'
+        and os.getenv('GITHUB_REPOSITORY')==READ_ONLY_REPO
+        and os.getenv('GITHUB_REPOSITORY_ID')==str(READ_ONLY_REPO_ID)
+        and os.getenv('GITHUB_ACTOR')==READ_ONLY_OWNER
+        and os.getenv('GITHUB_ACTOR_ID')==str(READ_ONLY_OWNER_ID)
+        and os.getenv('GITHUB_TRIGGERING_ACTOR')==READ_ONLY_OWNER
         and os.getenv('GITHUB_HEAD_REF')==READ_ONLY_PROOF_REF
         and os.getenv('GITHUB_BASE_REF')=='main',"READ_ONLY_PROOF_HOST_SCOPE")
     run=os.getenv('GITHUB_RUN_ID','')
@@ -176,10 +183,18 @@ def authorize_one_shot_read_only(policy):
     try:
         event=json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
         pr=event['pull_request']
-        _require(event.get('action')=='opened' and (event.get('sender') or {}).get('login')=='yule4kamamchur-ai'
+        sender=event.get('sender') or {}
+        def exact_repo(repo):
+            return (type(repo) is dict and type(repo.get('id')) is int and repo['id']==READ_ONLY_REPO_ID
+                and repo.get('full_name')==READ_ONLY_REPO and repo.get('private') is False
+                and (repo.get('owner') or {}).get('login')==READ_ONLY_OWNER
+                and (repo.get('owner') or {}).get('id')==READ_ONLY_OWNER_ID)
+        _require(event.get('action')=='opened' and sender.get('login')==READ_ONLY_OWNER
+            and type(sender.get('id')) is int and sender['id']==READ_ONLY_OWNER_ID
+            and exact_repo(event.get('repository'))
             and pr['head']['ref']==READ_ONLY_PROOF_REF
-            and pr['head']['sha']==policy.code_head and pr['head']['repo']['full_name']=='yule4kamamchur-ai/ALFA'
-            and pr['base']['repo']['full_name']=='yule4kamamchur-ai/ALFA' and pr['base']['ref']=='main',
+            and pr['head']['sha']==policy.code_head and exact_repo(pr['head']['repo'])
+            and exact_repo(pr['base']['repo']) and pr['base']['ref']=='main',
             "READ_ONLY_PROOF_EVENT_SCOPE")
     except (OSError,KeyError,TypeError,ValueError):raise Hold('READ_ONLY_PROOF_EVENT_UNKNOWN')
     _USED_PROOF_RUNS.add(run)
@@ -191,6 +206,7 @@ def _verify_current_proof_anchor(policy):
     # generation/main invalidates the owner's current flat proof condition.
     import subprocess
     _require(_read_only_pair_allowed(policy),"READ_ONLY_PROOF_ANCHOR_SCOPE")
+    _require(0<=time.time_ns()//1000000-policy.checkpoint_ms<=MAX_CHECKPOINT_AGE_MS,'STALE_CHECKPOINT')
     try:
         raw=subprocess.check_output(['git','ls-remote','https://github.com/yule4kamamchur-ai/ALFA.git',
             'refs/heads/main','refs/heads/alfa-runtime'],text=True,timeout=3,stderr=subprocess.DEVNULL,
@@ -201,6 +217,26 @@ def _verify_current_proof_anchor(policy):
     except (OSError,ValueError,subprocess.SubprocessError):raise Hold('READ_ONLY_PROOF_ANCHOR_UNKNOWN') from None
     _require(rows=={'refs/heads/main':READ_ONLY_MAIN_SHA,'refs/heads/alfa-runtime':policy.checkpoint_head},
         'READ_ONLY_PROOF_ANCHOR_MOVED')
+    _require(0<=time.time_ns()//1000000-policy.checkpoint_ms<=MAX_CHECKPOINT_AGE_MS,'STALE_CHECKPOINT')
+
+
+def _guard_first_broker_market(broker,arm,*,wire_only=False):
+    """Exact proof-only first COMMON/A broker request gate, not a fetch."""
+    policy=_POLICY_SCOPE.get()
+    _require(_read_only_pair_allowed(policy),'READ_ONLY_FIRST_MARKET_SCOPE')
+    if arm=='COMMON':
+        scope=_COMMON_SCOPE.get()
+        _require(type(scope) is CommonScope and scope.policy is policy and scope.broker is broker,'READ_ONLY_FIRST_COMMON_SCOPE')
+        minute=scope.plan.cut_ms//60000
+    elif arm=='A':
+        scope=_ARM_SCOPE.get()
+        _require(type(scope) is LiveArmScope and scope.arm=='B' and scope.policy is policy and scope.broker is broker,'READ_ONLY_FIRST_A_SCOPE')
+        minute=scope.nominal_ms//60000
+    else:raise Hold('READ_ONLY_FIRST_MARKET_SCOPE')
+    if not wire_only:_verify_current_proof_anchor(policy)
+    now=time.time_ns()//1000000
+    _require(0<=now-policy.checkpoint_ms<=MAX_CHECKPOINT_AGE_MS,'STALE_CHECKPOINT')
+    _require(now//60000==minute,'READ_ONLY_FIRST_MARKET_MINUTE_MOVED')
 
 
 def _read_only_pair_allowed(policy):
