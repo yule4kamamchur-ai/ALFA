@@ -131,6 +131,12 @@ def ttl_reach_budget(five, side, atr_m5, now, ttl_seconds):
 
 
 _CONTINUATION_RETEST_SCOPE=ContextVar('CONTINUATION_RETEST_SCOPE',default=None)
+CONTINUATION_RETEST_MODEL='LOCAL_M5_CONTINUATION_NATIVE_RETEST'
+
+
+def detector_continuation_retest_enabled():
+    """Explicit native primary opt-in; ordinary PAPER defaults OFF."""
+    return os.getenv('ALFA_LIMIT_CONTINUATION_NATIVE_RETEST_ENABLED','false').strip().lower() in ('1','true','yes')
 
 
 def _confirmed_continuation_retest(c,raw):
@@ -156,13 +162,13 @@ def _confirmed_continuation_retest(c,raw):
 
 
 def detector_continuation_retest_proposal(sc,c,series,zones,now,*,base,consumed,spec):
-    """OFF-only source-owned continuation arm, same frozen detector inputs.
+    """Opt-in source-owned continuation arm, same frozen detector inputs.
 
     Baseline displaced candidates remain intact. Replay the native closed-M5
     breakout and its native LIMIT/retest validation; preserve its own level
     only. The same H1 anchor/structural stop checks and native placeholder TP
     policy apply. Caller must re-run target generation and every downstream
-    gate; no runtime callsite, no market fetch, no execution.
+    gate; no market fetch or execution in this helper.
     """
     if len(series)<5:
         return dict(baseline=[],baseline_reason='HOLD_NATIVE_SOURCE_UNKNOWN',additional=[],status='HOLD_NATIVE_SOURCE_UNKNOWN')

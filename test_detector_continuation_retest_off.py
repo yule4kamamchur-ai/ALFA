@@ -61,6 +61,8 @@ class DetectorContinuationRetestOff(unittest.TestCase):
         self.env=patch.dict(os.environ);self.env.start();self.addCleanup(self.env.stop)
         stock.a._paper_environment()
         os.environ.pop('GITHUB_RUN_ID',None);os.environ['GITHUB_SHA']='a'*40
+        os.environ['ALFA_PAPER_CAT_A_GUARDS']='true'
+        os.environ.pop('ALFA_LIMIT_CONTINUATION_NATIVE_RETEST_ENABLED',None)
         self.spec=sc.instrument_spec('SUI_USDT')
         self.base=synthetic_base();self.series=generated_series()
 
@@ -132,33 +134,64 @@ class DetectorContinuationRetestOff(unittest.TestCase):
         state['instruments']=[base]
         state['_v164_inputs']['SUI_USDT']={**copy.deepcopy(base),'_alpha_candidates':[]}
         seed=dict(_v168_asof=NOW,_v167_slots=[p.slot(s) for s in p.universe.ACTIVE_SYMBOLS])
-        native_displaced=dna.displaced;native_targets=p.potential_targets;native_size=p.size
-        seen=[];targets=[];funded=[]
-        def inject(c,series,zones,now,**kw):
-            if c.get('v167_route')!=early.CONTINUATION or c.get('order_type')!='LIMIT':
-                return native_displaced(c,series,zones,now,**kw)
-            with patch.object(dna,'displaced',native_displaced):
-                result=dna.detector_continuation_retest_proposal(sc,c,series,zones,now,base=base,consumed={},spec=self.spec)
+        native_proposal=dna.detector_continuation_retest_proposal;native_targets=p.potential_targets;native_size=p.size
+        seen=[];targets=[];funded=[];pilot_blocks=[]
+        marker='LOCAL_M5_CONTINUATION_NATIVE_RETEST'
+        flag='ALFA_LIMIT_CONTINUATION_NATIVE_RETEST_ENABLED'
+        def marked(c):return (c.get('v178_context') or {}).get('entry_model')==marker
+        def proposal(*args,**kw):
+            c=args[1]
+            self.assertEqual(c.get('v167_route'),early.CONTINUATION)
+            self.assertEqual(c.get('order_type'),'LIMIT')
+            result=native_proposal(*args,**kw)
             seen.append(result)
-            return result['baseline']+result['additional'],result['baseline_reason']
+            return result
+        native_pilot=p.alt_trend_pilot.filter_pool
+        def pilot(candidates,frames,now,**kw):
+            kept,blocked,report=native_pilot(candidates,frames,now,**kw)
+            pilot_blocks.extend((c.get('entry'),c.get('tp'),blocked[id(c)]) for c in candidates if marked(c) and id(c) in blocked)
+            return kept,blocked,report
         def target(c,series,now,zones=()):
             out=native_targets(c,series,now,zones)
-            if c.get('v167_route')==early.CONTINUATION and (c.get('v171_entry') or {}).get('kind')=='ORIGIN_RETEST':
+            if marked(c):
+                self.assertEqual(c.get('v167_route'),early.CONTINUATION)
+                self.assertEqual((c.get('v171_entry') or {}).get('kind'),'ORIGIN_RETEST')
                 targets.extend((v['entry'],v['stop'],v['tp'],v.get('primary_target_origin')) for v in out)
             return out
         def size(c,book,cap=None,**kw):
             out=native_size(c,book,cap,**kw)
-            if c.get('v167_route')==early.CONTINUATION and (c.get('v171_entry') or {}).get('kind')=='ORIGIN_RETEST' and not kw.get('research'):
+            if marked(c) and not kw.get('research'):
                 funded.append((c.get('entry'),c.get('stop'),c.get('tp'),c.get('limit_ttl_min'),p._primary_funded_preview_money_ok(c,out),out,c.get('alpha_execution_reason'),c.get('primary_target_origin')))
             return out
-        results=[];before_calls=len(calls)
-        for proposed in (False,True):
+        results=[];enrollments=[];before_calls=len(calls)
+        for proposed in (False,None,True):
+            if proposed is None:os.environ.pop(flag,None)
+            else:os.environ[flag]='true' if proposed else 'false'
             x=copy.deepcopy(state);b=copy.deepcopy(seed)
-            with patch('time.time',return_value=NOW/1000),patch('time.time_ns',return_value=(NOW+100)*1000000),patch.object(dna,'displaced',side_effect=inject if proposed else native_displaced),patch.object(p,'potential_targets',side_effect=target),patch.object(p,'size',side_effect=size):
+            observed={'probes':[],'pair_selected':[],'pair_candidates':[]}
+            def ident(c):
+                return (c.get('signal_id'),c.get('entry'),c.get('stop'),c.get('tp'),(c.get('v178_context') or {}).get('entry_model'))
+            def probe_spy(book,c,t):
+                observed['probes'].append(ident(c));return original_probe(book,c,t)
+            def pair_spy(book,selected,candidates,t):
+                candidates=list(candidates)
+                observed['pair_selected'].extend(map(ident,selected))
+                observed['pair_candidates'].extend(map(ident,candidates))
+                return original_pair(book,selected,iter(candidates),t)
+            original_probe=p.probe_start;original_pair=p.paired.register_candidates
+            n=len(seen)
+            with patch('time.time',return_value=NOW/1000),patch('time.time_ns',return_value=(NOW+100)*1000000),patch.object(dna,'detector_continuation_retest_proposal',side_effect=proposal),patch.object(p,'potential_targets',side_effect=target),patch.object(p,'size',side_effect=size),patch.object(p.alt_trend_pilot,'filter_pool',side_effect=pilot),patch.object(p,'probe_start',side_effect=probe_spy),patch.object(p.paired,'register_candidates',side_effect=pair_spy):
                 out=p.update(sc,b,x,x.pop('_v164_inputs'),allow_new=True,flow=x.pop('_v164_flow'))
-            results.append((b,out))
+            if proposed is not True:self.assertEqual(len(seen),n)
+            enrollments.append(observed);results.append((b,out))
         self.assertEqual(len(calls),before_calls)
+        self.assertEqual(results[0],results[1])
+        self.assertEqual(enrollments[0],enrollments[1])
         self.assertTrue(any(v['additional'] for v in seen),seen)
+        self.assertTrue(enrollments[0]['probes'] or enrollments[0]['pair_candidates'])
+        self.assertEqual(enrollments[0],enrollments[2])
+        for observed in enrollments:
+            for entries in observed.values():self.assertFalse(any(v[-1]==marker for v in entries),observed)
         self.assertTrue(targets,targets)
         self.assertTrue(any(v[3] in ('NATIVE_BASE','NATIVE_DETECTOR') for v in targets),targets)
         self.assertTrue(funded,funded)
@@ -179,6 +212,13 @@ class DetectorContinuationRetestOff(unittest.TestCase):
                 self.assertLessEqual(active['expires_ts']-active['placed_ts'],900000)
         print('CONTINUATION_RETEST_GENERATED_NATIVE_TARGETS',targets)
         print('CONTINUATION_RETEST_GENERATED_FUNDED_PREVIEW',[(r[:5],r[6:],None if r[5] is None else (r[5]['v168_net_tp_usd'],r[5]['portfolio_reserved_risk_usd'])) for r in funded])
+        opt=[v for v in results[-1][1]['v168']['SUI_USDT']['target_options']
+             if v.get('route')==early.CONTINUATION and (v.get('v171_entry') or {}).get('kind')=='ORIGIN_RETEST']
+        self.assertTrue(opt,opt)
+        self.assertEqual(pilot_blocks,[(.596,.631,p.alt_trend_pilot.UNAVAILABLE)])
+        print('CONTINUATION_RETEST_GENERATED_PRIMARY_PILOT_BLOCKS',pilot_blocks)
+        print('CONTINUATION_RETEST_GENERATED_NATIVE_OPTIONS',[(v.get('entry'),v.get('tp'),v.get('reason'),v.get('admission'),v.get('eligible'),v.get('money_ok')) for v in opt])
+        print('CONTINUATION_RETEST_GENERATED_FINAL_REJECTIONS',results[-1][1]['v168']['SUI_USDT'].get('rejections'))
         print('CONTINUATION_RETEST_GENERATED_NATIVE_ADMISSIONS',[x[1]['admissions'] for x in results])
 
 if __name__=='__main__':unittest.main()
