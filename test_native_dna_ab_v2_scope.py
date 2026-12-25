@@ -57,8 +57,8 @@ class V2OwnerScopeTests(unittest.TestCase):
             self.assertNotIn('nonce',ctx['permit']);self.assertNotIn(permit['nonce'],json.dumps(ctx))
             self.assertIsNone(v2.owner_launch_context(old,{**env,v2.REQUEST_FLAG:'false'},now))
             for key,val in [('GITHUB_ACTOR_ID','1'),('GITHUB_RUN_ATTEMPT','2'),('GITHUB_RUN_NUMBER','124'),('GITHUB_REF_PROTECTED','false'),
-                            ('GITHUB_TRIGGERING_ACTOR','different'),('GITHUB_WORKFLOW_SHA','f'*40'),
-                            ('GITHUB_EVENT_NAME','schedule'),('GITHUB_REPOSITORY_ID','1'),('ALFA_RESET_PRIOR_RUNTIME_SHA','f'*40')]:
+                            ('GITHUB_TRIGGERING_ACTOR','different'),('GITHUB_WORKFLOW_SHA','f'*40),
+                            ('GITHUB_EVENT_NAME','schedule'),('GITHUB_REPOSITORY_ID','1'),('ALFA_RESET_PRIOR_RUNTIME_SHA','f'*40)]:
                 self.assertEqual(v2.owner_launch_context(old,{**env,key:val},now)['mode'],'REFUSED',key)
             self.assertEqual(v2.owner_launch_context(old,env,now+1001)['mode'],'REFUSED')
             bad=deepcopy(payload);bad['sender']['id']=1;path.write_text(json.dumps(bad))
