@@ -122,6 +122,25 @@ class SupervisedNativeFixture(unittest.TestCase):
         vs,vm=micro.prior_for_full_validation(ns,nm,ne,archive_dir=self.archive,next_full_ts=self.now+120000,verify_prior_transition=lambda stamp:True)
         self.assertEqual(vs["updated_ts"],self.now+3000);self.assertEqual(vm["last_run_ts"],self.now+3000)
         self.assertEqual(ns["updated_ts"],self.now);self.assertEqual(nm["last_run_ts"],self.now)
+        # Construct a distinct synthetic successor full-cycle generation, and
+        # prove the unchanged ordinary transition guard accepts exactly +1
+        # while preserving the already native-recorded micro closure.
+        from ops.alfa_ledger_guard import validate_transition
+        successor=deepcopy(ns); successor_memory=deepcopy(nm)
+        successor.pop(micro.KEY);successor_memory.pop(micro.KEY)
+        nxt=self.now+120000
+        successor.update(updated_ts=nxt,last_attempt_ts=nxt)
+        successor_memory["last_run_ts"]=nxt
+        sb=micro._book(successor_memory);sb.pop(micro.KEY)
+        sb.update(last_run_ts=nxt,cycles=3)
+        for summary in (sb["last_summary"],successor["main_summary"]):
+            summary.pop("supervision_asof_ts");summary.update(asof_ts=nxt,cycles=3)
+        successor["parallel_v164"]["accounts"][p.PROFILE]=deepcopy(successor["main_summary"])
+        validate_transition(vs,vm,successor,successor_memory,archive_dir=self.archive)
+        self.assertEqual(len(sb[self.slot+"_history"]),1)
+        bad=deepcopy(successor_memory);micro._book(bad)["cycles"]=2
+        with self.assertRaises(ValueError):
+            validate_transition(vs,vm,successor,bad,archive_dir=self.archive)
 
     def test_terminal_replay_no_duplicate(self):
         fill=self.batch(self.state,self.memory,self.events,self.now+1000,99.98,99.99)

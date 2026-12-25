@@ -23,6 +23,7 @@ KEY="alfa_supervision_transition_v1"
 IDENTITY_FIELDS=("symbol","side","trade_id","signal_id","signal_event_key","placed_ts","order_type","entry","initial_stop","sizing","alpha_profile")
 STATE_FIELDS=("main_summary","main_policy","defaults","portfolio","oil_slot","cm_slot","metal_slot","closed_history","instruments","top_pick","ready_count","watch_count")
 HEX40=re.compile(r"[a-f0-9]{40}")
+HEX64=re.compile(r"[a-f0-9]{64}")
 
 
 def _need(ok,reason):
@@ -73,7 +74,8 @@ def _clock(state,memory):
           stamp.get("full_scan_ts")==full and type(stamp.get("supervision_asof_ts")) is int and
           stamp["supervision_asof_ts"]>full and type(stamp.get("sequence")) is int and stamp["sequence"]>0 and
           isinstance(stamp.get("prior_runtime_sha"),str) and HEX40.fullmatch(stamp["prior_runtime_sha"]) and
-          type(stamp.get("id")) is str and len(stamp["id"])==64 and
+          type(stamp.get("id")) is str and HEX64.fullmatch(stamp["id"]) and
+          all(isinstance(stamp.get(k),str) and HEX64.fullmatch(stamp[k]) for k in ("prior_book_sha256","native_rows_sha256","source_receipts_sha256","native_book_sha256","public_state_sha256","unrelated_memory_sha256")) and
           book_marker_matches(_book(memory),stamp) and
           state["main_summary"].get("supervision_asof_ts")==stamp["supervision_asof_ts"],
           "SUPERVISION_MARKER_INVALID")
@@ -285,7 +287,7 @@ def prepare_supervision(sc, state, memory, events, *, prior_runtime_sha, rows, r
            "quote_events":{**previous_quote_events,**{sym:{"quote_ts":row["quote_ts"],"quote_sha256":receipts[sym]["quote_sha256"]} for sym,row in rows.items()}},
            "native_book_sha256":_digest({k:v for k,v in book.items() if k!=KEY}),
            "public_state_sha256":_digest({k:v for k,v in out_state.items() if k!=KEY}),
-           "unrelated_memory_sha256":_unrelated_memory_digest(memory),"source_receipts_sha256":_digest(receipts)}
+           "unrelated_memory_sha256":_unrelated_memory_digest(memory),"native_rows_sha256":_digest(rows),"source_receipts_sha256":_digest(receipts)}
     stamp["id"]=_digest(stamp);book[KEY]=stamp
     out_memory=_replace_book(memory,book);out_memory[KEY]=stamp
     out_state[KEY]=stamp
