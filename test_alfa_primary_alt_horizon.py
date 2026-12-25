@@ -456,4 +456,62 @@ class H1OpposingZoneDetachedProof(unittest.TestCase):
         with h.cycle(now,[{'symbol':c['symbol'],h.READY:c[h.READY]}],True):
             self.assertEqual(off.compare_off(c,m,hr,now,target_receipt=r,bar_receipts=b)['alternative']['reason'],'ACTIVE_NATIVE_OR_PRIVATE_SCOPE_FORBIDDEN')
 
+
+class H1ExactFrameReplayDetachedAdapter(unittest.TestCase):
+    def test_actual_native_target_representative_detached_trace_and_pair(self):
+        import alfa_h1_opposing_zone_frame_off as adapter
+        import alfa_alt_target_receipt_provenance as provenance
+        import mexc_potential_v1684 as p
+        from types import SimpleNamespace
+        fixture=H1OpposingZoneDetachedProof()
+        c,m,hr,now,receipt,_=fixture.fixture()
+        zone=receipt['target_source']['zone']
+        series=([],[],[SimpleNamespace(ts=x[0],open=x[1],high=x[2],low=x[3],close=x[4],volume=100.) for x in m],hr,[])
+        raw={**c,'risk':1.,'tp':101.,'target_kind':'SMC_PLACEHOLDER'}
+        control=p.levels(raw,series,now,[zone],capture_alt=True)
+        trace=adapter._Trace()
+        with trace.capture():
+            rows=p.levels(raw,series,now,[zone],capture_alt=True)
+            self.assertEqual(rows,control)
+            final=next(x for x in rows if x['tp']==102.)
+            final={**final,'primary_target_origin':'ALTERNATIVE_BASE','v168_tp_band':'BASE',
+                   'primary_target_frozen':[final[k] for k in h.FIELDS]}
+            provenance.target(None,final)
+        self.assertFalse(trace.failed)
+        self.assertEqual(len(trace.targets),1)
+        cand,z,used=next(iter(trace.targets.values()))
+        self.assertEqual(z,zone)
+        self.assertEqual(adapter._pair(cand,z,used,c[h.READY],now),'CONDITIONAL_H1_ZONE_PRICE_PATH_ONLY')
+        self.assertEqual(adapter._pair(cand,{**z,'known':cand['signal_known_ts']},used,c[h.READY],now),'FROZEN_SOURCE_UNKNOWN')
+        self.assertEqual(adapter._pair(cand,z,used,now,now),'FROZEN_SOURCE_UNKNOWN')
+        # No new horizon witness exists on the original candidate.
+        self.assertNotIn(h.PROOF,final);self.assertNotIn(h.DIGEST,final)
+
+    def test_actual_variant_match_requires_exact_identity_and_final_missing_outcome(self):
+        import alfa_h1_opposing_zone_frame_off as adapter
+        from hashlib import sha256
+        c,_,_,_,_,_=H1OpposingZoneDetachedProof().fixture()
+        r={k:c[k] for k in ('symbol','signal_event_key','signal_known_ts','side','model_schema','order_type','entry','stop','tp','target_kind')}
+        r.update(identity_status='OBSERVED',signal_id_sha256=sha256(c['signal_id'].encode()).hexdigest(),
+                 route=c['v167_route'],target_origin='ALTERNATIVE_BASE',horizon_status=adapter.MISSING,outcome=adapter.REFUSAL)
+        self.assertTrue(adapter._match_actual(c,r))
+        for edit in ({'identity_status':'UNKNOWN'},{'signal_id_sha256':'x'},{'entry':100.1},
+                     {'target_origin':'ALTERNATIVE_EXT'},{'horizon_status':'NO_TP_FIRST'},{'outcome':'ADMITTED'}):
+            self.assertFalse(adapter._match_actual(c,{**r,**edit}))
+
+    def test_missing_ephemeral_frame_is_HOLD_no_fabricated_pair(self):
+        import alfa_h1_opposing_zone_frame_off as adapter
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        da=dict(native_dna_ab_source={'status':'SOURCE_STORED_EPHEMERAL'},
+                native_dna_ab_receipts={},base_context_diag={'status':'OBSERVED','truncated':False},
+                alt_origin_audit={'status':'OBSERVED','base_source_missing_provenance':{'status':'OBSERVED','by_producer':{'OPPOSING_ZONE_H1':1}}})
+        with TemporaryDirectory() as td:
+            q=adapter.evaluate_exact_frame_off(Path(td),{}, {},{'main_summary':{'decision_audit':da}})
+        self.assertEqual(q['status'],'HOLD')
+        self.assertEqual(q['reason'],'SOURCE_UNAVAILABLE')
+        self.assertFalse(q['activation_allowed'])
+        self.assertFalse(q['raw_publication'])
+        self.assertEqual(q['actual_execution_status'],'NOT_EVALUATED')
+
 if __name__=='__main__':unittest.main()
