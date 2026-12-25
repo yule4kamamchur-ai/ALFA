@@ -423,6 +423,19 @@ def _observe_ordinary_A(observer,phase,state,book,candidates,flow,evidence_histo
         ages=[_age(flow[c['symbol']].get('depth_ts'),flow[c['symbol']].get('depth_received_ts'),wall) for c in ranked]
         receipt['post_admission_wall_age_ms']=[x['source_to_decision_ms'] if x else None for x in ages]
         receipt['would_admit_count']=len(ranked)
+        from alfa_primary_depth_gate import variant_id,VERSION
+        actual_final=[]
+        for candidate in ranked:
+            proof=candidate.get('primary_depth_admission')
+            valid=bool(type(proof) is dict and proof.get('version')==VERSION and proof.get('status')=='PASS'
+                and proof.get('variant_sha256')==variant_id(candidate)
+                and proof.get('nominal_ms')==observer.decision_ms and type(proof.get('checked_ms')) is int
+                and type(proof.get('source_ts')) is int and type(proof.get('age_ms')) is int
+                and 0<proof['source_ts']<=observer.decision_ms<=proof['checked_ms']<=wall
+                and proof['age_ms']==proof['checked_ms']-proof['source_ts'] and proof['age_ms']<=2000)
+            actual_final.append(proof['age_ms'] if valid else None)
+        receipt['native_primary_final_depth_age_ms']=actual_final
+        receipt['native_primary_final_depth_unknown_count']=sum(x is None for x in actual_final)
         receipt['funded']=[{k:(c.get('sizing') or {}).get(k) for k in (
             'contracts','portfolio_reserved_risk_usd','v168_net_tp_usd','v168_net_rr_usd','v168_leverage','v168_reserved_margin_usd')} for c in ranked]
         receipt['full_funded_sha256']=[digest(c.get('sizing')) for c in ranked]
@@ -468,9 +481,11 @@ def run_ordinary_native_A(frame,memory,policy,plan,broker,nominal):
     finally:
         p._DETACHED_ORDINARY_A_SCOPE.reset(obs_token);_ARM_SCOPE.reset(token)
     pre=observer.records['preflow'];ranked=observer.records['ranked'];selected=observer.records['selected']
+    native_final=(out['accounts'][p.PROFILE].get('primary_depth_final_gate') or {})
     return {"status":"ORDINARY_A_CLONE_WOULD_ADMIT_ONLY","preflow_sha256":pre['native_postflow_ranked_sha256'],
         "managed_state_sha256":pre['management_sha256'],"native_gates":{**ranked,
-            'native_postflow_ranked_count':ranked['count'],'native_funded_check':{'sizing':selected['funded'][0] if selected['funded'] else None}},
+            'native_postflow_ranked_count':ranked['count'],'native_funded_check':{'sizing':selected['funded'][0] if selected['funded'] else None},
+            'native_final_depth_report':{k:native_final.get(k) for k in ('version','status','attempts','counts','selected_without_pass','unknown_identity','omitted')}},
         "ordinary_A_selected":selected,"complete_parallel_postflow":True,"final_lifecycle_sha256":_parallel_final_lifecycle(owned),
         "depth_count":len(depths),"funding_count":len(funds),"native_admission":None,
         "actual_performance":"NOT_EVALUATED_NO_B_RELEASE"}
@@ -501,6 +516,9 @@ def _evaluate_native_live_arm(staged,scope,deals,broker):
         # their original selection→lifecycle order, no t0 replay.
         root,out,updated=staged.resume_prepared_t1(flow,decision)
         complete=True;final_lifecycle=_parallel_final_lifecycle(root)
+        import mexc_profit_v168 as p
+        native_final=(out['accounts'][p.PROFILE].get('primary_depth_final_gate') or {})
+        result['native_final_depth_report']={k:native_final.get(k) for k in ('version','status','attempts','counts','selected_without_pass','unknown_identity','omitted')}
     return {"status":result["status"],"preflow_sha256":digest(cp["primary"]["eligible"]),
         "managed_state_sha256":management,"native_gates":result,"complete_parallel_postflow":complete,"final_lifecycle_sha256":final_lifecycle,
         "depth_count":len(depths),"funding_count":len(funds),"native_admission":None,

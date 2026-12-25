@@ -53,6 +53,6 @@ jobs:
           policy="$(python3 -I -B -c 'import json,hashlib; p=json.load(open("checkpoint/state/multi_scanner_state.json"))["main_policy"]; print(hashlib.sha256(json.dumps(p,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest())')"
           python3 -B code/ops/research_jit_depth/run_jit_pair_hosted.py \
             --code-head "$EXACT_CODE_HEAD" \
-            --adapter-sha256 "6744778639ff8e99861bf1d9435dd09180b996c5cbbd6dd3eb696600505da1d9" \
+            --adapter-sha256 "7384c7ed223ad55dd3e8b295779e471ff520a19892a26ad10dc3a4de57dbcd6d" \
             --transport-sha256 "3d143788b9902fd9796b2cb1bf866a22b28b5f9ccb450e4a84dc2e9752492790" \
             --checkpoint-dir checkpoint --checkpoint-head "$EXACT_CHECKPOINT_HEAD" --policy-sha256 "$policy"

@@ -103,6 +103,10 @@ def aggregate_result(paired,broker,checkpoint_head,code_head):
     a_ages=selected.get('post_admission_wall_age_ms') or []
     b_ages=[(r.get('boundary') or {}).get('depth_age_ms',{}).get('source_to_decision_ms')
         for r in b_receipts if r.get('would_reserve') and type((r.get('boundary') or {}).get('depth_age_ms')) is dict]
+    exact_a=selected.get('native_primary_final_depth_age_ms')
+    exact_b=[(x.get('native_final_depth_receipt') or {}).get('age_ms')
+        for x in b_receipts if x.get('would_reserve') and (x.get('native_final_depth_receipt') or {}).get('status')=='PASS']
+    rejected_b=gb.get('native_primary_depth_rejection') or {}
     attempts=broker.attempt_log
     count={}
     for arm in ('COMMON','A','B'):
@@ -115,11 +119,15 @@ def aggregate_result(paired,broker,checkpoint_head,code_head):
     return {'status':paired.get('status','HOLD'),'checkpoint_head':checkpoint_head,'code_head':code_head,
         'native_admission':None,'actual_performance':'NOT_EVALUATED','production_passive_capture_timing':'EXCLUDED_BOTH_ARMS',
         'transport_comparison':'SERIALIZED_BOTH_ARMS_PLUS_UP_TO_TWO_CURRENT_FUNDING_GET_EACH',
-        'age_comparison':'A_POST_ADMISSION_BOUND_VS_B_ACTUAL_PRE_CREATION_NOT_IDENTICAL_TIMING',
+        'age_comparison':'A_AND_B_ACTUAL_NATIVE_PRIMARY_FINAL_DEPTH_GATE_WHEN_PRESENT;A_UPPER_BOUND_SEPARATE',
         'A_final_rank_count':ga.get('native_postflow_ranked_count'),'B_final_rank_count':gb.get('native_postflow_ranked_count'),
         'A_detached_would_reserve':selected.get('would_admit_count'),
         'B_detached_would_reserve':gb.get('detached_selected_count'),
         'A_post_admission_depth_age_upper_bound_ms':a_ages,'B_actual_pre_creation_depth_age_ms':b_ages,
+        'A_actual_native_final_depth_age_ms':exact_a,'B_actual_native_final_depth_age_ms':exact_b,
+        'A_final_depth_gate_summary':ga.get('native_final_depth_report'),'B_final_depth_gate_summary':gb.get('native_final_depth_report'),
+        'B_native_final_depth_rejection':{k:rejected_b.get(k) for k in ('status','reason','age_ms')} if rejected_b else None,
+        'A_status':a.get('status'),'B_status':b.get('status'),
         'A_complete_parallel':a.get('complete_parallel_postflow',False),'B_complete_parallel':b.get('complete_parallel_postflow',False),
         'full_final_lifecycle_exact':bool(a.get('final_lifecycle_sha256') and a.get('final_lifecycle_sha256')==b.get('final_lifecycle_sha256')),
         'requests':count,'min_observed_wire_send_gap_ms':min(gaps) if gaps else None,
