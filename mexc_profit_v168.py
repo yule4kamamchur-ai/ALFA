@@ -1623,9 +1623,12 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     book['consumed_signals']={k:v for k,v in book.get('consumed_signals',{}).items() if 0<=now-v<DAY}
     book['v168_probe_seen']={k:v for k,v in book.get('v168_probe_seen',{}).items() if 0<=now-v<quota.TTL}
     data={};diag={}
+    row_keys=('candles_1m','candles_5m','candles_15m','_trend_h1','_trend_h4','contract_spec','liquidation_metadata','liquidation_mark','quote_valid','analysis_fresh','trend_tick_valid','quote_ts','bid','ask','price','relative_alpha','v178_relative')
     for row in state['instruments']:
-        sym=row['symbol'];raw=deepcopy(inputs.get(sym) or {});base={**deepcopy(row),**{k:v for k,v in raw.items() if k!='_alpha_candidates' and not k.startswith('_v164_')}}
-        for k in ('candles_1m','candles_5m','candles_15m','_trend_h1','_trend_h4','contract_spec','liquidation_metadata','liquidation_mark','quote_valid','analysis_fresh','trend_tick_valid','quote_ts','bid','ask','price','relative_alpha','v178_relative'):
+        sym=row['symbol'];raw=deepcopy(inputs.get(sym) or {})
+        row_seed={k:(None if k in row_keys else v) for k,v in row.items()}
+        base={**deepcopy(row_seed),**{k:v for k,v in raw.items() if k!='_alpha_candidates' and not k.startswith('_v164_')}}
+        for k in row_keys:
             if k in row:base[k]=deepcopy(row[k])
         fund=raw.get('_v164_funding_fields')
         if fund is not None:
