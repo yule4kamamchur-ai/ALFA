@@ -8,6 +8,7 @@ treat a selected receipt as a confirmed exchange fill.
 import hashlib
 import json
 import math
+import time
 from copy import deepcopy
 import mexc_profit_v168 as p
 import mexc_signal_gate_v176 as gate
@@ -317,6 +318,83 @@ def _check_root(k):
 
 
 _MARKET_COUNT_PATH=('last_summary','decision_audit','market_limit_funnel','by_raw_and_target_order','MARKET')
+_MARKET_GROUP_PATH=_MARKET_COUNT_PATH[:-1]
+_NATIVE_RECEIPT_ROWS_PATH=('last_summary','decision_audit','native_dna_ab_receipts','records')
+_NATIVE_RECEIPT_ROW_FIELDS=frozenset(('event_sha256','variant_sha256','signal_sha256','frozen_sha256','signal_known_ts',
+    'symbol','side','route','model_schema','order_type','entry','stop','tp','tick','origin','native_nominal_ttl_min',
+    'session_id','asof_ts','source_build_sha','decision_state_sha256','prepared_input_sha256','baseline','alternative','observation_sha256'))
+_NATIVE_RECEIPT_BASE_FIELDS=frozenset(('stage','outcome','pool','available','signal_gate_pass','btc_pressure_pass','post_pilot_weak_pass',
+    'final_gate_status','sizing_status','sizing','costs','execution'))
+_NATIVE_RECEIPT_SIZING_FIELDS=frozenset(('contracts','contract_size','contract_step','v168_reserved_margin_usd','v168_margin_usd',
+    'portfolio_reserved_risk_usd','v168_net_rr_usd','v168_net_tp_usd','v168_leverage','v168_planned_loss_cost_usd',
+    'v168_planned_tp_cost_usd','v168_funding_reserve_rate','primary_leverage_witness_sha256'))
+_NATIVE_RECEIPT_COST_FIELDS=frozenset(('entry_fee_rate','exit_fee_rate','entry_slip_rate','exit_slip_rate','funding_rate','spread_cost_rate'))
+_NATIVE_RECEIPT_EXEC_FIELDS=frozenset(('status','placed_ts','expires_ts','actual_ttl_ms','trade_sha256','order_join_sha256','terminal_status'))
+
+def _native_receipt_row(v):
+    # Exact public producer alfa_native_dna_ab_receipts.NativeABReceipts.record,
+    # no raw event ID or source frame; do not generalize to arbitrary records.
+    import re
+    def scalar(x):return x is None or type(x) is bool or _num(x) or (type(x) is str and 0<len(x)<=220 and x.isprintable())
+    if type(v) is not dict or set(v)!=_NATIVE_RECEIPT_ROW_FIELDS:return False
+    if not all(scalar(v[k]) for k in _NATIVE_RECEIPT_ROW_FIELDS-{'baseline','alternative'}):return False
+    if not all(type(v[k]) is str and re.fullmatch('[a-f0-9]{64}',v[k]) for k in
+               ('event_sha256','variant_sha256','signal_sha256','frozen_sha256','observation_sha256')):return False
+    if v['order_type']!='LIMIT' or v['origin'] not in ('NATIVE_BASE','ALTERNATIVE_BASE'):return False
+    if v['decision_state_sha256'] is not None or v['prepared_input_sha256'] is not None:return False
+    z=v['baseline'];a=v['alternative']
+    if (type(z) is not dict or set(z)!=_NATIVE_RECEIPT_BASE_FIELDS
+        or not all(scalar(z[k]) for k in _NATIVE_RECEIPT_BASE_FIELDS-{'sizing','costs','execution'})
+        or type(z['sizing']) is not dict or set(z['sizing'])!=_NATIVE_RECEIPT_SIZING_FIELDS
+        or not all(scalar(q) for q in z['sizing'].values())
+        or type(z['costs']) is not dict or set(z['costs'])!=_NATIVE_RECEIPT_COST_FIELDS
+        or not all(q is None or _num(q) for q in z['costs'].values())
+        or type(z['execution']) is not dict or set(z['execution']) not in ({'status'},_NATIVE_RECEIPT_EXEC_FIELDS)
+        or not all(scalar(q) for q in z['execution'].values())
+        or a!={'status':'NOT_EVALUATED','reason':'EXACT_DETACHED_NATIVE_REPLAY_NOT_AVAILABLE'}):return False
+    return v['observation_sha256']==hashlib.sha256(json.dumps({k:q for k,q in v.items() if k!='observation_sha256'},
+        sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+
+def _is_receipt_row_path(path):
+    return len(path)==len(_NATIVE_RECEIPT_ROWS_PATH)+1 and tuple(path[:-1])==_NATIVE_RECEIPT_ROWS_PATH and type(path[-1]) is int and 0<=path[-1]<24
+
+def _is_market_group_path(path):
+    return len(path)==len(_MARKET_COUNT_PATH) and tuple(path[:-1])==_MARKET_GROUP_PATH and path[-1] in ('MARKET','LIMIT','UNKNOWN')
+
+def _op_class(path):
+    if not path:return 'NATIVE_ROOT_ORDER'
+    if tuple(path[:len(_MARKET_GROUP_PATH)])==_MARKET_GROUP_PATH:return 'DISPLAY_MARKET_COUNTERS'
+    if tuple(path[:len(_NATIVE_RECEIPT_ROWS_PATH)])==_NATIVE_RECEIPT_ROWS_PATH:return 'DISPLAY_NATIVE_RECEIPTS'
+    if path[0]=='last_summary':return 'DISPLAY_OTHER'
+    if path[0] in ('v168_probes','v168_probe_seen','v168_probe_history','v168_probe_unfilled'):return 'NATIVE_PROBES'
+    if path[0]=='v178_pairs':return 'NATIVE_PAIRS'
+    if type(path[0]) is str and path[0].endswith('_active'):return 'NATIVE_ACTIVE'
+    if type(path[0]) is str and path[0].endswith(('_history','_unfilled','_daily','_prior_daily')):return 'NATIVE_LEDGER'
+    return 'NATIVE_OTHER'
+
+_OP_CLASSES=frozenset(('NATIVE_ROOT_ORDER','DISPLAY_MARKET_COUNTERS','DISPLAY_NATIVE_RECEIPTS','DISPLAY_OTHER','NATIVE_PROBES',
+    'NATIVE_PAIRS','NATIVE_ACTIVE','NATIVE_LEDGER','NATIVE_OTHER'))
+
+def _delta_work_class(path):
+    # Strict finite allowlisted classes, no raw/dynamic keys.
+    return _op_class(path)
+
+def _compact_proven_row(path,x,y):
+    if _is_market_group_path(path):return _market_count_bucket(x) and _market_count_bucket(y)
+    if _is_receipt_row_path(path):return _native_receipt_row(x) and _native_receipt_row(y)
+    return False
+
+def _count_leaf_changes(x,y,limit=4):
+    # Probe only small whitelisted public display subtree. No global diff.
+    if _same(x,y):return 0
+    if type(x) is dict and type(y) is dict:
+        n=len(set(x)^set(y))+int(list(x)!=list(y))
+        for k in x.keys()&y.keys():
+            n+=_count_leaf_changes(x[k],y[k],limit)
+            if n>=limit:return n
+        return n
+    return 1
+
 _MARKET_COUNT_SCALARS=frozenset(('raw_observations','raw_known_unique_events','raw_unknown_event_observations',
     'target_observations','target_known_unique_events','target_unknown_event_observations',
     'target_known_unique_variants','target_unknown_variant_observations'))
@@ -400,7 +478,7 @@ def _same(a,b):
     return a==b
 
 
-def make_model_book_delta(baseline_after,model_after,build_sha,anchor_runtime_sha,*,source_frame_sha256,nominal_asof):
+def make_model_book_delta(baseline_after,model_after,build_sha,anchor_runtime_sha,*,source_frame_sha256,nominal_asof,operation_measure=None):
     """Bounded deterministic continuation; never a standalone order model.
 
     Call after both actual native detached updates on the same sealed source.
@@ -414,9 +492,31 @@ def make_model_book_delta(baseline_after,model_after,build_sha,anchor_runtime_sh
         a=_normalized_book(baseline_after);b=_normalized_book(model_after)
         _validate_market_summary(a);_validate_market_summary(b)
         ops=[]
+        op_classes={}
+        compacted=0
+        cap_class=None
+        count_deadline=None
+        count_nodes=0
+        count_complete=False
+        def count_budget():
+            nonlocal count_nodes
+            if cap_class is not None:
+                count_nodes+=1
+                if count_nodes>4096 or sum(op_classes.values())>4096 or time.perf_counter_ns()>count_deadline:
+                    raise ValueError('DELTA_OP_CAP')
+        def op_diagnostic():
+            return dict(observed_operations=sum(op_classes.values()),histogram=dict(sorted(op_classes.items())),
+                cap_class=cap_class,compacted_display_rows=compacted,prefix_only=not count_complete)
         def emit(op,path,**fields):
+            nonlocal cap_class,count_deadline
+            cls=_op_class(path);op_classes[cls]=op_classes.get(cls,0)+1
+            if cap_class is not None:
+                count_budget();return  # count only; retain/export no extra values
             if op!='dict_order' or path:_check_path(path)
-            if len(ops)>=DELTA_MAX_OPS:raise ValueError('DELTA_OP_CAP')
+            if len(ops)>=DELTA_MAX_OPS:
+                cap_class=cls;count_deadline=time.perf_counter_ns()+100_000_000
+                return
+
             for k,v in fields.items():_check_value(v,path if k=='value' else ())
             if op=='dict_order':
                 for k in fields['keys']:
@@ -424,8 +524,16 @@ def make_model_book_delta(baseline_after,model_after,build_sha,anchor_runtime_sh
                     if not path:_check_root(k)
             ops.append(dict(op=op,path=list(path),**fields))
         def diff(x,y,path):
+            nonlocal compacted
+            count_budget()
             if _same(x,y):return
             if len(path)>DELTA_MAX_DEPTH:raise ValueError('DELTA_PATH_DEPTH')
+            # Exact native display rows, never raw input or native decision
+            # state. Keeping whole reviewed row preserves order and proof,
+            # avoids repeated path overhead for many changed scalar fields.
+            if (_compact_proven_row(path,x,y) and _count_leaf_changes(x,y)>=4
+                and len(_json_bytes(y))<=DELTA_MAX_VALUE_BYTES):
+                emit('set',path,value=y);compacted+=1;return
             if type(x) is dict and type(y) is dict:
                 for k in x:
                     if k not in y:emit('delete',path+[k])
@@ -447,6 +555,9 @@ def make_model_book_delta(baseline_after,model_after,build_sha,anchor_runtime_sh
             else:
                 emit('set',path,value=y)
         diff(a,b,[])
+        count_complete=True
+        if cap_class is not None:raise ValueError('DELTA_OP_CAP')
+        if type(operation_measure) is dict:operation_measure.update(op_diagnostic())
         body=dict(version=DELTA_VERSION,status='READY_EXACT_MODEL_DELTA',
                   build_sha=build_sha,anchor_runtime_sha=anchor_runtime_sha,source_frame_sha256=source_frame_sha256,nominal_asof=nominal_asof,
                   baseline_book_sha256=_ordered_hash(a),model_book_sha256=_ordered_hash(b),
@@ -461,7 +572,8 @@ def make_model_book_delta(baseline_after,model_after,build_sha,anchor_runtime_sh
     except (AttributeError,KeyError,TypeError,ValueError,OverflowError,ArithmeticError) as exc:
         # Never serialize path, offending key, raw values or exception repr.
         reason=str(exc) if str(exc) in _DELTA_SAFE_REASONS else 'DELTA_SOURCE_OR_CAP_UNKNOWN'
-        return {**unknown,'reason':reason,**({'privacy_diagnostic':exc.receipt} if isinstance(exc,_PrivacyShape) else {})}
+        return {**unknown,'reason':reason,**({'privacy_diagnostic':exc.receipt} if isinstance(exc,_PrivacyShape) else {}),
+            **({'operation_diagnostic':op_diagnostic()} if reason=='DELTA_OP_CAP' else {})}
 
 
 def restore_model_book_delta(baseline_prior,record,build_sha,anchor_runtime_sha,*,source_frame_sha256,nominal_asof):
@@ -489,6 +601,8 @@ def restore_model_book_delta(baseline_prior,record,build_sha,anchor_runtime_sha,
             if type(op) is not dict:raise ValueError('DELTA_OP')
             path=op.get('path');kind=op.get('op')
             if kind!='dict_order' or path!=[]:_check_path(path)
+            if kind=='set' and _is_market_group_path(path) and not _market_count_bucket(op.get('value')):raise ValueError('DELTA_DISPLAY_COMPACT_SCHEMA')
+            if kind=='set' and _is_receipt_row_path(path) and not _native_receipt_row(op.get('value')):raise ValueError('DELTA_DISPLAY_COMPACT_SCHEMA')
             if kind=='dict_order':
                 if set(op)!={'op','path','keys'} or type(op['keys']) is not list:raise ValueError('DELTA_DICT_ORDER')
                 node=model
