@@ -612,3 +612,56 @@ def quarantine_monitor_update(routes, history, now, memory):
         'routes': route_rows,
         'events': events[:30],
     }
+
+def evaluate_origin_levels_research(c,series,zones,now,tp_ref=None,cost_frac=None):
+    """Explicit offline structural comparison only; never called by admission.
+    No actual fill, funded economics, probability, order or TP admission claim.
+    The reference TP is not re-derived for a new entry; net RR stays UNKNOWN.
+    """
+    try:
+        source=c.get('v1686_zone')
+        if type(source) is not dict or type(now) is not int or now<=0:return []
+        s=c.get('side');known=source.get('known')
+        if s not in (-1,1) or source.get('side')!=s or type(known) is not int or not 0<known<=now:return []
+        lo,hi,tick,bid,ask=[float(x) for x in (source['low'],source['high'],c['tick'],c['bid'],c['ask'])]
+        if not all(math.isfinite(x) and x>0 for x in (lo,hi,tick,bid,ask)) or hi<lo or ask<bid:return []
+        qt=c.get('quote_ts')
+        quote_ok=c.get('quote_valid') is True and c.get('analysis_fresh') is True and type(qt) is int and 0<qt<=now and now-qt<60000
+        quote=(ask if s==1 else bid) if quote_ok else None
+        native_quote=(bid if s==1 else ask) if quote_ok else None
+        if len(series)!=4:return []
+        one=complete(series[0],60000,now);five=complete(series[1],300000,now);hour=complete(series[3],3600000,now)
+        a1=scale(one) if contiguous(one,60000,16) else None
+        a5=scale(five) if contiguous(five,300000,16) and now-five[-1].ts-300000<300000 else None
+        ah=scale(hour) if contiguous(hour,3600000,12) and now-hour[-1].ts-3600000<3600000 else None
+        anchors=list(_pivots(hour[-96:],s,3600000)) if ah else []
+        distal=lo if s==1 else hi;proximal=hi if s==1 else lo;mid=(lo+hi)/2.
+        old_stop=float(c['structural_stop'] if c.get('structural_stop') is not None else c['stop'])
+        if not math.isfinite(old_stop) or old_stop<=0:return []
+        tp=float(tp_ref if tp_ref is not None else c['tp'])
+        if not math.isfinite(tp) or tp<=0:return []
+        out=[]
+        for kind,raw_e in (('ORIGIN_PROXIMAL',proximal),('ORIGIN_MID',mid),('ORIGIN_DISTAL',distal)):
+            e=directional_round(raw_e,tick,-s)
+            if not (e>0 and lo-tick*1e-6<=e<=hi+tick*1e-6):continue
+            dist=s*(quote-e) if quote is not None else None
+            native_dist=s*(native_quote-e) if native_quote is not None else None
+            reachable=bool(tick<=native_dist<=4*a5) if a5 and native_dist is not None else None
+            stops=[]
+            if ah and a5 and native_quote is not None and reachable:
+                for anchor,anchor_known in anchors:
+                    if not 0<anchor_known<=now:continue
+                    stop=directional_round(anchor-s*max(2*tick,.1*ah),tick,-s);d=s*(e-stop)
+                    if s*(distal-stop)<tick*.5 or s*(old_stop-stop)<-tick*1e-6:continue
+                    if stop>0 and H1_STOP_MIN-1e-10<=d/e<=H1_STOP_MAX+1e-10 and s*(native_quote-stop)>0 and ask-bid<=.20*d:stops.append((d,stop))
+            risk,stop=min(stops) if stops else (None,None)
+            gross=s*(tp-e)/risk if risk and s*(tp-e)>0 else None
+            out.append(dict(entry_type=kind,entry=e,dist_ticks=round(dist/tick,2) if dist is not None else None,
+                 dist_atr_m1=round(dist/a1,4) if dist is not None and a1 else None,
+                 dist_atr_m5=round(dist/a5,4) if dist is not None and a5 else None,
+                 reachable_4atr_m5=reachable,sl=stop,h1_stop_status='STRUCTURAL_PROXY' if stop is not None else 'UNKNOWN',
+                 tp=tp,tp_status='REFERENCE_ONLY_NOT_CONFIRMED_FOR_NEW_ENTRY',
+                 gross_rr=round(gross,3) if gross is not None else None,gross_rr_status='REFERENCE_ONLY_NOT_ADMISSION',
+                 net_rr=None,net_rr_status='UNKNOWN_NO_FUNDED_COST_WITNESS',status='OFFLINE_PRICE_GEOMETRY_ONLY'))
+        return out
+    except (KeyError,TypeError,ValueError,OverflowError,AttributeError):return []
