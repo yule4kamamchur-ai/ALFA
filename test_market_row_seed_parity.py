@@ -1,7 +1,7 @@
 """Source-bound native copy equivalence; generated fixtures only."""
 import json, os, unittest
 from unittest.mock import patch
-from test_alfa_runtime import fixture, DepthLastScheduleTests, TwoRiskSlotsTests, a
+import test_alfa_runtime as stock_fixture
 
 class RowSeedNativeParityTests(unittest.TestCase):
     def test_row_aliases_and_order_exact_source_seam(self):
@@ -43,7 +43,7 @@ class RowSeedNativeParityTests(unittest.TestCase):
         import mexc_profit_v168 as p
         from mexc_storage_v17181 import pack_memory
 
-        now=DepthLastScheduleTests.NOW
+        now=stock_fixture.DepthLastScheduleTests.NOW
         # Exact, source-bound reference inversion: ONLY skip placeholders and
         # reproduce prior whole-row copy; everything else is today's main,
         # including admitted MARKET/LIMIT and all existing diagnostic hooks.
@@ -59,11 +59,11 @@ class RowSeedNativeParityTests(unittest.TestCase):
         calls=[]; lock=Lock()
         def fetch(url):
             with lock: calls.append(url)
-            return fixture(url)
+            return stock_fixture.fixture(url)
 
         with patch.dict(os.environ),patch("time.time",return_value=now/1000),\
                 patch("time.time_ns",return_value=(now-1)*1000000):
-            a._paper_environment()
+            stock_fixture.a._paper_environment()
             os.environ.pop("GITHUB_RUN_ID", None)
             os.environ["ALFA_PRIMARY_DEPTH_LAST"]="true"
             # Exactly one run_scan from already approved offline fixture, no
@@ -81,7 +81,7 @@ class RowSeedNativeParityTests(unittest.TestCase):
             stock=deepcopy(src)
             # Seed only synthetic native primary, not the parallel legacy engines.
             seed={}
-            helper=TwoRiskSlotsTests()
+            helper=stock_fixture.TwoRiskSlotsTests()
             helper.p=p;helper.NOW=now-60000
             helper.book={"_v168_asof":helper.NOW,"_v167_slots":[p.slot(s)
                         for s in p.universe.ACTIVE_SYMBOLS],"last_run_ts":helper.NOW}
