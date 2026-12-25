@@ -192,6 +192,54 @@ def _previous_chain(previous):
     if previous.get('head_sha256')!=head:raise ValueError('PRIOR_CHAIN_HEAD')
     return list(rows),head
 
+_TERMINAL_STATUSES={
+    'A':{'ACTUAL_PAPER_LEDGER_CLOSED','ACTUAL_PAPER_LIMIT_UNFILLED','NO_ADMISSION_AT_FROZEN_DECISION'},
+    'B':{'HYPOTHETICAL_NATIVE_MODEL_CLOSED','HYPOTHETICAL_NATIVE_LIMIT_UNFILLED','NO_ADMISSION_AT_FROZEN_DECISION'}}
+TERMINAL_MAX_BYTES=256*1024
+
+def _terminal_valid(row,decision):
+    arm=row.get('arm');out=row.get('outcome')
+    if arm not in _TERMINAL_STATUSES or not isinstance(out,dict) or out.get('status') not in _TERMINAL_STATUSES[arm] or out.get('terminal') is not True or out.get('cost_complete') is not True:return False
+    place=decision.get('actual_paper_placement' if arm=='A' else 'hypothetical_b_placement')
+    if place is None:
+        return out.get('status')=='NO_ADMISSION_AT_FROZEN_DECISION' and out.get('net_usdt') is None and out.get('opportunity_net_usdt')==0.
+    if out.get('status')=='NO_ADMISSION_AT_FROZEN_DECISION':return False
+    if out.get('status').endswith('_UNFILLED'):
+        return out.get('net_usdt') is None and out.get('opportunity_net_usdt')==0.
+    import math
+    return (out.get('strict_observed_m1') is True and type(out.get('net_usdt')) in (int,float)
+        and math.isfinite(out['net_usdt']) and out.get('opportunity_net_usdt')==out['net_usdt'])
+
+def _terminals(previous,decisions):
+    prior=(previous or {}).get('terminals',[])
+    if not isinstance(prior,list) or len(prior)>2*JOURNAL_MAX_DECISIONS or len(_json_bytes(prior))>TERMINAL_MAX_BYTES:raise ValueError('TERMINAL_CHAIN_CAP')
+    head=GENESIS;seen=set()
+    for i,r in enumerate(prior,1):
+        if not isinstance(r,dict) or r.get('sequence')!=i or r.get('previous_sha256')!=head:raise ValueError('TERMINAL_CHAIN_SEQUENCE')
+        ev=r.get('event_sha256');key=(ev,r.get('arm'))
+        if ev not in decisions or key in seen or not _terminal_valid(r,decisions[ev]):raise ValueError('TERMINAL_CHAIN_ID')
+        d=r.get('record_sha256')
+        if not _digest64(d) or digest({k:v for k,v in r.items() if k!='record_sha256'})!=d:raise ValueError('TERMINAL_CHAIN_DIGEST')
+        head=d;seen.add(key)
+    if (previous or {}).get('terminal_head_sha256',GENESIS)!=head:raise ValueError('TERMINAL_CHAIN_HEAD')
+    return list(prior),head,seen
+
+def _paired_summary(decisions,terminal):
+    a={r['event_sha256']:r['outcome'] for r in terminal if r['arm']=='A'}
+    b={r['event_sha256']:r['outcome'] for r in terminal if r['arm']=='B'}
+    common=set(a)&set(b)
+    complete={ev for ev in common if decisions[ev].get('actual_paper_placement') is not None or decisions[ev].get('hypothetical_b_placement') is not None}
+    def stats(rows,closed_status):
+        vals=[v['net_usdt'] for ev,v in rows.items() if ev in complete and v['status']==closed_status]
+        wins=[v for v in vals if v>0];loss=[v for v in vals if v<0]
+        return dict(closed=len(vals),net_usdt=round(sum(vals),8),wr_pct=100*len(wins)/len(vals) if vals else None,
+                    pf=sum(wins)/abs(sum(loss)) if loss else None,
+                    unfilled=sum(rows[ev]['status'].endswith('_UNFILLED') for ev in complete),
+                    no_admission=sum(rows[ev]['status']=='NO_ADMISSION_AT_FROZEN_DECISION' for ev in complete))
+    return dict(paired_complete=len(complete),both_no_admission=len(common-complete),
+        actual_paper_A=stats(a,'ACTUAL_PAPER_LEDGER_CLOSED'),
+        hypothetical_native_B=stats(b,'HYPOTHETICAL_NATIVE_MODEL_CLOSED'))
+
 def append_decisions(previous,result,meta):
     """Enroll each exact native prepared event once; no hypothetical terminal
     completion or prior-revision overwrite. Ordinary Git snapshot is durable.
@@ -213,10 +261,50 @@ def append_decisions(previous,result,meta):
             if len(rows)>=JOURNAL_MAX_DECISIONS or len(_json_bytes(rows+[record]))>JOURNAL_MAX_BYTES:
                 omitted+=1;continue
             rows.append(record);seen.add(event);head=record['record_sha256']
-    counts={k:result.get(k) for k in ('status','reason','asof_ts','known_events_A','known_events_B','common_events','recorded_decisions','unknown_paired_decisions','baseline_actual_placement_count','alternative_hypothetical_placement_count','screen_calls')}
+    decisions={r['event_sha256']:r['decision'] for r in rows}
+    terminal,terminal_head,terminal_seen=_terminals(previous,decisions)
+    if result.get('status')=='OBSERVED_NATIVE_PAIRED_DECISIONS':
+        for update in result.get('terminal_updates') or []:
+            ev=update.get('event_sha256');key=(ev,update.get('arm'))
+            if key in terminal_seen:continue
+            if ev not in decisions or not _terminal_valid(update,decisions[ev]):
+                omitted+=1;continue
+            rr=dict(sequence=len(terminal)+1,previous_sha256=terminal_head,event_sha256=ev,arm=update['arm'],
+                observed_asof_ts=update.get('observed_asof_ts'),source_frame_sha256=meta.get('frame_sha256'),outcome=update['outcome'])
+            rr['record_sha256']=digest(rr)
+            if len(terminal)>=2*JOURNAL_MAX_DECISIONS or len(_json_bytes(terminal+[rr]))>TERMINAL_MAX_BYTES:
+                omitted+=1;continue
+            terminal.append(rr);terminal_seen.add(key);terminal_head=rr['record_sha256']
+    pair=_paired_summary(decisions,terminal)
+    report_ready=(previous or {}).get('report_ready_sha256')
+    if not report_ready and pair['paired_complete']>=30:report_ready=terminal_head
+    counts={k:result.get(k) for k in ('status','reason','asof_ts','known_events_A','known_events_B','common_events','recorded_decisions','unknown_paired_decisions','baseline_actual_placement_count','alternative_hypothetical_placement_count','screen_calls','terminal_unknown')}
+    model_started=bool((previous or {}).get('model_epoch_started') or result.get('model_epoch_started'))
+    model_delta=(previous or {}).get('model_delta')
+    model_source=(previous or {}).get('model_source')
+    continuation_status=(previous or {}).get('model_continuity_status','NOT_EVALUATED')
+    prior_delta_sha=(model_delta or {}).get('delta_sha256')
+    if result.get('model_epoch_started'):
+        next_delta=result.get('model_delta')
+        if (isinstance(next_delta,dict) and next_delta.get('status')=='READY_EXACT_MODEL_DELTA'
+                and len(_json_bytes(next_delta))<=65536 and
+                digest({k:v for k,v in next_delta.items() if k!='delta_sha256'})==next_delta.get('delta_sha256')
+                and next_delta.get('anchor_runtime_sha')==meta.get('prior_runtime_sha')
+                and next_delta.get('source_frame_sha256')==meta.get('frame_sha256')
+                and next_delta.get('nominal_asof')==result.get('asof_ts')):
+            model_delta=next_delta
+            model_source={k:meta.get(k) for k in ('asof_ts','prior_runtime_sha','frame_sha256','code_build_sha')}
+            continuation_status='READY_EXACT_MODEL_DELTA'
+        else:
+            continuation_status='MODEL_DELTA_UNKNOWN'
+    elif model_started:
+        continuation_status='MODEL_CONTINUITY_HOLD'
     return dict(version=JOURNAL_VERSION,status='HOLD_CAPACITY' if omitted else (result.get('status') or 'UNKNOWN'),
         head_sha256=head,decision_count=len(rows),duplicate_events_this_cycle=duplicates,omitted_this_cycle=omitted,
-        paired_complete=0,pair_report_threshold=30,terminal_status='NOT_EVALUATED',
+        **pair,pair_report_threshold=30,terminal_count=len(terminal),terminal_head_sha256=terminal_head,terminals=terminal,
+        report_ready_sha256=report_ready,terminal_status='OBSERVED_EXACT_TERMINALS' if terminal else 'PENDING_OR_UNKNOWN',
+        model_epoch_started=model_started,model_continuity_status=continuation_status,
+        previous_model_delta_sha256=prior_delta_sha,model_delta=model_delta,model_source=model_source,
         last=counts,decisions=rows)
 
 def after_stage(previous_path,stage_path,state,previous_state):

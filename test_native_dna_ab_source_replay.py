@@ -101,14 +101,44 @@ class SourceReplayTests(unittest.TestCase):
             meta=summary['decision_audit']['native_dna_ab_source']
             frame,error=src.load_exact(root/'alfa-private',meta,prior,summary['decision_audit']['native_dna_ab_receipts'])
             self.assertIsNone(error)
-            report=replay.evaluate(frame,prior,book,summary['decision_audit']['native_dna_ab_receipts'])
+            replay._persist_shape(book)
+            report=replay.evaluate(frame,prior,book,summary['decision_audit']['native_dna_ab_receipts'],meta)
             self.assertEqual(prior,before);self.assertEqual(len(calls),n_calls)
             self.assertEqual(report['paired_complete'],0)
             self.assertFalse(report['actual_realised_from_counterfactual'])
             # Exact native trace may be incomplete in a generated fixture;
             # HOLD is not a fabricated paired event. A real source pilot
             # must demonstrate OBSERVED before activation.
-            self.assertIn(report['status'],('OBSERVED_NATIVE_PAIRED_DECISIONS','HOLD'))
-            print(f"AB_SOURCE_OFFLINE bytes={meta['frame_bytes']} ms={meta['capture_ms']} replay_status={report['status']} reason={report.get('reason')} known={report.get('common_events')}; generated fixture only")
+            self.assertEqual(report['status'],'OBSERVED_NATIVE_PAIRED_DECISIONS',report.get('reason'))
+            self.assertEqual(report['model_continuity_status'],'READY_EXACT_MODEL_DELTA',(report.get('model_delta') or {}).get('reason'))
+            journal=src.append_decisions(None,report,meta)
+            self.assertEqual(journal['model_continuity_status'],'READY_EXACT_MODEL_DELTA')
+            print(f"AB_SOURCE_OFFLINE bytes={meta['frame_bytes']} ms={meta['capture_ms']} replay_status={report['status']} known={report.get('common_events')} delta_ops={report['model_delta']['op_count']}; generated fixture only")
+            # Second distinct causal scanner fixture, same build and exact
+            # previous persisted baseline book. B is recovered from the
+            # bounded model delta, rather than re-seeded from current A.
+            for name in (src.SOURCE_NAME,src.META_NAME):(root/'alfa-private'/name).unlink()
+            now2=now+120000
+            prior2=json.loads(json.dumps(book,ensure_ascii=False,allow_nan=False))
+            os.environ['ALFA_RESET_PRIOR_RUNTIME_SHA']='c'*40
+            with patch('time.time',return_value=now2/1000),patch('time.time_ns',return_value=(now2-1)*1000000):
+                second=sc.run_scan(fetcher=fetch,now_ms=now2,memory={},apply_locks=False,primary_profit=True)
+                inp2=second.pop('_v164_inputs');fl2=second.pop('_v164_flow');n2=len(calls)
+                cap2=src.before(second,inp2,fl2,[],True);self.assertEqual(cap2['status'],'PREPARED')
+                a2=deepcopy(prior2)
+                @archival_cycle
+                def advance_a():return p.update(sc,a2,second,inp2,[],allow_new=True,flow=fl2)
+                s2=advance_a();src.finish(cap2,prior2,s2);replay._persist_shape(a2)
+                meta2=s2['decision_audit']['native_dna_ab_source']
+                frame2,error=src.load_exact(root/'alfa-private',meta2,prior2,s2['decision_audit']['native_dna_ab_receipts']);self.assertIsNone(error)
+                r2=replay.evaluate(frame2,prior2,a2,s2['decision_audit']['native_dna_ab_receipts'],meta2,journal,now)
+                self.assertEqual(r2['status'],'OBSERVED_NATIVE_PAIRED_DECISIONS',r2.get('reason'))
+                self.assertFalse(r2['model_genesis'])
+                self.assertEqual(r2['model_continuity_status'],'READY_EXACT_MODEL_DELTA',(r2.get('model_delta') or {}).get('reason'))
+                self.assertEqual(len(calls),n2)
+                j2=src.append_decisions(journal,r2,meta2)
+                self.assertEqual(j2['previous_model_delta_sha256'],journal['model_delta']['delta_sha256'])
+                self.assertEqual(j2['paired_complete'],0)
+                print(f"AB_SOURCE_SUCCESSIVE_NATIVE model_genesis={r2['model_genesis']} status={r2['model_continuity_status']} delta_ops={r2['model_delta']['op_count']}; generated fixture only")
 if __name__=='__main__':
     unittest.main()

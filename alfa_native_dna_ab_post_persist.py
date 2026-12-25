@@ -19,7 +19,7 @@ import alfa_dna_native_replay_receipts as native
 import mexc_profit_v168 as p
 import mexc_multi_scanner as sc
 import mexc_storage_v17181 as storage
-from mexc_storage_v1716 import archival_cycle
+from mexc_storage_v1716 import archival_cycle, STAGE, compact_summary
 
 VERSION='ALFA_NATIVE_DNA_AB_POST_PERSIST_V1'
 MAX_EVENTS=64
@@ -114,7 +114,86 @@ def _safe_placement(item,model):
         economics=item['economics'],phase=item['phase'],expires_ts=item['expires_ts'],
         execution_confirmed=False)
 
-def evaluate(frame,prior_book,actual_book,actual_baseline):
+def _persist_shape(book):
+    # Storage-only native presentation compaction is deterministic. A model
+    # archive flush would require persistent B-specific archive custody;
+    # fail closed rather than write/archive an experimental ledger.
+    staged=book.get(STAGE)
+    if staged is not None:
+        if not isinstance(staged,dict) or any(not isinstance(v,list) or len(v)>=128 for v in staged.values()):
+            raise ValueError('MODEL_ARCHIVE_FLUSH_UNSUPPORTED')
+        for k in list(staged):
+            if not staged[k]:staged.pop(k)
+        if not staged:book.pop(STAGE)
+    compact_summary(book.get('last_summary'))
+    return book
+
+def _model_prior(frame,prior_book,previous,previous_asof):
+    if previous is None or not previous.get('model_epoch_started'):
+        # Initial model epoch only; never silently reset a previously
+        # started or partially observed alternate account.
+        if previous is not None and previous.get('decision_count',0):
+            raise ValueError('MODEL_CONTINUITY_MISSING')
+        return prior_book,True
+    delta=previous.get('model_delta')
+    if previous.get('model_continuity_status')!='READY_EXACT_MODEL_DELTA':raise ValueError('MODEL_CONTINUITY_HOLD')
+    if not isinstance(delta,dict) or delta.get('status')!='READY_EXACT_MODEL_DELTA':
+        raise ValueError('MODEL_CONTINUITY_MISSING')
+    if delta.get('build_sha')!=frame['code_build_sha']:
+        raise ValueError('MODEL_BUILD_CHANGED')
+    anchor=previous.get('model_source') or {}
+    if (previous_asof!=delta.get('nominal_asof') or previous_asof!=anchor.get('asof_ts') or
+            delta.get('anchor_runtime_sha')!=anchor.get('prior_runtime_sha') or
+            delta.get('source_frame_sha256')!=anchor.get('frame_sha256') or frame['asof_ts']<=previous_asof):
+        raise ValueError('MODEL_PRIOR_SOURCE_GAP')
+    restored=native.restore_model_book_delta(prior_book,delta,frame['code_build_sha'],anchor['prior_runtime_sha'],
+        source_frame_sha256=anchor['frame_sha256'],nominal_asof=previous_asof)
+    if restored is None:raise ValueError('MODEL_PRIOR_DIGEST_MISMATCH')
+    return restored,False
+
+def _terminal_updates(previous,new_rows,prior_a,after_a,prior_b,after_b,now):
+    # The prior native offer receipt and actual active witness must match.
+    # Recover only exact order identity; never infer a fill from price touch.
+    existing=(previous or {}).get('terminals') or []
+    seen={(r.get('event_sha256'),r.get('arm')) for r in existing if isinstance(r,dict)}
+    old=(previous or {}).get('decisions') or []
+    decisions={r['event_sha256']:r['decision'] for r in old}
+    for r in new_rows:
+        decisions.setdefault(r['event_sha256'],r)
+    updates=[];unknown=0
+    for ev,d in decisions.items():
+        for arm,key,prior,after in (('A','actual_paper_placement',prior_a,after_a),
+                                   ('B','hypothetical_b_placement',prior_b,after_b)):
+            if (ev,arm) in seen:continue
+            place=d.get(key)
+            if place is None:
+                # Full native replay was observed at the frozen decision.
+                # No admission is not a filled trade or realised profit.
+                out=dict(status='NO_ADMISSION_AT_FROZEN_DECISION',terminal=True,cost_complete=True,
+                    opportunity_net_usdt=0.,net_usdt=None,reason='NO_NATIVE_PLACEMENT')
+            else:
+                admission=native.recover_admission(place,prior)
+                if admission is None:
+                    # Newly selected orders need their next exact source
+                    # observation; older missing identity is UNKNOWN.
+                    if ev in {r.get('event_sha256') for r in old}:unknown+=1
+                    continue
+                out=native.terminal_receipt(admission,after,now)
+                if not out.get('terminal') or not out.get('cost_complete'):
+                    if out.get('status')==UNKNOWN:unknown+=1
+                    continue
+                if out.get('status')=='NATIVE_MODEL_CLOSED':
+                    if out.get('strict_observed_m1') is not True:
+                        unknown+=1;continue
+                    out['status']='ACTUAL_PAPER_LEDGER_CLOSED' if arm=='A' else 'HYPOTHETICAL_NATIVE_MODEL_CLOSED'
+                elif out.get('status')=='NATIVE_LIMIT_UNFILLED':
+                    out['status']='ACTUAL_PAPER_LIMIT_UNFILLED' if arm=='A' else 'HYPOTHETICAL_NATIVE_LIMIT_UNFILLED'
+                else:
+                    unknown+=1;continue
+            updates.append(dict(event_sha256=ev,arm=arm,observed_asof_ts=now,outcome=out))
+    return updates,unknown
+
+def evaluate(frame,prior_book,actual_book,actual_baseline,meta=None,previous=None,previous_asof=None):
     try:
         now=frame['asof_ts'];session=(prior_book.get(p.paper_session.KEY) or {}).get('id')
         if not isinstance(session,str) or not session:return _hold('SESSION_UNKNOWN')
@@ -126,7 +205,8 @@ def evaluate(frame,prior_book,actual_book,actual_baseline):
             actual=native.capture_native_placements(prior_book,actual_book,now)
         if actual.get('status')!='OBSERVED_NATIVE_PLACEMENTS' or actual!=a['placements']:
             return _hold('BASELINE_NATIVE_PLACEMENT_PARITY_MISMATCH')
-        b=_arm(frame,prior_book,True)
+        model_prior,genesis=_model_prior(frame,prior_book,previous,previous_asof)
+        b=_arm(frame,model_prior,True)
         ga,ua=_gate_groups(a,session);gb,ub=_gate_groups(b,session)
         pa,pb=_placements_map(a,session),_placements_map(b,session)
         rows=[];unknown=0
@@ -134,7 +214,7 @@ def evaluate(frame,prior_book,actual_book,actual_baseline):
         for arm,group in ((a,pre_a),(b,pre_b)):
             for s in arm['screens']:
                 if s.get('event_sha256') is not None:group.setdefault(s['event_sha256'],[]).append(s)
-        both=sorted(set(pre_a)&set(pre_b))
+        both=sorted(set(pre_a)&set(pre_b),key=lambda ev:(ev not in pa and ev not in pb,ev))
         for ev in both[:MAX_EVENTS]:
             ap=pa.get(ev);bp=pb.get(ev)
             screen_rows=pre_b[ev]
@@ -162,16 +242,34 @@ def evaluate(frame,prior_book,actual_book,actual_baseline):
             rows.append(dict(event_sha256=ev,baseline=x,alternative=y,
                 actual_paper_placement=_safe_placement(ap,False),hypothetical_b_placement=_safe_placement(bp,True),
                 terminal_status='NOT_EVALUATED',paired_complete=False))
+        terminal_updates=[];terminal_unknown=0;delta=None
+        if isinstance(meta,dict):
+            _persist_shape(a['book']);_persist_shape(b['book'])
+            # The source measurement and cached last_summary contain
+            # wall-clock-only diagnostics; check the complete remaining
+            # native trading state, not a reconstructed risk proxy.
+            if source.digest({k:v for k,v in a['book'].items() if k!='last_summary'})!=source.digest({k:v for k,v in actual_book.items() if k!='last_summary'}):
+                return _hold('BASELINE_TRADING_BOOK_PARITY_MISMATCH')
+            delta=native.make_model_book_delta(actual_book,b['book'],frame['code_build_sha'],frame['prior_runtime_sha'],
+                source_frame_sha256=meta['frame_sha256'],nominal_asof=now)
+            # Terminal paired evidence is only eligible while exact B
+            # continuation is sealed. No fake result from a broken delta.
+            if delta.get('status')=='READY_EXACT_MODEL_DELTA':
+                with patch.dict(os.environ,_allowed_env(frame),clear=True):
+                    terminal_updates,terminal_unknown=_terminal_updates(previous,rows,prior_book,actual_book,model_prior,b['book'],now)
         return dict(version=VERSION,status='OBSERVED_NATIVE_PAIRED_DECISIONS',asof_ts=now,
+            model_epoch_started=True,model_genesis=genesis,model_delta=delta,
+            model_continuity_status=delta.get('status',UNKNOWN) if isinstance(delta,dict) else UNKNOWN,
             baseline_receipt_sha256=live_digest,baseline_actual_placement_count=len(pa),
             alternative_hypothetical_placement_count=len(pb),known_events_A=len(pre_a),known_events_B=len(pre_b),
             unknown_identity_rows_A=ua,unknown_identity_rows_B=ub,common_events=len(both),
             recorded_decisions=len(rows),unknown_paired_decisions=unknown,omitted=max(0,len(both)-MAX_EVENTS),
             screen_calls=len(b['screens']),paired_complete=0,pair_report_threshold=30,
-            terminal_status='NOT_EVALUATED',actual_realised_from_counterfactual=False,records=rows)
+            terminal_status='TERMINAL_UPDATES_OBSERVED' if terminal_updates else 'PENDING_OR_UNKNOWN',terminal_updates=terminal_updates,
+            terminal_unknown=terminal_unknown,actual_realised_from_counterfactual=False,records=rows)
     except Exception as exc:
         # Only fixed known codes, never print native exceptions or raw book.
-        allowed={'CONFIG_SCOPE','CONFIG_TYPE','NOT_ORDINARY_PRIMARY','BUILD_IDENTITY','UNEXPECTED_REPLAY_SCOPE','NATIVE_GATE_RECEIPT_INCOMPLETE','PRIVATE_CANDIDATE_V2_HOLD','NATIVE_ARM_NOT_OBSERVED','PLACEMENT_UNKNOWN','PLACEMENT_IDENTITY_UNKNOWN'}
+        allowed={'CONFIG_SCOPE','CONFIG_TYPE','NOT_ORDINARY_PRIMARY','BUILD_IDENTITY','UNEXPECTED_REPLAY_SCOPE','NATIVE_GATE_RECEIPT_INCOMPLETE','PRIVATE_CANDIDATE_V2_HOLD','NATIVE_ARM_NOT_OBSERVED','PLACEMENT_UNKNOWN','PLACEMENT_IDENTITY_UNKNOWN','MODEL_ARCHIVE_FLUSH_UNSUPPORTED','MODEL_CONTINUITY_MISSING','MODEL_BUILD_CHANGED','MODEL_PRIOR_SOURCE_GAP','MODEL_PRIOR_DIGEST_MISMATCH','MODEL_CONTINUITY_HOLD'}
         return _hold(str(exc) if str(exc) in allowed else 'DETACHED_NATIVE_REPLAY_INCOMPLETE')
 
 def _read_json(path,cap=MAX_GIT_BYTES):
@@ -200,10 +298,11 @@ def main():
         if (not isinstance(meta,dict) or meta.get('prior_runtime_sha')!=os.environ.get('ALFA_RESET_PRIOR_RUNTIME_SHA') or
                 meta.get('code_build_sha')!=os.environ.get('GITHUB_SHA')):
             raise ValueError('SOURCE_RUNTIME_IDENTITY')
+        previous_state=_read_json(prior/'multi_scanner_state.json')
         prior_book=_book(prior/'multi_scanner_memory.json')
         actual=_book(stage/'multi_scanner_memory.json')
         frame,reason=source.load_exact(root,meta,prior_book,da.get('native_dna_ab_receipts'))
-        result=_hold(reason) if frame is None else evaluate(frame,prior_book,actual,da['native_dna_ab_receipts'])
+        result=_hold(reason) if frame is None else evaluate(frame,prior_book,actual,da['native_dna_ab_receipts'],meta,previous_state.get(source.RUNTIME_KEY),previous_state.get('updated_ts'))
         result['source_prior_runtime_sha']=meta['prior_runtime_sha'];result['source_frame_sha256']=meta['frame_sha256']
     except Exception:
         result=_hold('EXACT_STORED_SOURCE_UNAVAILABLE')
