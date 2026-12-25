@@ -48,12 +48,22 @@ class V2OwnerScopeTests(unittest.TestCase):
             'GITHUB_WORKFLOW_REF':v2.WORKFLOW,'GITHUB_WORKFLOW_SHA':meta['code_build_sha'],'GITHUB_SHA':meta['code_build_sha'],
             'GITHUB_RUN_ATTEMPT':'1','GITHUB_RUN_ID':'123456','GITHUB_RUN_NUMBER':'123','ALFA_RESET_PRIOR_RUNTIME_SHA':meta['prior_runtime_sha']}
         return p,path,env,event_data
+    def legacy_fixture_context(self,previous,permit,env,now):
+        # Previously issued receipt compatibility only. The old provider
+        # input is closed for new genesis after the actual #3774 refusal.
+        p=dict(version=v2.VERSION,purpose=v2.PURPOSE,owner_actor_id=v2.OWNER_ID,repository_id=v2.REPO_ID,
+            workflow_ref=v2.WORKFLOW,run_id=env['GITHUB_RUN_ID'],run_number=permit['expected_run_number'],run_attempt=1,
+            code_build_sha=permit['code_build_sha'],prior_runtime_sha=permit['prior_runtime_sha'],
+            issued_ms=permit['issued_ms'],authorized_ms=now,expires_ms=permit['expires_ms'],
+            permit_sha256=src.digest(permit),old_proof=dict(v2.OLD_PROOF),history_sha256=src.digest(v2._old_root(previous)))
+        return dict(mode='GENESIS',permit=v2._signed(p,'scope_sha256'))
     def test_provider_owner_once_and_fail_closed(self):
         old,rows,excluded=self.setup_generated_old();now=1800000000000;m=source(50,now)
         old_before=deepcopy(old)
         with TemporaryDirectory() as tmp:
             permit,path,env,payload=self.provider(tmp,m,now)
-            ctx=v2.owner_launch_context(old,env,now);self.assertEqual(ctx['mode'],'GENESIS')
+            self.assertEqual(v2.owner_launch_context(old,env,now)['reason'],'V2_PERMIT_ALREADY_USED')
+            ctx=self.legacy_fixture_context(old,permit,env,now)
             self.assertNotIn('nonce',ctx['permit']);self.assertNotIn(permit['nonce'],json.dumps(ctx))
             self.assertIsNone(v2.owner_launch_context(old,{**env,v2.REQUEST_FLAG:'false'},now))
             for key,val in [('GITHUB_ACTOR_ID','1'),('GITHUB_RUN_ATTEMPT','2'),('GITHUB_RUN_NUMBER','124'),('GITHUB_REF_PROTECTED','false'),
@@ -97,11 +107,12 @@ class V2OwnerScopeTests(unittest.TestCase):
         old,_,_=self.setup_generated_old();now=1800000000000;m=source(50,now)
         with TemporaryDirectory() as tmp,patch.dict(os.environ),patch('time.time_ns',return_value=now*1000000):
             root=Path(tmp);SourceReplayTests().cfg(root)
-            _,_,env,_=self.provider(tmp,m,now);os.environ.update(env)
+            permit,_,env,_=self.provider(tmp,m,now);os.environ.update(env)
+            ctx=self.legacy_fixture_context(old,permit,env,now)
             for name in (src.SOURCE_NAME,src.META_NAME):(root/'alfa-private'/name).write_text('GENERATED_ONLY')
             meta={**m,'status':'SOURCE_STORED_EPHEMERAL'}
             state={'main_summary':{'decision_audit':{'native_dna_ab_source':meta},'primary_depth_final_gate':{'status':'OBSERVED'}}}
-            with patch('subprocess.run',side_effect=AssertionError('no prior: must not replay')):
+            with patch.object(v2,'owner_launch_context',return_value=ctx),patch('subprocess.run',side_effect=AssertionError('no prior: must not replay')):
                 src.after_stage(None,root/'stage',state,{src.RUNTIME_KEY:old})
             failed=state[src.RUNTIME_KEY][v2.KEY]
             self.assertEqual(failed['status'],'HOLD');self.assertTrue(failed['permit_consumed'])
@@ -114,8 +125,8 @@ class V2OwnerScopeTests(unittest.TestCase):
         old,rows,excluded=self.setup_generated_old();now=1800000000000;m=source(50,now)
         old_before=deepcopy(old)
         with TemporaryDirectory() as tmp:
-            _,_,env,_=self.provider(tmp,m,now)
-            ctx=v2.owner_launch_context(old,env,now)
+            permit,_,env,_=self.provider(tmp,m,now)
+            ctx=self.legacy_fixture_context(old,permit,env,now)
             current=old
             for i in range(3):
                 meta=source(50+i,now+120000*i)
@@ -157,7 +168,7 @@ class V2OwnerScopeTests(unittest.TestCase):
         now=stock.DepthLastScheduleTests.NOW
         with TemporaryDirectory() as tmp,patch.dict(os.environ),patch('time.time',return_value=now/1000),patch('time.time_ns',return_value=now*1000000):
             root=Path(tmp);SourceReplayTests().cfg(root)
-            _,_,env,_=self.provider(tmp,source(50,now),now)
+            permit,_,env,_=self.provider(tmp,source(50,now),now)
             os.environ.update(env);os.environ['ALFA_PRIMARY_DEPTH_LAST']='true'
             calls=[]
             def fetch(url):
@@ -190,7 +201,8 @@ class V2OwnerScopeTests(unittest.TestCase):
             meta=summary['decision_audit']['native_dna_ab_source'];actual_depth=summary['primary_depth_final_gate']
             baseline=summary['decision_audit']['native_dna_ab_receipts']
             frame,error=src.load_exact(root/'alfa-private',meta,prior,baseline);self.assertIsNone(error)
-            context=v2.owner_launch_context(old,os.environ,now);self.assertEqual(context['mode'],'GENESIS')
+            self.assertEqual(v2.owner_launch_context(old,os.environ,now)['reason'],'V2_PERMIT_ALREADY_USED')
+            context=self.legacy_fixture_context(old,permit,os.environ,now)
             report=replay.evaluate(frame,prior,book,baseline,meta,old,now,actual_depth,v2_context=context)
             self.assertEqual(report['status'],'OBSERVED_NATIVE_PAIRED_DECISIONS',report)
             self.assertEqual(report['model_continuity_status'],nr.PROJECTED_READY)
@@ -204,7 +216,7 @@ class V2OwnerScopeTests(unittest.TestCase):
                 self.assertEqual(json.loads(kw['input']),context)
                 self.assertEqual(kw['timeout'],8)
                 return SimpleNamespace(stdout=json.dumps(result).encode())
-            with patch('subprocess.run',side_effect=transport):
+            with patch.object(v2,'owner_launch_context',return_value=context),patch('subprocess.run',side_effect=transport):
                 src.after_stage(root/'prior',root/'stage',observed_state,{src.RUNTIME_KEY:old})
             self.assertEqual(observed_state[src.RUNTIME_KEY][v2.KEY]['status'],'READY')
             self.assertEqual(observed_state[src.RUNTIME_KEY][v2.KEY]['consecutive_ready'],1)

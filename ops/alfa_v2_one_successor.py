@@ -29,6 +29,8 @@ MAX_ZIP=128*1024
 MAX_SECONDS=35
 OLD_REFUSAL_RUN=op.DENIED_PROOF['run_id']
 OLD_REFUSAL_NO=op.DENIED_PROOF['run_number']
+OLD_RACE_RUN=51779679648
+OLD_RACE_JOB=160075969420
 API_ROOT='/repos/'+base.REPO
 # Exact legacy protected code, independently compared b98a -> 33b; reject
 # unknown changes before typed ordinary companion proof is available.
@@ -146,6 +148,7 @@ def run_proof(run,*,number=None,build=None):
         type(run.get('run_attempt')) is int and run['run_attempt']==1 and
         (run.get('repository') or {}).get('id')==base.REPO_ID and
         (run.get('repository') or {}).get('full_name')==base.REPO and
+        (run.get('repository') or {}).get('private') is False and
         (run.get('head_repository') or {}).get('id')==base.REPO_ID and
         (run.get('actor') or {}).get('id')==int(base.OWNER_ID) and
         (run.get('triggering_actor') or {}).get('id')==int(base.OWNER_ID),'V2_PROVIDER_RUN')
@@ -211,6 +214,8 @@ def legacy_log_proof(api,run,*,new_build=False):
     for key,value in expected.items():
         matches=re.findall(r'^\d{4}-\d{2}-\d{2}T[^\r\n ]+Z[ \t]+'+key+r': ([^\r\n]+)$',log,re.M)
         require(matches==[value],'V2_INTERVENING_ATTEMPT')
+    shadow=re.findall(r'^\d{4}-\d{2}-\d{2}T[^\r\n ]+Z[ \t]+ALFA_SHADOW_PREPARE: ([^\r\n]+)$',log,re.M)
+    require(shadow in (['failure'],['skipped']),'V2_INTERVENING_ATTEMPT')
     # Never export raw runner logs, only exact hash and provider job identity.
     return dict(run_id=run['run_id'],run_number=run['run_number'],build_sha=run['build_sha'],job_id=jid,
         log_sha256=hashlib.sha256(log.encode('utf-8')).hexdigest(),ordinary_no_v2=True)
@@ -222,9 +227,9 @@ def denied_proof(api,run):
     require(jid==op.DENIED_PROOF['job_id'],'V2_PRIOR_ATTEMPT_PROOF')
     r,a=receipt_v1(api,run)
     require(r['runtime_sha']==op.DENIED_PROOF['runtime_sha'] and r['runtime_parent']==op.DENIED_PROOF['actual_prior'] and
-        r['state_blob']==op.DENIED_PROOF['state_blob'],'V2_PRIOR_ATTEMPT_PROOF')
+        r['state_blob']==op.DENIED_PROOF['state_blob'] and r['updated_ts']==1798199059099,'V2_PRIOR_ATTEMPT_PROOF')
     return dict(prior_denied_scope_sha256=digest(op.DENIED_PROOF),provider_receipt_sha256=a['content_sha256'],
-        artifact_id=a['artifact_id'],artifact_sha256=a['artifact_sha256'])
+        artifact_id=a['artifact_id'],artifact_sha256=a['artifact_sha256'],updated_ts=r['updated_ts'])
 
 def lineage(api,runs,anchor_no,build,anchor_sha):
     require(type(anchor_no) is int and OLD_REFUSAL_NO<anchor_no<=OLD_REFUSAL_NO+MAX_RUNS,'V2_LINEAGE_CAP')
@@ -247,7 +252,8 @@ def lineage(api,runs,anchor_no,build,anchor_sha):
         log=legacy_log_proof(api,run,new_build=(run['build_sha']==build))
         r,a=receipt_v1(api,run)
         return {**log,'runtime_sha':r['runtime_sha'],'runtime_parent':r['runtime_parent'],
-            'provider_receipt_sha256':a['content_sha256'],'artifact_id':a['artifact_id'],'artifact_sha256':a['artifact_sha256']}
+            'provider_receipt_sha256':a['content_sha256'],'artifact_id':a['artifact_id'],'artifact_sha256':a['artifact_sha256'],
+            'updated_ts':r['updated_ts']}
     with ThreadPoolExecutor(max_workers=6) as pool:
         checked=list(pool.map(one,[by[n] for n in sorted(by) if n!=OLD_REFUSAL_NO]))
     require(len(checked)==anchor_no-OLD_REFUSAL_NO and all(r['ordinary_no_v2'] is True for r in checked),
@@ -257,22 +263,24 @@ def lineage(api,runs,anchor_no,build,anchor_sha):
     # verified successful ordinary receipts must form exactly one direct
     # immutable parent chain from the refusal to the newly approved anchor.
     special=[r for r in checked if r['run_number']==OLD_REFUSAL_NO+1]
-    require(len(special)==1 and special[0]['runtime_sha']==op.DENIED_PROOF['actual_prior'] and
-        special[0]['runtime_parent']==op.DENIED_PROOF['authorized_prior'],'V2_LINEAGE_GAP')
+    require(len(special)==1 and special[0]['run_id']==OLD_RACE_RUN and special[0]['job_id']==OLD_RACE_JOB and
+        special[0]['runtime_sha']==op.DENIED_PROOF['actual_prior'] and
+        special[0]['runtime_parent']==op.DENIED_PROOF['authorized_prior'] and
+        special[0]['updated_ts']<denied['updated_ts'],'V2_LINEAGE_GAP')
     successors=[r for r in checked if r['run_number']!=OLD_REFUSAL_NO+1]
     by_parent={}
     for row in successors:
         parent=row['runtime_parent']
         require(parent not in by_parent and row['runtime_sha']!=parent,'V2_LINEAGE_GAP')
         by_parent[parent]=row
-    cursor=op.DENIED_PROOF['runtime_sha'];seen=set()
+    cursor=op.DENIED_PROOF['runtime_sha'];cursor_ts=denied['updated_ts'];seen=set()
     while cursor in by_parent:
         row=by_parent[cursor]
-        require(row['runtime_sha'] not in seen,'V2_LINEAGE_GAP')
-        seen.add(row['runtime_sha']);cursor=row['runtime_sha']
+        require(row['runtime_sha'] not in seen and type(row['updated_ts']) is int and row['updated_ts']>cursor_ts,'V2_LINEAGE_GAP')
+        seen.add(row['runtime_sha']);cursor=row['runtime_sha'];cursor_ts=row['updated_ts']
     require(cursor==anchor_sha and len(seen)==len(successors),'V2_LINEAGE_GAP')
     return dict(prior_denied=denied,first_run_number=OLD_REFUSAL_NO+1,last_run_number=anchor_no,
-        verified_count=len(checked),lineage_sha256=digest(checked),no_intervening_v2=True)
+        verified_count=len(checked),lineage_sha256=digest(checked),no_intervening_v2=True,anchor_updated_ts=cursor_ts)
 
 PERMIT_KEYS={'version','purpose','code_build_sha','anchor_runtime_sha','anchor_run_number','expected_run_number',
     'anchor_ordinary_proof_sha256','anchor_primary_fingerprint_sha256','max_successors',
@@ -319,7 +327,7 @@ def restored_prior(env,git=base.git_bytes):
     actual=env.get('ALFA_RESET_PRIOR_RUNTIME_SHA')
     require(sha(actual,40),'V2_SOURCE_IDENTITY')
     def one(*args):return git(repo,*args).decode('ascii').strip()
-    require(one('remote','get-url','origin')=='https://github.com/'+base.REPO and
+    require(one('remote','get-url','origin')=='https://github.com/'+base.REPO+'.git' and
         one('rev-parse','--verify','HEAD')==actual,'V2_SOURCE_IDENTITY')
     # True raw commit header, even when shallow; no rev-list ancestry guess.
     raw=git(repo,'cat-file','commit',actual)
@@ -371,6 +379,7 @@ def resolve(env,p,api,actual,now_ms):
         ap['proof_sha256']==p['anchor_ordinary_proof_sha256'] and
         ap['protected_primary']['sha256']==p['anchor_primary_fingerprint_sha256'],'V2_ANCHOR_PROOF')
     historical=lineage(api,runs,anchor_no,build,p['anchor_runtime_sha'])
+    require(historical['anchor_updated_ts']==ap['receipt']['updated_ts'],'V2_LINEAGE_GAP')
     if actual['runtime_sha']==p['anchor_runtime_sha']:
         cp,ca=ap,aa;run=anchor;count=0
     else:

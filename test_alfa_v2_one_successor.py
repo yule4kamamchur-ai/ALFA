@@ -24,14 +24,14 @@ def run(number,build=BUILD,rid=None,status='completed'):
     rid=number+900000 if rid is None else rid
     return dict(id=rid,run_number=number,name='ALFA PAPER market cycle',path=base.WORKFLOW,event='workflow_dispatch',
         head_sha=build,head_branch='main',status=status,conclusion='success' if status=='completed' else None,
-        run_attempt=1,repository=dict(id=base.REPO_ID,full_name=base.REPO),head_repository=dict(id=base.REPO_ID),
+        run_attempt=1,repository=dict(id=base.REPO_ID,full_name=base.REPO,private=False),head_repository=dict(id=base.REPO_ID),
         actor=dict(id=int(base.OWNER_ID)),triggering_actor=dict(id=int(base.OWNER_ID)))
 def rproof(run):return v.run_proof(run)
 def receipt(run,runtime,parent,blob='3'*40):
     return dict(version='ALFA_PERSIST_RECEIPT_V1',repository_id=base.REPO_ID,run_id=run['id'],
         run_attempt=1,workflow=base.WORKFLOW,build_sha=run['head_sha'],runtime_sha=runtime,
         runtime_parent=parent,runtime_tree='4'*40,state_blob=blob,memory_blob='5'*40,
-        updated_ts=NOW+run['run_number'])
+        updated_ts=(1798199059099 if run['run_number']==3774 else (1798199059098 if run['run_number']==3775 else NOW+run['run_number'])))
 def typed(run,r,fp=FINGERPRINT,hist=HISTORY):
     ordinary=dict(event='workflow_dispatch',owner_actor_id=int(base.OWNER_ID),sender_id=int(base.OWNER_ID),
         run_number=run['run_number'],run_attempt=1,protected_main=True,persist=True,bootstrap=False,
@@ -46,7 +46,7 @@ class FakeProvider:
     def __init__(self):
         self.runs0=[
             run(3774,op.DENIED_PROOF['build_sha'],op.DENIED_PROOF['run_id']),
-            run(3775,op.DENIED_PROOF['build_sha']),
+            run(3775,op.DENIED_PROOF['build_sha'],v.OLD_RACE_RUN),
             run(ANCHOR_NO),run(OWNER_NO,BUILD,RUN_ID,'in_progress'),run(OWNER_NO+1)]
         self.receipts={}
         self.typed={}
@@ -62,7 +62,7 @@ class FakeProvider:
         self.bad_log=False;self.bad_legacy=False
     def runs(self):return deepcopy(self.runs0)
     def jobs(self,rid):
-        jid=op.DENIED_PROOF['job_id'] if rid==op.DENIED_PROOF['run_id'] else rid+1
+        jid=op.DENIED_PROOF['job_id'] if rid==op.DENIED_PROOF['run_id'] else (v.OLD_RACE_JOB if rid==v.OLD_RACE_RUN else rid+1)
         return [dict(name='paper',id=jid,status='completed',conclusion='success',steps=[
             dict(name='Run exactly one PAPER cycle using public GET data',conclusion='success'),
             dict(name='Persist only after a successful, explicitly requested cycle',conclusion='success')])]
@@ -77,7 +77,7 @@ class FakeProvider:
         keys={'ALFA_NATIVE_DNA_V2_REQUESTED':'false','ALFA_NATIVE_DNA_AB_SOURCE_CAPTURE':'true',
             'ALFA_OWNER_SESSION_RESET_V2_APPROVED':'false','ALFA_CANDIDATE_ONLY_REQUESTED':'false',
             'ALFA_CANDIDATE_ONLY_CAPTURE':'false','ALFA_CANDIDATE_AUTO_CAPTURE':'false','ALFA_STAGED_CAPTURE':'false',
-            'ALFA_AUDITED_NEW_SEGMENT_CAPTURE':'false',v.REQUEST_FLAG:'false'}
+            'ALFA_AUDITED_NEW_SEGMENT_CAPTURE':'false','ALFA_SHADOW_PREPARE':'failure',v.REQUEST_FLAG:'false'}
         if self.bad_log:keys['ALFA_NATIVE_DNA_V2_REQUESTED']='true'
         return ''.join('2026-12-25T11:00:00.0000000Z   '+k+': '+val+'\n' for k,val in keys.items())
 
@@ -155,7 +155,7 @@ class SuccessorTests(unittest.TestCase):
                 'GITHUB_REF':'refs/heads/main','GITHUB_REF_PROTECTED':'true','GITHUB_EVENT_NAME':'workflow_dispatch',
                 'GITHUB_WORKFLOW_REF':old.WORKFLOW,'GITHUB_SHA':BUILD,'GITHUB_WORKFLOW_SHA':BUILD,
                 'GITHUB_RUN_ATTEMPT':'1','GITHUB_RUN_ID':str(RUN_ID),'GITHUB_RUN_NUMBER':str(OWNER_NO),
-                'RUNNER_TEMP':str(root),src.FLAG:'true',v.REQUEST_FLAG:'true'}
+                'RUNNER_TEMP':str(root),src.FLAG:'true',v.REQUEST_FLAG:'true','ALFA_RESET_PRIOR_RUNTIME_SHA':CHILD}
             self.assertEqual(v.provider_owner_input(env,NOW),p)
             for key,val in [('GITHUB_RUN_NUMBER','1'),('GITHUB_ACTOR_ID','1'),('GITHUB_RUN_ATTEMPT','2'),
                             ('GITHUB_REF_PROTECTED','false'),('GITHUB_WORKFLOW_SHA','b'*40)]:
@@ -166,6 +166,19 @@ class SuccessorTests(unittest.TestCase):
                 refused=v.owner_context({},env,NOW)
             self.assertTrue(refused['fatal'])
             self.assertEqual(refused['reason'],'V2_CONTEXT_UNAVAILABLE')
+            # Exact new provider preflight context is consumed locally once;
+            # no API call inside ordinary stage. Generated provider only.
+            _,_,actual=self.inputs(api)
+            rec=v.resolve({'GITHUB_RUN_ID':str(RUN_ID)},p,api,actual,NOW)
+            v.write_context(env,dict(mode='GENESIS',permit=old._signed(rec,'preflight_sha256')))
+            with patch.object(old,'_historical',return_value=({},[],[])):
+                ctx=v.owner_context({},env,NOW)
+                self.assertEqual(ctx['mode'],'GENESIS')
+                self.assertTrue(old._permit_receipt_valid(ctx['permit'],{}))
+                self.assertEqual(ctx['permit']['prior_runtime_sha'],CHILD)
+                self.assertTrue(v.owner_context({},env,NOW)['fatal'])
+            self.assertFalse((root/v.DIR/v.CONTEXT).exists())
+
 
     def test_native_flat_fingerprint_actual_generated_state(self):
         import alfa_runtime as runtime
@@ -181,6 +194,7 @@ class SuccessorTests(unittest.TestCase):
                 runtime.run_one(root,fetcher=stock.fixture)
                 os.environ['ALFA_OWNER_SESSION_RESET_V2_APPROVED']='true'
                 runtime.run_one(root,fetcher=stock.fixture)
+                os.environ[src.FLAG]='true'
                 runtime.run_one(root,fetcher=stock.fixture)
                 current=(root/'current').resolve()
                 state=json.loads((current/runtime.STATE).read_text());mem=json.loads((current/runtime.MEMORY).read_text())
@@ -193,4 +207,26 @@ class SuccessorTests(unittest.TestCase):
                 self.assertNotEqual(fp['sha256'],changed['sha256'])
                 bad=deepcopy(state);bad['main_summary']['reserved_usdt']=1
                 with self.assertRaises(ValueError):op.protected_fingerprint(bad,mem,b'')
+
+                # Actual generated native ordinary source plus authenticated
+                # fixture event; only the impossible fixed historical old12
+                # identity is substituted, not the native ledger fingerprint.
+                meta=state['main_summary']['decision_audit']['native_dna_ab_source']
+                self.assertEqual(meta['status'],'SOURCE_STORED_EPHEMERAL')
+                event_path=top/'ordinary-event.json'
+                event_path.write_text(json.dumps(dict(repository=dict(id=base.REPO_ID,full_name=base.REPO,private=False),
+                    sender=dict(id=int(base.OWNER_ID)),inputs={'persist':'true','bootstrap':'false','reset_session_v2':'false',
+                        'candidate_only_v2':'false',old.INPUT:'',v.INPUT:''})))
+                provider_env={'GITHUB_EVENT_PATH':str(event_path),'GITHUB_RUN_NUMBER':'5000'}
+                rr=dict(version='ALFA_PERSIST_RECEIPT_V1',repository_id=base.REPO_ID,run_id=5000,run_attempt=1,
+                    workflow=base.WORKFLOW,build_sha=meta['code_build_sha'],runtime_sha='9'*40,
+                    runtime_parent=meta['prior_runtime_sha'],runtime_tree='8'*40,state_blob='7'*40,
+                    memory_blob='6'*40,updated_ts=state['updated_ts'])
+                with patch.object(op,'known_history',return_value=HISTORY):
+                    proof=op.make_proof(provider_env,rr,state,mem,top,git=lambda repo,*args:b'')
+                self.assertEqual(proof['version'],op.VERSION);self.assertEqual(proof['receipt'],rr)
+                self.assertEqual(proof['protected_primary'],fp);self.assertTrue(proof['ordinary_scope']['persist'])
+                self.assertEqual(proof['prior_denied_scope_proof'],op.DENIED_PROOF)
+                self.assertNotIn('closed_history',json.dumps(proof))
+
 if __name__=='__main__':unittest.main()

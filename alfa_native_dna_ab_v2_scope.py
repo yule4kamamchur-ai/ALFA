@@ -120,12 +120,11 @@ def owner_launch_context(previous,env=None,now_ms=None):
         p=_strict_json(raw)
         if not _permit_shape(p,env.get('GITHUB_SHA'),env.get('ALFA_RESET_PRIOR_RUNTIME_SHA'),now_ms,env.get('GITHUB_RUN_NUMBER')):
             raise ValueError('V2_PERMIT_SCOPE')
-        old,_,_= _historical(previous)
-        receipt=dict(version=VERSION,purpose=PURPOSE,owner_actor_id=OWNER_ID,repository_id=REPO_ID,
-            workflow_ref=WORKFLOW,run_id=env['GITHUB_RUN_ID'],run_number=p['expected_run_number'],run_attempt=1,code_build_sha=p['code_build_sha'],
-            prior_runtime_sha=p['prior_runtime_sha'],issued_ms=p['issued_ms'],authorized_ms=now_ms,expires_ms=p['expires_ms'],
-            permit_sha256=s.digest(p),old_proof=dict(OLD_PROOF),history_sha256=s.digest(old))
-        return dict(mode='GENESIS',permit=_signed(receipt,'scope_sha256'))
+        # The original exact-pointer launch scope was consumed by #3774.
+        # Retain legacy receipt validation/continuation, but never mint
+        # another legacy genesis. Only the separately approved new protocol
+        # can authorize a new scope; preserve previous refusal evidence.
+        return dict(mode='REFUSED',reason='V2_PERMIT_ALREADY_USED',unauthorized=True)
     except Exception as exc:
         reason=str(exc)
         return dict(mode='REFUSED',reason=reason if reason in ('V2_PERMIT_ALREADY_USED','V2_OWNER_PROVENANCE',
@@ -144,13 +143,16 @@ def _successor_receipt_valid(p):
         type(p.get('successor_count')) is not int or p['successor_count'] not in (0,1) or
         type(p.get('preflight_verified_ms')) is not int or
         not p['issued_ms']<=p['preflight_verified_ms']<=p['authorized_ms'] or
-        type(lineage) is not dict or lineage.get('no_intervening_v2') is not True or
+        type(lineage) is not dict or set(lineage)!={'prior_denied','first_run_number','last_run_number','verified_count','lineage_sha256','no_intervening_v2','anchor_updated_ts'} or
+        type(lineage.get('anchor_updated_ts')) is not int or lineage['anchor_updated_ts']<=1798199059099 or
+        lineage.get('no_intervening_v2') is not True or
         lineage.get('first_run_number')!=v2.OLD_REFUSAL_NO+1 or lineage.get('last_run_number')!=p['anchor_run_number'] or
         lineage.get('verified_count')!=p['anchor_run_number']-v2.OLD_REFUSAL_NO or
         not 0<lineage['verified_count']<=v2.MAX_RUNS or not _sha(lineage.get('lineage_sha256'))):
         return False
     denied=lineage.get('prior_denied')
-    if (type(denied) is not dict or set(denied)!={'prior_denied_scope_sha256','provider_receipt_sha256','artifact_id','artifact_sha256'} or
+    if (type(denied) is not dict or set(denied)!={'prior_denied_scope_sha256','provider_receipt_sha256','artifact_id','artifact_sha256','updated_ts'} or
+        denied.get('updated_ts')!=1798199059099 or
         denied['prior_denied_scope_sha256']!=p['prior_denied_scope_proof_sha256'] or
         not _sha(denied.get('provider_receipt_sha256')) or not _sha(denied.get('artifact_sha256')) or
         type(denied.get('artifact_id')) is not int or denied['artifact_id']<=0):
