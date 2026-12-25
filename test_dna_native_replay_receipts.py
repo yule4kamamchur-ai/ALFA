@@ -266,6 +266,48 @@ class NativeReplayReceiptTests(unittest.TestCase):
         self.assertEqual(delta['op_count'],3);self.assertEqual(measure['compacted_display_rows'],3)
         self.assertEqual(r.restore_model_book_delta(a,delta,'1'*40,'2'*40,**opts),b)
 
+    def test_explicit_v2_cache_placeholder_projection_caps_and_privacy(self):
+        # Controlled generated display-only overflow, not the lost live third
+        # source. Every native noncache key remains exact and order-sensitive.
+        def summary(n):return dict(mode='PAPER_SEPARATE_ACCOUNT',strategy_version='V1712_TWO_RISK_SLOTS',
+            asof_ts=self.now,counter_fixture={f'COUNT_{i}':i+n for i in range(320)})
+        a={'cycles':1,'last_summary':summary(0),'consumed_signals':{}}
+        b={'cycles':2,'last_summary':summary(1),'consumed_signals':{}}
+        opts=dict(source_frame_sha256='a'*64,nominal_asof=self.now)
+        old=r.make_model_book_delta(a,b,'1'*40,'2'*40,**opts)
+        self.assertEqual(old['reason'],'DELTA_OP_CAP')
+        self.assertEqual(old['operation_diagnostic']['histogram'],{'DISPLAY_OTHER':320,'NATIVE_OTHER':1})
+        self.assertFalse(old['operation_diagnostic']['prefix_only'])
+        measure={}
+        v2=r.make_model_book_delta(a,b,'1'*40,'2'*40,cache_contract=r.PROJECTED_CACHE_CONTRACT,operation_measure=measure,**opts)
+        self.assertEqual(v2['status'],r.PROJECTED_READY)
+        self.assertEqual(v2['op_count'],1);self.assertEqual(measure['histogram'],{'NATIVE_OTHER':1})
+        self.assertEqual(v2['baseline_cache']['position'],1);self.assertEqual(v2['model_cache']['position'],1)
+        self.assertEqual(v2['baseline_cache']['summary_sha256'],r._ordered_hash(a['last_summary']))
+        self.assertEqual(v2['model_cache']['summary_sha256'],r._ordered_hash(b['last_summary']))
+        self.assertNotIn('COUNT_319',str(v2));self.assertIsNone(r.restore_model_book_delta(a,v2,'1'*40,'2'*40,**opts))
+        want,proof=r._project_regenerated_display(b,self.now)
+        got=r.restore_model_book_delta(a,v2,'1'*40,'2'*40,cache_contract=r.PROJECTED_CACHE_CONTRACT,**opts)
+        self.assertEqual(r._json_bytes(got),r._json_bytes(want))
+        self.assertIsNone(got['last_summary']);self.assertEqual(list(got).index('last_summary'),1)
+        # Baseline actual full summary proof must independently match.
+        wrong=copy.deepcopy(a);wrong['last_summary']['counter_fixture']['COUNT_0']=-1
+        self.assertIsNone(r.restore_model_book_delta(wrong,v2,'1'*40,'2'*40,cache_contract=r.PROJECTED_CACHE_CONTRACT,**opts))
+        wrong_order={'last_summary':a['last_summary'],'cycles':1,'consumed_signals':{}}
+        self.assertIsNone(r.restore_model_book_delta(wrong_order,v2,'1'*40,'2'*40,cache_contract=r.PROJECTED_CACHE_CONTRACT,**opts))
+        forged=copy.deepcopy(v2);forged['model_cache']['position']=0
+        forged['delta_sha256']=r._ordered_hash({k:v for k,v in forged.items() if k!='delta_sha256'})
+        self.assertIsNone(r.restore_model_book_delta(a,forged,'1'*40,'2'*40,cache_contract=r.PROJECTED_CACHE_CONTRACT,**opts))
+        forbidden=copy.deepcopy(b);forbidden['v168_probes']={'x':{'closed_m15':[[1,2,3,4,5]]}}
+        self.assertEqual(r.make_model_book_delta(a,forbidden,'1'*40,'2'*40,cache_contract=r.PROJECTED_CACHE_CONTRACT,**opts)['reason'],'DELTA_FORBIDDEN_PATH')
+        overflow=copy.deepcopy(b);overflow['consumed_signals']={str(i):i for i in range(300)}
+        o=r.make_model_book_delta(a,overflow,'1'*40,'2'*40,cache_contract=r.PROJECTED_CACHE_CONTRACT,**opts)
+        self.assertEqual(o['reason'],'DELTA_OP_CAP');self.assertGreaterEqual(o['operation_diagnostic']['observed_operations'],257)
+        self.assertEqual(r.DELTA_MAX_OPS,256);self.assertEqual(r.DELTA_MAX_BYTES,65536)
+        invalid=copy.deepcopy(b);invalid['last_summary']['mode']='ERROR'
+        self.assertEqual(r.make_model_book_delta(a,invalid,'1'*40,'2'*40,cache_contract=r.PROJECTED_CACHE_CONTRACT,**opts)['reason'],'DELTA_CACHE_PROOF_UNKNOWN')
+        print("CACHE_V2_CONTROLLED_GENERATED exact_v1_ops=321 v2_ops=1 full_other_state_order=true unchanged_caps=true; not live failed source")
+
     def test_nested_native_alt_proof_raw_source_privacy(self):
         opts=dict(source_frame_sha256='a'*64,nominal_asof=self.now)
         slot=p.slot('LINK_USDT')+'_active'
