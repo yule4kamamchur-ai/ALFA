@@ -18,6 +18,10 @@ on:
         type: string
         default: ''
         description: Explicit once-only owner-bound V2 prospective scope; empty is OFF
+      dna_v2_successor_permit:
+        type: string
+        default: ''
+        description: Explicit owner-bound new V2 scope; exact anchor or one verified direct successor; empty is OFF
       persist:
         type: boolean
         default: false
@@ -36,8 +40,10 @@ jobs:
       github.event.repository.private == false &&
       inputs.bootstrap == false &&
       github.event_name == 'workflow_dispatch' &&
+      inputs.dna_v2_prospective_permit == '' &&
       (!inputs.candidate_only_v2 || (!inputs.reset_session_v2 && inputs.persist && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && github.run_attempt == 1)) &&
-      (!inputs.reset_session_v2 || (inputs.persist && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && github.run_attempt == 1))
+      (!inputs.reset_session_v2 || (inputs.persist && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && github.run_attempt == 1)) &&
+      (inputs.dna_v2_successor_permit == '' || (inputs.dna_v2_prospective_permit == '' && inputs.persist && !inputs.reset_session_v2 && !inputs.candidate_only_v2 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && github.run_attempt == 1))
     environment: shadow-log-solo-delivery
     outputs:
       receipt_digest: ${{ steps.target10_persist_receipt.outputs.receipt_digest }}
@@ -84,6 +90,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ALFA_BOOTSTRAP: ${{ inputs.bootstrap }}
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash ops/alfa_private_git.sh restore
+      - name: Verify explicit owner V2 successor permit against restored public prior
+        id: v2_successor_preflight
+        if: ${{ success() && inputs.dna_v2_successor_permit != '' && inputs.dna_v2_prospective_permit == '' && inputs.persist && !inputs.bootstrap && !inputs.reset_session_v2 && !inputs.candidate_only_v2 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && github.run_attempt == 1 }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ALFA_RESET_PRIOR_RUNTIME_SHA: ${{ steps.restore.outputs.runtime_sha }}
+          PYTHONNOUSERSITE: '1'
+          PYTHONPATH: ''
+        run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL timeout 45s python3 -B -m ops.alfa_v2_one_successor
       - name: Verify private A/B/C pilot checkpoint and scoped permission
         id: shadow_prepare
         if: ${{ success() && !inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && !(github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS')) }}
@@ -129,6 +145,7 @@ jobs:
           ALFA_CAT_A_RELATIVE_OPPOSED: 'false'
           ALFA_CAT_A_MIN_NET_RR: 'disabled'
           ALFA_PRIMARY_DEPTH_LAST: 'true'
+          ALFA_NATIVE_DNA_V2_SUCCESSOR_REQUESTED: ${{ inputs.dna_v2_successor_permit != '' }}
           ALFA_NATIVE_DNA_V2_REQUESTED: ${{ inputs.dna_v2_prospective_permit != '' }}
           ALFA_NATIVE_DNA_AB_SOURCE_CAPTURE: ${{ !inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.ref_protected && github.ref == 'refs/heads/main' }}
           ALFA_AUDITED_NEW_SEGMENT_CAPTURE: ${{ !inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS') }}
