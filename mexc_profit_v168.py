@@ -1633,6 +1633,34 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     raise RuntimeError('Ordinary primary cycle must not yield')
 
 
+def _native_postflow_filters(eligible,flow_snaps,book,now,diag,btc_macro,alt_trend_frames,private_policy):
+    """Single native V176/BTC/ALT pilot/weak gate path; caller owns state and clock."""
+    audit_after_gate=list(eligible)
+    # v17.6: signal freshness + order-flow veto, main account only. Shadow probes keep the unfiltered candidates.
+    if eligible:
+        eligible,gate_report=gate.filter_pool(eligible,flow_snaps,book,now)
+        for sym,items in gate_report.items():diag.setdefault(sym,{})['v176_gate']=items
+        audit_after_gate=list(eligible)
+        eligible,p_report=v175.filter_pool(eligible,btc_macro,book,now)
+        for sym,items in p_report.items():diag.setdefault(sym,{})['v175_pressure']=items
+    # Only new PAPER orders: all entry routes and MARKET replacements traverse
+    # the same extra filter; existing OPEN/PENDING_LIMITs advanced above.
+    # Shadow baseline watch_pool stays eligible for unfiltered experiments.
+    audit_after_pressure=list(eligible)
+    pilot_active=alt_trend_pilot.enabled()
+    eligible,pilot_reasons,pilot_report=alt_trend_pilot.filter_pool(
+        eligible,alt_trend_frames,now,active=pilot_active)
+    if pilot_active:
+        alt_trend_pilot.apply_diagnostics(audit_after_pressure,eligible,pilot_reasons,diag)
+        for c in eligible:alt_trend_pilot.annotate_pass(c,now)
+    before_weak=list(eligible)
+    eligible,weak_reasons,weak_report=weak_route_paper_pool(eligible,private_policy=private_policy)
+    if weak_reasons:
+        alt_trend_pilot.apply_diagnostics(before_weak,eligible,weak_reasons,diag)
+        pilot_reasons.update(weak_reasons)
+    return eligible,audit_after_gate,audit_after_pressure,pilot_active,pilot_reasons,pilot_report,weak_report
+
+
 def _update_core(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None,*,staged_fixture=False):
     if staged_fixture:
         from alfa_jit_depth_native import _staged_fixture_allowed
@@ -2015,34 +2043,17 @@ def _update_core(sc,book,state,inputs,transfers=(),allow_new=True,manual_request
         checkpoint={'stage':'NATIVE_PRE_FLOW_FIXED_FIXTURE','nominal_ms':now,'eligible':[[pick.get(k) for k in fields] for pick in ranked],
                     'funded_previews':[{k:(pick.get('sizing') or {}).get(k) for k in funded_fields} for pick in ranked],
                     'priority_symbols':priority,'final_eligible':None,'actual_decision_clock':'NOT_EVALUATED'}
-        flow=yield checkpoint
+        # The detached fixture continuation owns a private immutable copy of
+        # the actual native preflow inputs. It is never a public receipt.
+        preflow=(book,eligible,diag,state.get('btc_macro'),alt_trend_frames,private_policy)
+        flow=yield (checkpoint,preflow)
         flow_snaps={sym:flow_fresh((flow or {}).get(sym),now) for sym in data}
         gate.observe(book,flow_snaps,now)
         for sym,public_base,series in staged_audit_symbols:
             audit.symbol(sym,public_base,series,flow_snaps[sym])
-    audit_available=list(eligible);audit_after_gate=list(eligible)
-    # v17.6: signal freshness + order-flow veto, main account only. Shadow probes keep the unfiltered candidates.
-    if eligible:
-        eligible,gate_report=gate.filter_pool(eligible,flow_snaps,book,now)
-        for sym,items in gate_report.items():diag.setdefault(sym,{})['v176_gate']=items
-        audit_after_gate=list(eligible)
-        eligible,p_report=v175.filter_pool(eligible,state.get('btc_macro'),book,now)
-        for sym,items in p_report.items():diag.setdefault(sym,{})['v175_pressure']=items
-    # Only new PAPER orders: all entry routes and MARKET replacements traverse
-    # the same extra filter; existing OPEN/PENDING_LIMITs advanced above.
-    # Shadow baseline watch_pool stays eligible for unfiltered experiments.
-    audit_after_pressure=list(eligible)
-    pilot_active=alt_trend_pilot.enabled()
-    eligible,pilot_reasons,pilot_report=alt_trend_pilot.filter_pool(
-        eligible,alt_trend_frames,now,active=pilot_active)
-    if pilot_active:
-        alt_trend_pilot.apply_diagnostics(audit_after_pressure,eligible,pilot_reasons,diag)
-        for c in eligible:alt_trend_pilot.annotate_pass(c,now)
-    before_weak=list(eligible)
-    eligible,weak_reasons,weak_report=weak_route_paper_pool(eligible,private_policy=private_policy)
-    if weak_reasons:
-        alt_trend_pilot.apply_diagnostics(before_weak,eligible,weak_reasons,diag)
-        pilot_reasons.update(weak_reasons)
+    audit_available=list(eligible)
+    eligible,audit_after_gate,audit_after_pressure,pilot_active,pilot_reasons,pilot_report,weak_report=_native_postflow_filters(
+        eligible,flow_snaps,book,now,diag,state.get('btc_macro'),alt_trend_frames,private_policy)
     adaptive_plan=None
     adaptive_report={'version':adaptive.VERSION,'mode':'PASSIVE_FINAL_ELIGIBLE_POOL','status':'DISABLED','promotion_evidence':False}
     if private_policy=='C':

@@ -279,6 +279,19 @@ class NativeDepthJITTests(unittest.TestCase):
                             self.assertIsNone(checkpoint['final_eligible'])
                             self.assertEqual(checkpoint['priority_symbols'],['SOL_USDT'])
                             self.assertEqual(len(checkpoint['eligible']),1)
+                            # Same existing native preflow candidate, exact original flow,
+                            # distinct fixture wall clock. No new candidate/forced gate.
+                            before_preview=deepcopy(continuation._preflow)
+                            with patch('time.time_ns',return_value=(now+100)*1000000):
+                                preview=continuation.preview_t1(flow,now+100)
+                                self.assertEqual(preview['status'],'HOLD_T1_NATIVE_FILTERS_ONLY')
+                                self.assertEqual(preview['stage_counts']['preflow'],1)
+                                self.assertIsNone(preview['native_admission'])
+                                self.assertIsNone(preview['native_final_eligible'])
+                                self.assertIn('actual_funding_boundary',preview['unverified'])
+                                with self.assertRaises(ValueError):continuation.preview_t1(flow,now+100)
+                            self.assertEqual(continuation._preflow,before_preview)
+                            print('NATIVE_T1_POSTFLOW_PREVIEW',preview)
                             staged_book,out,staged_state=continuation.resume(flow)
                             with self.assertRaises(ValueError):continuation.resume(flow)
                         self.assertEqual((book,x,inputs,flow),before)

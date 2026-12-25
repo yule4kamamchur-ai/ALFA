@@ -248,16 +248,99 @@ def _staged_fixture_allowed(nominal_ms):
 
 class FixturePrimaryContinuation:
     """One suspended actual native primary body on an owned detached clone."""
-    def __init__(self,runner,book,state,checkpoint,context):
+    def __init__(self,runner,book,state,checkpoint,context,preflow,fixture_transport):
         self._runner=runner
         self._context=context
         self._book=book
         self._state=state
         self._checkpoint=deepcopy(checkpoint)
+        self._preflow=deepcopy(preflow)
+        self._fixture_transport=fixture_transport
+        self._preview_done=False
         self._done=False
 
     def checkpoint(self):
         return deepcopy(self._checkpoint)
+
+    def preview_t1(self,flow,actual_ms):
+        """Run the shared native postflow path on a separate owned t1 clone.
+
+        Cannot resume or create an order at t1: independent native funding,
+        V171 ancestry and actual portfolio lifecycle remain unverified.
+        The normal t0 continuation remains untouched.
+        """
+        return self._context.run(self._preview_t1,flow,actual_ms)
+
+    def _preview_t1(self,flow,actual_ms):
+        import mexc_profit_v168 as p
+        import alfa_primary_alt_horizon as h
+        nominal=self._checkpoint['nominal_ms']
+        if (self._done or self._preview_done or _PRIMARY_FIXTURE_SCOPE.get()!=nominal
+            or type(self._fixture_transport) is not FrozenFixtureTransport
+            or type(actual_ms) is not int or actual_ms!=time.time_ns()//1000000
+            or not nominal<actual_ms or actual_ms//60000!=nominal//60000
+            or p.is_quiet_hours(nominal) or p.is_quiet_hours(actual_ms)):
+            raise ValueError('Native detached t1 preview scope or clock unavailable')
+        self._preview_done=True
+        b,eligible,diag,macro,frames,policy=deepcopy(self._preflow)
+        report={'status':'HOLD_T1_NATIVE_FILTERS_ONLY','management_asof_ms':nominal,
+            'decision_asof_ms':actual_ms,'native_admission':None,'native_final_eligible':None,
+            'stage_counts':None,'unverified':['actual_funding_boundary','actual_mark_and_cost_witness',
+                'native_V171_antecedent_at_t1','actual_portfolio_lifecycle','actual_final_creation_clock']}
+        if policy is not None:raise ValueError('Native t1 preview cannot use private policy')
+        if not eligible:
+            report.update(status='NOT_EVALUATED_NO_PREFLOW_CANDIDATE')
+            return report
+        symbols={r.get('symbol') for r in self._state.get('instruments',())}
+        if type(flow) is not dict or set(flow)!=symbols:
+            raise ValueError('Native t1 preview requires exact flow roster')
+        priority=set(self._checkpoint['priority_symbols'])
+        for sym,snap in flow.items():
+            if type(snap) is not dict:raise ValueError('Invalid fixture flow')
+            stamp=snap.get('depth_ts');receive=snap.get('depth_received_ts')
+            if type(stamp) is not int or type(receive) is not int or not 0<stamp<=receive<=actual_ms:
+                report.update(status='HOLD_T1_DEPTH_CLOCK_UNKNOWN');return report
+            if actual_ms-stamp>(2000 if sym in priority else 30000):
+                report.update(status='HOLD_T1_DEPTH_STALE');return report
+        for c in eligible:
+            snap=flow[c['symbol']]
+            # No ticker/order geometry rewrite. A change calls for a new
+            # native causal nomination, never a late reprice of this one.
+            if (not isinstance(c.get('bid'),(int,float)) or not isinstance(c.get('ask'),(int,float))
+                or not 0<c['bid']<c['ask']
+                or (c['bid'],c['ask'])!=(snap.get('best_bid'),snap.get('best_ask'))):
+                report.update(status='HOLD_T1_BBO_REBUILD_REQUIRED');return report
+            quote=c.get('quote_ts');known=c.get('signal_known_ts')
+            if (type(quote) is not int or type(known) is not int or not 0<quote<=nominal
+                or actual_ms-quote>60000 or not 0<known<=nominal):
+                report.update(status='HOLD_T1_QUOTE_SIGNAL_CLOCK_UNKNOWN');return report
+            if c.get('primary_target_frozen')!=[c.get(k) for k in h.FIELDS]:
+                report.update(status='HOLD_T1_FROZEN_TARGET_UNKNOWN');return report
+        def filters(candidates,owned):
+            snaps={sym:p.flow_fresh(snap,actual_ms) for sym,snap in flow.items()}
+            p.gate.observe(owned,snaps,actual_ms)
+            final,after_flow,after_pressure,_,reasons,pilot,weak=p._native_postflow_filters(
+                candidates,snaps,owned,actual_ms,diag,macro,frames,None)
+            report['stage_counts']={'preflow':len(candidates),'after_V176':len(after_flow),
+                'after_BTC':len(after_pressure),'after_pilot_weak':len(final)}
+            report['native_postflow_ranked_count']=len(p.ranked_candidates(final))
+            # A postflow survivor is NOT admission. No size/Category A or
+            # scanner insertion until native antecedent and funds are proven.
+            return report
+        alt=[c for c in eligible if c.get('primary_target_origin')=='ALTERNATIVE_BASE']
+        if alt:
+            if len(eligible)!=1:
+                report.update(status='HOLD_T1_MULTI_ALT_SCOPE_UNVERIFIED');return report
+            try:
+                with open_t1_size_fixture(b,eligible[0],actual_ms,fixture_transport=self._fixture_transport) as (c1,b1,receipt):
+                    report['t1_ALT_proof_sha256']=receipt['t1_ALT_proof_sha256']
+                    return filters([c1],b1)
+            except ValueError:
+                report.update(status='HOLD_T1_ALT_PROOF_UNAVAILABLE');return report
+        if any(c.get('primary_target_origin') not in ('NATIVE_BASE','NATIVE_DETECTOR') for c in eligible):
+            report.update(status='HOLD_T1_TARGET_ORIGIN_UNKNOWN');return report
+        with h.cycle(actual_ms,[],False):
+            return filters(eligible,b)
 
     def resume(self,flow):
         return self._context.run(self._resume,flow)
@@ -323,8 +406,8 @@ def open_primary_fixture(sc,book,state,inputs,transfers=(),*,fixture_transport,a
         finally:_PRIMARY_FIXTURE_SCOPE.reset(token)
     runner=driver()
     try:
-        cp=context.run(next,runner)
-        session=FixturePrimaryContinuation(runner,b,x,cp,context)
+        cp,preflow=context.run(next,runner)
+        session=FixturePrimaryContinuation(runner,b,x,cp,context,preflow,fixture_transport)
         try:yield session
         finally:session.close()
     finally:context.run(runner.close)
