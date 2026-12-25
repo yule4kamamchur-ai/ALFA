@@ -1615,7 +1615,9 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     if private_policy is None:independent_shadow.observe_feed(sc,book,state,inputs,flow)
     elif manual_requests:raise ValueError('Manual requests forbidden in independent Shadow')
     now=int(state['updated_ts']);book.setdefault('started_ts',now)
-    audit=CycleAudit(now,origin_diagnostics=_primary_budget_enabled(),market_diagnostics=_primary_budget_enabled(),base_context_diagnostics=_primary_budget_enabled())
+    audit=CycleAudit(now,origin_diagnostics=_primary_budget_enabled(),market_diagnostics=_primary_budget_enabled(),base_context_diagnostics=_primary_budget_enabled(),
+        native_ab_session=(book.get(paper_session.KEY) or {}).get('id') if private_policy is None and _primary_budget_enabled() else None,
+        native_ab_build=os.getenv('GITHUB_SHA'))
     depth_target_counts={'threshold_ms':2000,'targets':0,'fresh':0,'stale':0,'unknown':0,'max_age_ms':None,'by_symbol':{}}
     measure_depth=_primary_budget_enabled() and (state.get('health') or {}).get('source')=='GITHUB_ACTIONS' and (state.get('health') or {}).get('microstructure_schedule')=='DEPTH_LAST'
     if book.get('last_run_ts',-1)>=now:raise ValueError('Non-monotonic v16.8 time')
