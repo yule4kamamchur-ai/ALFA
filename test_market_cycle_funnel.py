@@ -131,6 +131,7 @@ class TestMarketCycleFunnel(unittest.TestCase):
             os.environ.pop('GITHUB_RUN_ID',None)
             state=sc.run_scan(fetcher=fixture,now_ms=NOW,memory={},apply_locks=False,primary_profit=True)
             state['health']['timings']={}
+            stock=copy.deepcopy(state)
             # Stock fixture has no raw nominations. Seed an explicit WATCH
             # input at the genuine native raw-candidate boundary, not the
             # audit itself. Native revalidation must reject both types.
@@ -148,17 +149,28 @@ class TestMarketCycleFunnel(unittest.TestCase):
                     signal_id=f'FIXTURE_WATCH_{i}',signal_event_key=f'SOL_USDT:1:EVENT:{99990000+i}',
                     signal_known_ts=NOW-60000,entry=100.-i,stop=97.,tp=106.))
             source['_alpha_candidates']=list(source.get('_alpha_candidates',[]))+extra
-            def run(enable):
+            def run(enable,seeded):
                 def factory(*args,**kw):
                     kw['market_diagnostics']=enable and kw.get('market_diagnostics',False)
                     return base(*args,**kw)
                 with patch.object(profit,'CycleAudit',side_effect=factory):
-                    x=copy.deepcopy(state);root={}
-                    out=par.update(sc,root,x,x.pop('_v164_inputs'),x.pop('_v164_flow'),
-                                   allow_new=True,primary_profit=True,allow_new_primary=True)
+                    x=copy.deepcopy(state if seeded else stock);root={}
+                    inputs=x.pop('_v164_inputs');flow=x.pop('_v164_flow')
+                    if seeded:
+                        # The sparse rejection fixture belongs only to native
+                        # primary; other parallel legacy profiles receive the
+                        # untouched healthy stock fixture in their own check.
+                        out=profit.update(sc,root,x,inputs,allow_new=True,flow=flow)
+                        self.assertEqual(out.get('mode'),'PAPER_SEPARATE_ACCOUNT')
+                        json.dumps(root,allow_nan=False);json.dumps(out,allow_nan=False)
+                    else:
+                        out=par.update(sc,root,x,inputs,flow,allow_new=True,
+                                       primary_profit=True,allow_new_primary=True)
+                        self.assertFalse(any(r.get('mode')=='ERROR' for r in out['accounts'].values()))
                     return root,out
-            on,report=run(True);off,baseline=run(False)
-        primary=report['accounts']['V168_PROFIT_5_7']
+            stock_on,stock_report=run(True,False);stock_off,stock_baseline=run(False,False)
+            on,report=run(True,True);off,baseline=run(False,True)
+        primary=report
         audit=primary['decision_audit'];self.assertGreaterEqual(audit['raw_candidates'],2)
         funnel=audit['market_limit_funnel'];self.assertEqual(funnel['scope'],'PRIMARY_PAPER_ONLY')
         self.assertEqual(sum(g['raw_observations'] for g in funnel['by_raw_and_target_order'].values())+funnel['excluded_research_raw_observations'],audit['raw_candidates'])
@@ -169,6 +181,8 @@ class TestMarketCycleFunnel(unittest.TestCase):
                 return {k:remove(v) for k,v in x.items() if k!='market_limit_funnel'}
             if isinstance(x,list):return [remove(v) for v in x]
             return x
+        self.assertEqual(remove(stock_report),stock_baseline)
+        self.assertEqual(remove(stock_on),stock_off)
         self.assertEqual(remove(report),baseline)
         self.assertEqual(remove(on),off)
 
