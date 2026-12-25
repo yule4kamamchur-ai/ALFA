@@ -27,7 +27,7 @@ profitability.
 from __future__ import annotations
 import math, os
 
-from mexc_microstructure_v164 import REST_DEPTH_LAYOUT
+from mexc_microstructure_v164 import REST_DEPTH_LAYOUT,PB_DEPTH_LAYOUT
 
 MIN = 60_000
 KEY = 'v176_gate'
@@ -214,6 +214,11 @@ def flow_check(c, snap, book, cfg=None):
         # thresholds to the correct units only for the documented REST layout.
         dq, dc = snap.get('depth_count_imbalance'), snap.get('depth_qty_imbalance')
         out['depth_layout'] = REST_DEPTH_LAYOUT
+    elif layout == PB_DEPTH_LAYOUT:
+        from alfa_jit_pb_bridge import validate_flow
+        if not validate_flow(c,snap):return {**out,'ok':False,'reason':'V176_PB_SOURCE_UNVERIFIED','status':'FLOW_UNAVAILABLE'}
+        dq,dc=snap.get('depth_count_imbalance'),snap.get('depth_qty_imbalance')
+        out['depth_layout']=PB_DEPTH_LAYOUT
     elif layout is None:
         # Preserve behavior for unversioned historical/test inputs.
         dq, dc = snap.get('depth_qty_imbalance'), snap.get('depth_count_imbalance')
@@ -273,8 +278,8 @@ def _log_row(c, verdict, now):
     for short, key in (('age_s', 'age_s'), ('sp', 'spread_bps'), ('dq', 'dq'), ('dc', 'dc'), ('ti', 'ti'), ('tc', 'tc')):
         if verdict.get(key) is not None:
             row[short] = verdict[key]
-    if verdict.get('depth_layout') == REST_DEPTH_LAYOUT:
-        row['depth_layout'] = REST_DEPTH_LAYOUT
+    if verdict.get('depth_layout') in (REST_DEPTH_LAYOUT,PB_DEPTH_LAYOUT):
+        row['depth_layout'] = verdict['depth_layout']
     return row
 
 

@@ -1,0 +1,62 @@
+name: ALFA one read-only JIT PB historical bootstrap paired proof
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: alfa-one-native-jit-pb-bootstrap-proof-20261225
+  cancel-in-progress: false
+jobs:
+  read-only-proof:
+    if: github.repository == 'yule4kamamchur-ai/ALFA' && github.repository_id == '1503999681' && github.run_attempt == 1 && github.actor == 'yule4kamamchur-ai' && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.event.sender.login == 'yule4kamamchur-ai' && github.event.sender.id == 286479969 && github.event.action == 'opened' && github.event.repository.id == 1503999681 && github.event.repository.full_name == github.repository && github.event.repository.owner.id == 286479969 && github.event.repository.private == false && github.event.pull_request.head.repo.id == 1503999681 && github.event.pull_request.head.repo.owner.id == 286479969 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.repo.private == false && github.event.pull_request.base.repo.id == 1503999681 && github.event.pull_request.base.repo.owner.id == 286479969 && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.base.repo.private == false && github.event.pull_request.head.ref == 'research/jit-native-pb-bootstrap-proof-20261225' && github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: code
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Resolve current public immutable runtime checkpoint, no market access
+        id: checkpoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          remote=https://github.com/yule4kamamchur-ai/ALFA.git
+          main="$(git ls-remote "$remote" refs/heads/main | cut -f1)"
+          test "$main" = "6f67ce1d7af3ac20d16eebdb1f7c12075a398342" || { echo 'HOLD_MAIN_CHANGED'; exit 2; }
+          head="$(git ls-remote "$remote" refs/heads/alfa-runtime | cut -f1)"
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]] || { echo 'HOLD_CHECKPOINT_HEAD_UNKNOWN'; exit 2; }
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ steps.checkpoint.outputs.head }}
+          path: checkpoint
+          persist-credentials: false
+          fetch-depth: 1
+      - name: One sealed detached native measurement
+        shell: bash
+        env:
+          EXACT_CODE_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXACT_CHECKPOINT_HEAD: ${{ steps.checkpoint.outputs.head }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          remote=https://github.com/yule4kamamchur-ai/ALFA.git
+          test "$(git -C code rev-parse HEAD)" = "$EXACT_CODE_HEAD"
+          test "$(git -C checkpoint rev-parse HEAD)" = "$EXACT_CHECKPOINT_HEAD"
+          test "$(git ls-remote "$remote" refs/heads/main | cut -f1)" = "6f67ce1d7af3ac20d16eebdb1f7c12075a398342" || { echo 'HOLD_MAIN_CHANGED'; exit 2; }
+          test "$(git ls-remote "$remote" refs/heads/alfa-runtime | cut -f1)" = "$EXACT_CHECKPOINT_HEAD" || { echo 'HOLD_RUNTIME_MOVED_BEFORE_MEASUREMENT'; exit 2; }
+          policy="$(python3 -I -B -c 'import json,hashlib; p=json.load(open("checkpoint/state/multi_scanner_state.json"))["main_policy"]; print(hashlib.sha256(json.dumps(p,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest())')"
+          python3 -B code/ops/research_jit_depth/run_jit_pair_hosted.py \
+            --code-head "$EXACT_CODE_HEAD" \
+            --adapter-sha256 "e46b0d822c384ed53361ec7eb5482d8d2019a265f1a2d3749b92d9de74a65394" \
+            --transport-sha256 "cb6bcaa46da74a6bd5bfbbafd1d98e053a14d855335c4cfec91f3e6aff766c05" \
+            --pb-source-sha256 "079114dcae4752b813dccf91f883d2f479589b9c5127cd484e0f1f17ce0cc779" \
+            --pb-parser-sha256 "efb060c8679fec5bbc4e1878a4c7dfcf0e4e7138cc2d55e57fd86162d118be5a" \
+            --pb-wire-sha256 "27c7d0e83d9e03aa4042f6cc2aed6b04f609cbb591a0195d08e15a1330359871" \
+            --pb-binding-sha256 "7b20e7c0b501c18146e01a985ecf817325093e8d9e2cd683a5e228299c85e70a" \
+            --checkpoint-dir checkpoint --checkpoint-head "$EXACT_CHECKPOINT_HEAD" --policy-sha256 "$policy"
