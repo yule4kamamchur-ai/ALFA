@@ -1,0 +1,51 @@
+name: Offline native V2 scope localization one-shot
+on:
+  push:
+    branches: ['audit/dna-v2-nonzero-root-scope-20261225']
+    paths: ['.github/workflows/one-native-v2-root-scope.yml']
+permissions:
+  contents: read
+jobs:
+  one-synthetic-fixture:
+    if: github.run_attempt == 1 && github.ref == 'refs/heads/audit/dna-v2-nonzero-root-scope-20261225'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Exactly one failing generated fixture with sanitized first root hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "a1868f44a70dd0a0b35c4137d1e6344105f3d4fe"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/one-native-v2-root-scope.yml"
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          python3 -B - <<'PY'
+          import hashlib,inspect,json,unittest
+          import alfa_dna_native_replay_receipts as native
+          original=native._check_root
+          first=True
+          def check(key):
+              global first
+              try:return original(key)
+              except ValueError as exc:
+                  if first and str(exc)=='DELTA_SCOPE_UNKNOWN':
+                      first=False
+                      caller=inspect.currentframe().f_back.f_code.co_name
+                      path_class='ROOT_ORDER' if caller in ('emit','restore_model_book_delta') else 'ROOT_PATH' if caller=='_check_path' else 'ROOT_OTHER'
+                      category=native._op_class([key]) if isinstance(key,str) else 'NATIVE_OTHER'
+                      digest=hashlib.sha256(key.encode()).hexdigest() if isinstance(key,str) else None
+                      print('V2_FIRST_SCOPE_HOLD',json.dumps(dict(path_class=path_class,category=category,root_key_sha256=digest,
+                          root_key_length=len(key) if isinstance(key,str) else None,raw_values=False,scope_changed=False),separators=(',',':')),flush=True)
+                  raise
+          native._check_root=check
+          suite=unittest.defaultTestLoader.loadTestsFromName('test_native_dna_ab_source_replay.SourceReplayTests.test_v2_nonzero_successive_native_preexisting_limit_lifecycle')
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          raise SystemExit(0 if result.wasSuccessful() else 1)
+          PY
