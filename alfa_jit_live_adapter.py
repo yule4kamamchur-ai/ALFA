@@ -64,6 +64,45 @@ class CommonScope:
     fetcher:object
 
 
+def _native_v2_session_counter_projection(book,summary,updated):
+    """Native lifetime book vs authenticated V2 session-projected display."""
+    import mexc_profit_v168 as p
+    import mexc_paper_session_reset as session
+    try:
+        s=book[session.KEY];last=book['last_summary'];public=summary['financial_session'];stored=last['financial_session']
+        started=s['started_ts']
+        if (type(s) is not dict or s['id']!='ALFA_PAPER_CLEAN_START_20261223_V2'
+            or type(started) is not int or not 0<started<=updated
+            or type(public) is not dict or type(stored) is not dict
+            or any(v.get('id')!=s['id'] or v.get('started_ts')!=started or v.get('prior_history_preserved') is not True for v in (public,stored))
+            or any(type(v.get('started_ts')) is not int or v['started_ts']!=started for v in (summary,last))):
+            return False
+        raw=(book['cycles'],book['admissions']);prior=(s['prior_cycles'],s['prior_admissions'])
+        if any(type(v) is not int or v<0 for v in raw+prior) or any(b>a for a,b in zip(raw,prior)):return False
+        # Use the original native present implementation; no independent
+        # economics/counter rewriting, no reset or mutation of the book.
+        projected={'initial_deposit':summary['initial_deposit'],'asset_stats':{},'close_origin_stats':{}}
+        session.present(book,projected,p.rows(book,'_history'),updated)
+        expected=(projected['cycles'],projected['admissions'])
+        return all(type(v.get(k)) is int and v[k]==n for v in (summary,last) for k,n in zip(('cycles','admissions'),expected))
+    except (KeyError,TypeError,ValueError,OverflowError,AttributeError):return False
+
+
+def _native_parallel_checkpoint_matches(memory,state,updated):
+    """Every actual public profile row equals its persisted native book summary."""
+    import mexc_parallel_v164 as par
+    try:
+        books=memory[par.KEY]['books'];accounts=state[par.KEY]['accounts']
+        if type(books) is not dict or type(accounts) is not dict or len(accounts)!=9 or set(accounts)!=set(books):
+            return False
+        return all(type(book) is dict and type(accounts[name]) is dict
+            and type(book.get('last_run_ts')) is int and book['last_run_ts']==updated
+            and type(accounts[name].get('asof_ts')) is int and accounts[name]['asof_ts']==updated
+            and accounts[name].get('mode')!='ERROR' and accounts[name]==book.get('last_summary')
+            for name,book in books.items())
+    except (KeyError,TypeError,AttributeError):return False
+
+
 def verify_checkpoint_and_policy(memory,state,events,expected_policy_sha256,exact_code_head,checkpoint_head):
     """Validate actual public ALFA flat checkpoint and current protected policy.
 
@@ -93,7 +132,8 @@ def verify_checkpoint_and_policy(memory,state,events,expected_policy_sha256,exac
     _require(p.risk_slots(book,updated)["free_slots"]==2 and p.reservations(book,updated)==(0.,0.,0.),"LEDGER_RESERVATIONS")
     balance,equity=p.account_equity(book)
     _require((balance,equity)==(summary.get("balance_usdt"),summary.get("equity_usdt")),"LEDGER_EQUITY_MISMATCH")
-    _require(book.get("cycles")==summary.get("cycles") and book.get("admissions",0)==summary.get("admissions",0),"LEDGER_COUNTER_MISMATCH")
+    _require(_native_v2_session_counter_projection(book,summary,updated),"LEDGER_V2_SESSION_COUNTER_MISMATCH")
+    _require(_native_parallel_checkpoint_matches(memory,state,updated),"LEDGER_NINE_PROFILE_CHECKPOINT_MISMATCH")
     _require(p._primary_budget_enabled() and not p.target10_enabled() and p.independent_shadow._FEED.get() is None
         and not p.candidate_v2.enabled() and p.market_receipts.current() is None,"ACTIVE_PRIVATE_OR_TARGET_MODE")
     _require(os.getenv("ALFA_PRIMARY_DEPTH_LAST","false").lower()=="true"

@@ -464,6 +464,36 @@ class NativeDepthJITTests(unittest.TestCase):
                     'final_rank':pre['native_postflow_ranked_count'],'native_admission':None,'status':'ACTUAL_NATIVE_NO_ADMIT_SUFFIX'})
 
 
+    def test_checkpoint_v2_display_projection_exact_actual_counter_values(self):
+        import alfa_jit_live_adapter as live
+        import mexc_paper_session_reset as session
+        started=NOW-86400000;updated=NOW
+        financial={'id':'ALFA_PAPER_CLEAN_START_20261223_V2','started_ts':started,
+            'starting_balance_usdt':100.,'prior_history_preserved':True}
+        summary={'cycles':1113,'admissions':4,'started_ts':started,'financial_session':financial,'initial_deposit':100.}
+        book={'cycles':3681,'admissions':79,'_v167_slots':[],'last_summary':deepcopy(summary),
+            session.KEY:{'id':financial['id'],'started_ts':started,'prior_cycles':2568,'prior_admissions':75,
+                'baseline':{'trades':0,'wins':0,'net_usd':0.,'gross_profit':0.,'gross_loss':0.},
+                'asset_baseline':{},'origin_baseline':{}}}
+        before=deepcopy((book,summary))
+        self.assertTrue(live._native_v2_session_counter_projection(book,summary,updated))
+        self.assertEqual((book,summary),before)
+        for target,key,value in [('public','cycles',3681),('public','admissions',79),('last','cycles',1112),
+                ('session','prior_cycles',2567),('session','prior_admissions',True),('session','id','OTHER')]:
+            b,s=deepcopy((book,summary)); obj=s if target=='public' else b['last_summary'] if target=='last' else b[session.KEY]
+            obj[key]=value
+            self.assertFalse(live._native_v2_session_counter_projection(b,s,updated))
+        names=('CONTROL','RETEST_SWING','ALPHA_CROSS_PRIOR','REGIME_ADAPTIVE','REGIME_FLOW',
+            'ST_M15_CONTROL','ST_M15_ADAPTIVE','ST_M15_HYBRID','V168_PROFIT_5_7')
+        accounts={k:{'cycles':1113 if k==names[-1] else 3681,'asof_ts':updated,'mode':'PAPER_SEPARATE_ACCOUNT'} for k in names}
+        books={k:{'last_run_ts':updated,'cycles':3681,'last_summary':deepcopy(v)} for k,v in accounts.items()}
+        pm={'parallel_v164':{'books':books}};ps={'parallel_v164':{'accounts':accounts}}
+        self.assertTrue(live._native_parallel_checkpoint_matches(pm,ps,updated))
+        bad=deepcopy(ps);bad['parallel_v164']['accounts']['ST_M15_CONTROL']['cycles']+=1
+        self.assertFalse(live._native_parallel_checkpoint_matches(pm,bad,updated))
+        print('NATIVE_V2_COUNTER_MAPPING',{'lifetime':[3681,79],'baseline':[2568,75],
+            'projected':[1113,4],'negative_rejected':6,'book_unchanged':True})
+
     def test_native_sequential_financial_mechanics_only(self):
         import test_alfa_runtime as fx
         import mexc_profit_v168 as p
