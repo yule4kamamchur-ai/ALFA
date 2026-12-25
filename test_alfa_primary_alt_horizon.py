@@ -499,18 +499,65 @@ class H1ExactFrameReplayDetachedAdapter(unittest.TestCase):
                      {'target_origin':'ALTERNATIVE_EXT'},{'horizon_status':'NO_TP_FIRST'},{'outcome':'ADMITTED'}):
             self.assertFalse(adapter._match_actual(c,{**r,**edit}))
 
-    def test_missing_ephemeral_frame_or_budget_HOLD_no_second_A(self):
+    def test_no_manual_trace_or_missing_frame_can_claim_custody(self):
         import alfa_h1_opposing_zone_frame_off as adapter
         from unittest.mock import patch
         with patch.object(adapter.replay,'_arm',side_effect=AssertionError('second native A forbidden')):
-            q=adapter.evaluate_existing_a_off(None,{}, {},{},None,adapter._Trace())
+            q=adapter.evaluate_existing_a_off(None,{}, {},{},None,None)
             self.assertEqual(q['reason'],'SOURCE_UNAVAILABLE')
-            q=adapter.evaluate_existing_a_off({}, {}, {}, {}, {}, adapter._Trace())
-            self.assertEqual(q['reason'],'DETACHED_BUDGET_UNKNOWN_OR_INSUFFICIENT')
+            trace=adapter._Trace();trace.targets['synthetic']=None
+            q=adapter.evaluate_existing_a_off({}, {}, {}, {}, {}, trace)
+            self.assertEqual(q['reason'],'EXISTING_A_CUSTODY_REQUIRED')
+            self.assertEqual(trace.targets,{})
         self.assertEqual(q['status'],'HOLD')
         self.assertFalse(q['activation_allowed'])
         self.assertFalse(q['raw_publication'])
         self.assertEqual(q['actual_execution_status'],'NOT_EVALUATED')
+
+    def test_opaque_custody_wrong_A_digest_single_use_and_active_refusal_cleanup(self):
+        # Synthetic custody fault-injection only, not a market/baseline claim.
+        import alfa_h1_opposing_zone_frame_off as adapter
+        from unittest.mock import patch
+        from time import perf_counter_ns
+        now=3600000*500000
+        prior={};depth={};baseline={};ctx={};alt={}
+        frame=dict(code_build_sha='a'*40,prior_runtime_sha='b'*40,asof_ts=now,state={'updated_ts':now})
+        meta=dict(status='SOURCE_STORED_EPHEMERAL',code_build_sha=frame['code_build_sha'],prior_runtime_sha=frame['prior_runtime_sha'],
+                  asof_ts=now,frame_sha256=adapter.source.digest(frame),prior_book_sha256=adapter.source.digest(prior),
+                  baseline_receipt_sha256=adapter.source.digest(baseline))
+        state=dict(updated_ts=now,main_summary=dict(primary_depth_final_gate=depth,decision_audit=dict(
+            native_dna_ab_source=meta,native_dna_ab_receipts=baseline,base_context_diag=ctx,alt_origin_audit=alt)))
+        a=dict(depth_status='EXACT_ACTUAL_WALL_PROOF',placements={},summary=dict(decision_audit=dict(
+            native_dna_ab_receipts=baseline,base_context_diag=ctx,alt_origin_audit=alt)))
+        deadline=lambda:perf_counter_ns()+5_000_000_000
+        def prepare():
+            with patch.object(adapter.replay,'_arm',return_value=deepcopy(a)) as arm:
+                owned,bound=adapter.capture_existing_a_once(frame,prior,depth,meta,deadline_ns=deadline())
+            self.assertEqual(arm.call_count,1);self.assertIsNotNone(bound)
+            return owned,bound,adapter._CUSTODY[bound][3]
+        owned,bound,trace=prepare()
+        q=adapter.evaluate_existing_a_off(frame,prior,{},state,deepcopy(owned),bound,deadline_ns=deadline())
+        self.assertEqual(q['reason'],'EXISTING_A_CUSTODY_REQUIRED')
+        self.assertNotIn(bound,adapter._CUSTODY);self.assertEqual(trace.targets,{})
+        # Same object but changed source evidence after seal is refused by the
+        # detached custody digest, independently of the existing A parity.
+        owned,bound,trace=prepare();owned['placements']['bad']=True
+        # The actual state context is intentionally synthetic; use observed
+        # context gates so the independent digest check is reached.
+        ctx.update(status='OBSERVED',truncated=False)
+        alt.update(status='OBSERVED',base_source_missing_provenance={'status':'OBSERVED','by_producer':{'OPPOSING_ZONE_H1':1}})
+        q=adapter.evaluate_existing_a_off(frame,prior,{},state,owned,bound,deadline_ns=deadline())
+        self.assertEqual(q['reason'],'EXISTING_A_CUSTODY_DIGEST_MISMATCH')
+        self.assertNotIn(bound,adapter._CUSTODY);self.assertEqual(trace.targets,{})
+        owned,bound,trace=prepare()
+        trace.pending['raw-test']=('synthetic',)
+        with h.cycle(now,[{'symbol':'LTC_USDT',h.READY:now-1}],True):
+            q=adapter.evaluate_existing_a_off(frame,prior,{},state,owned,bound,deadline_ns=deadline())
+        self.assertEqual(q['reason'],'ACTIVE_NATIVE_OR_PRIVATE_SCOPE_FORBIDDEN')
+        self.assertNotIn(bound,adapter._CUSTODY);self.assertEqual(trace.pending,{})
+        # Opaque token is one-use even after refusal; no resumption.
+        q=adapter.evaluate_existing_a_off(frame,prior,{},state,owned,bound,deadline_ns=deadline())
+        self.assertEqual(q['reason'],'EXISTING_A_CUSTODY_REQUIRED')
 
     def test_existing_A_reuse_exact_sealed_generated_native_frame_no_second_replay(self):
         # New parity fixture. Ordinary native A evidence is generated once
@@ -565,9 +612,10 @@ class H1ExactFrameReplayDetachedAdapter(unittest.TestCase):
             da=summary['decision_audit'];meta=da['native_dna_ab_source']
             frame,error=src.load_exact(root/'alfa-private',meta,prior,da['native_dna_ab_receipts'])
             self.assertIsNone(error)
-            trace=adapter._Trace()
-            with trace.capture():
-                a=replay._arm(frame,prior,False,summary['primary_depth_final_gate'])
+            a,bound=adapter.capture_existing_a_once(frame,prior,summary['primary_depth_final_gate'],meta,
+                                                    deadline_ns=perf_counter_ns()+5_000_000_000)
+            self.assertIsNotNone(bound)
+            trace=adapter._CUSTODY[bound][3]
             self.assertGreater(da['target_count'],0)
             self.assertEqual(a['summary']['decision_audit']['native_dna_ab_receipts'],da['native_dna_ab_receipts'])
             self.assertEqual(a['summary']['decision_audit']['base_context_diag'],da['base_context_diag'])
@@ -575,13 +623,15 @@ class H1ExactFrameReplayDetachedAdapter(unittest.TestCase):
             self.assertFalse(trace.failed)
             actual_state={'updated_ts':now,'main_summary':summary}
             with patch.object(replay,'_arm',side_effect=AssertionError('second native A forbidden')):
-                q=adapter.evaluate_existing_a_off(frame,prior,book,actual_state,a,trace,deadline_ns=perf_counter_ns()+5_000_000_000)
+                q=adapter.evaluate_existing_a_off(frame,prior,book,actual_state,a,bound,deadline_ns=perf_counter_ns()+5_000_000_000)
             self.assertTrue(q.get('actual_context_parity'),q)
             self.assertTrue(q.get('actual_placement_parity'),q)
             self.assertIn(q['status'],('NO_ELIGIBLE_SOURCE','OBSERVED_DETACHED_SOURCE_PARITY'))
             self.assertEqual(prior,before);self.assertEqual(len(calls),n_calls)
             self.assertFalse(q['activation_allowed']);self.assertFalse(q['raw_publication'])
             self.assertEqual(trace.targets,{})
-            print('H1_OFF_EXISTING_A_PARITY observer_ms=',q['observer_ms'],'generated fixture only')
+            self.assertNotIn(bound,adapter._CUSTODY)
+            self.assertEqual(len(q['custody_sha256']),64)
+            print('H1_OFF_EXISTING_A_PARITY observer_ms=',q['observer_ms'],'preflight_ms=',q['custody_preflight_ms'],'seal_ms=',q['custody_seal_ms'],'generated fixture only')
 
 if __name__=='__main__':unittest.main()
