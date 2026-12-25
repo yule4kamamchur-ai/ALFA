@@ -168,4 +168,10 @@ class LeaseContract(unittest.TestCase):
   f.release(reserve_ms=100,cadence=cadence)
   self.assertIsNone(self.b.h.lease.owner)
 
+ def test_release_reserves_time_for_next_due_scan(self):
+  f=self.acquire(ttl=200000);cadence=m.ScanCadence(self.mono+120000)
+  self.move(119950)
+  with self.assertRaisesRegex(m.Hold,'FULL_SCAN_DUE_CONTINUE'):f.release(reserve_ms=100,cadence=cadence)
+  self.assertFalse(f.dead);self.assertEqual(self.b.h.lease.owner,self.a)
+
 if __name__=='__main__':unittest.main(verbosity=2)

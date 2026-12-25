@@ -9,7 +9,7 @@ import test_alfa_dna_pre_cap_combined as test
 p=(HERE/"alfa_dna_ordinal3_pinned_native_slices.json").read_bytes()
 assert hashlib.sha256(p).hexdigest()=="1d22db2a7930a7a104d1e176bf1ad8963f5613f873b1a5159e0a9546d2a73af8"
 raw=(ROOT/"mexc_profit_v168.py").read_bytes()
-assert hashlib.sha256(raw).hexdigest()=="94c71269a164ee4466832b52e924b7f1d12c3e97430de643579eda0e0aff4111"
+assert hashlib.sha256(raw).hexdigest()=="5b2790a31d8bd03c62ea289b863148e1fa75b2886819f5e34cce1df9d494b8f2"
 s=raw.decode()
 a="            if use_dna and dna.asset_class(sym)=='ALT':"
 b="                market,mkt_why=dna.market_variant_reason(c,series,now)"

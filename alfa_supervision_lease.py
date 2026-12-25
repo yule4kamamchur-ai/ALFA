@@ -223,7 +223,8 @@ class Fence:
 
     def release(self, *, reserve_ms, cadence):
         with self._lock:
-            _need(isinstance(cadence,ScanCadence) and not cadence.due(self.monotonic()),"FULL_SCAN_DUE_CONTINUE")
+            _need(type(reserve_ms) is int and 0<=reserve_ms<=MAX_IO_RESERVE_MS,"INVALID_IO_RESERVE")
+            _need(isinstance(cadence,ScanCadence) and not cadence.due(self.monotonic()+reserve_ms),"FULL_SCAN_DUE_CONTINUE")
             try:
                 current=self._current(reserve_ms)
             except Exception:
@@ -232,7 +233,7 @@ class Fence:
             # A terminal active order can coincide with crossing the 120s due
             # clock during the remote fence read. Keep ownership for full scan;
             # this is not an ambiguous CAS and does not kill the local owner.
-            _need(not cadence.due(self.monotonic()),"FULL_SCAN_DUE_CONTINUE")
+            _need(not cadence.due(self.monotonic()+reserve_ms),"FULL_SCAN_DUE_CONTINUE")
             try:
                 new=Lease(current.lease.generation+1,current.runtime_sha,last_transition_id=current.lease.last_transition_id)
                 actual=self.backend.cas(current,new,current.runtime_sha)
