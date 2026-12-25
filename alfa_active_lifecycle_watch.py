@@ -90,7 +90,7 @@ def _validate_row(active, row, receipt, now):
         or receipt.get("bbo_event_clock_status") != "OBSERVED"
         or row.get("quote_valid") is not True or row.get("trend_tick_valid") is not True
         or not _int(qt) or receipt.get("bbo_event_timestamp_ms") != qt
-        or not active["placed_ts"] < qt <= now or qt < active["cursor"]
+        or not active["placed_ts"] < qt <= now or qt <= max(active["cursor"],active["stop_effective_ts"] or 0)
         or now - qt > MAX_AGE_MS):
         return False
     if not all(_finite_positive(row.get(k)) for k in ("bid","ask","price","tick")) or row["bid"] > row["ask"]:
