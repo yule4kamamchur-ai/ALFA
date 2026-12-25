@@ -6,6 +6,7 @@ Supports:
 """
 from __future__ import annotations
 import math
+from mexc_pending_priority import record_eval_event as _ev_lim, record_pending_observation as _obs_lim, record_pending_quote as _quote_lim
 from decimal import Decimal
 from mexc_geometry import POLICY, compute_net_be_price, compute_tp1_price, stale_tighten_stop, structural_trail
 
@@ -176,12 +177,15 @@ def _advance_v1712(active, item, now, *, round_price, legacy_cursor=0):
             active['partial_entry_bar'] = True
         if pending:
             if ts >= expires or end > expires:
+                _ev_lim(active, 'ADVANCE_EXPIRED', expires, now)
                 return finish('LIMIT_EXPIRED', entry, expires)
+            if not partial:_obs_lim(active, end, h, l, tick=tick, bar_start=ts)
             if active.get("alpha_limit_strict"):
                 touched = l <= entry-tick+1e-12 if side == 1 else h >= entry+tick-1e-12
             else:
                 touched = l <= entry if side == 1 else h >= entry
             if touched and end <= expires:
+                _ev_lim(active,'FILL_BAR',end,now)
                 fill(end)
                 if (l <= stop if side == 1 else h >= stop):
                     cursor = end
@@ -189,6 +193,7 @@ def _advance_v1712(active, item, now, *, round_price, legacy_cursor=0):
                 cursor = end
                 continue
             if (side == 1 and tp > entry and h >= entry + 0.75 * (tp - entry)) or (side == -1 and tp < entry and l <= entry - 0.75 * (entry - tp)):
+                _ev_lim(active,'ADVANCE_MISSED_TARGET',end,now)
                 return finish('LIMIT_MISSED_TARGET', entry, end)
             cursor = end
             continue
@@ -274,13 +279,16 @@ def _advance_v1712(active, item, now, *, round_price, legacy_cursor=0):
         active['data_gap'] = True
 
     if pending:
+        _quote_lim(active,item,now)
         if now >= expires:
+            _ev_lim(active,'ADVANCE_EXPIRED',expires,now)
             return finish('LIMIT_EXPIRED', entry, expires)
         if quote_ok and quote_ts >= cursor and quote_ts > start:
             fill_quote = float(item.get('ask' if side == 1 else 'bid') or quote)
             strict = active.get('alpha_limit_strict')
             touched = side * (fill_quote - entry) <= (-tick if strict else 0)
             if touched or (strict is True and m1 and _native_exact_one_tick_quote(active, item, side, entry, tick)):
+                _ev_lim(active,'FILL_QUOTE',quote_ts,now)
                 fill(quote_ts)
                 cursor = max(cursor, quote_ts)
                 if side * (quote - stop) <= 0:

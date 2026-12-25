@@ -123,9 +123,10 @@ def select(sc,base,series,spec,now,consumed,zones,local=None):
         if prox_e<=0 or stop<=0 or prox_d<=0 or prox_d/prox_e>float(spec['max_stop_pct']) or ask-bid>.20*prox_d:reasons[route]='STOP_OR_SPREAD';continue
         # v17.7 two-step LIMIT (distal -> prox) for ACCUMULATION / ORDER_BLOCK only; FVG untouched.
         two_step=False;distal_e=directional_round(distal,tick,-s)
+        # Only substitute distal_e when the actual placed LIMIT price also satisfies the 1.25 * ATR_M5 reachability cap.
         if (two_step_enabled() and order=='LIMIT' and not overextended
                 and z['kind'] in ('ACCUMULATION','ORDER_BLOCK')
-                and distal_e>0 and s*(q-distal_e)>=2*tick
+                and distal_e>0 and 2*tick<=s*(q-distal_e)<=1.25*a5+1e-9
                 and s*(prox_e-distal_e)>=tick and s*(distal_e-stop)>=max(2*tick,float(spec['min_stop_pct'])*distal_e)
                 and ask-bid<=.20*s*(distal_e-stop)):
             e=distal_e;d=s*(distal_e-stop);two_step=True

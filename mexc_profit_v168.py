@@ -1338,7 +1338,8 @@ def cancel_pending(book,a,now,reason,**details):
     key=slot(a['symbol'])
     if book.get(key+'_active') is not a or a.get('phase')!='PENDING_LIMIT' or a.get('opened_ts') is not None:
         raise ValueError('Only the same unfilled LIMIT may be cancelled')
-    record=pending_priority.cancel_record(a,now,reason,**details)
+    with pending_priority.diagnostics_scope(_primary_budget_enabled()):
+        record=pending_priority.cancel_record(a,now,reason,**details)
     book.setdefault(key+'_unfilled',[]).append(record)
     # Keep original consumed signal/event; never reopen the same expired idea.
     book[key+'_active']=None
@@ -1529,7 +1530,8 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=N
         if k+suf in trial:trial[k+suf]=deepcopy(trial[k+suf])
     old_reasons=len(_observed_rejection_codes(staged))
     candidate_v2.recheck(staged)
-    sc._advance_single_slot(k,sc._slot_group(staged['cluster']),{'instruments':[staged]},trial,now_ms=now,budget=cap)
+    with pending_priority.diagnostics_scope(_primary_budget_enabled()):
+        sc._advance_single_slot(k,sc._slot_group(staged['cluster']),{'instruments':[staged]},trial,now_ms=now,budget=cap)
     opened=trial.get(k+'_active')
     if not opened or opened.get('phase')!='OPEN' or opened.get('opened_ts')!=now:
         new=_observed_rejection_codes(staged)[old_reasons:]
@@ -1539,7 +1541,8 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=N
     if risk_slots(trial,now,cap)['unprotected_count']>MAX_UNPROTECTED or used>cap['risk_usd']+1e-6 or nom>cap['notional_usd']+1e-6 or margin>cap['deposit_usdt']+1e-6:
         _record_final_rejection(final_rejections,pick,'NATIVE_REPLACEMENT_PORTFOLIO_CAP')
         return None
-    record=pending_priority.cancel_record(a,now,pending_priority.MARKET,replacement_symbol=opened['symbol'],replacement_signal_id=opened.get('signal_id'))
+    with pending_priority.diagnostics_scope(_primary_budget_enabled()):
+        record=pending_priority.cancel_record(a,now,pending_priority.MARKET,replacement_symbol=opened['symbol'],replacement_signal_id=opened.get('signal_id'))
     oldkey=slot(a['symbol'])+'_unfilled'
     trial[oldkey]=list(book.get(oldkey,[]))+[record]
     book.update(trial)
@@ -1587,7 +1590,8 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
                 meta['expected_usd']=meta['p_fill']*actual['risk_usd']*meta['expected_r']
             old_reasons=len(_observed_rejection_codes(pick))
             candidate_v2.recheck(pick)
-            sc._advance_single_slot(k,sc._slot_group(pick['cluster']),{'instruments':[pick]},book,now_ms=now,budget=cap)
+            with pending_priority.diagnostics_scope(_primary_budget_enabled()):
+                sc._advance_single_slot(k,sc._slot_group(pick['cluster']),{'instruments':[pick]},book,now_ms=now,budget=cap)
             if not book.get(k+'_active'):
                 new=_observed_rejection_codes(pick)[old_reasons:]
                 _record_final_rejection(final_rejections,pick,new[-1] if new else 'NATIVE_ADMISSION_NOT_OBSERVED')
@@ -1645,7 +1649,8 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         a=book.get(k+'_active')
         if book.get(k+'_active'):
             req_for_sym=selected_manual.get(sym)
-            sc._advance_single_slot(k,sc._slot_group(base['cluster']),{'instruments':[deepcopy(base)]},book,now_ms=now,advance_only=True,manual_request=req_for_sym if (req_for_sym and req_for_sym.get('kind')!='CANCEL_PENDING') else None)
+            with pending_priority.diagnostics_scope(_primary_budget_enabled()):
+                sc._advance_single_slot(k,sc._slot_group(base['cluster']),{'instruments':[deepcopy(base)]},book,now_ms=now,advance_only=True,manual_request=req_for_sym if (req_for_sym and req_for_sym.get('kind')!='CANCEL_PENDING') else None)
             a=book.get(k+'_active')
             if a:mark_risk_check(a,base,now)
     # Chronological fills and expiry were resolved before these decisions.
