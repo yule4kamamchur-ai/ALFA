@@ -106,10 +106,10 @@ def ordinary_event(env):
     require(type(event) is dict,'V2_EVENT_UNKNOWN')
     inputs=event.get('inputs') or {}
     require(type(inputs) is dict and set(inputs)<=
-        {'bootstrap','reset_session_v2','candidate_only_v2','persist',old.INPUT,NEXT_INPUT} and
+        {'bootstrap','reset_session_v2','candidate_only_v2','persist',old.INPUT,NEXT_INPUT,'shared_off_permit'} and
         inputs.get('persist')=='true' and all(inputs.get(k,'false')=='false' for k in
         ('bootstrap','reset_session_v2','candidate_only_v2')) and inputs.get(old.INPUT,'')=='' and
-        inputs.get(NEXT_INPUT,'')=='','V2_NOT_ORDINARY')
+        inputs.get(NEXT_INPUT,'')=='' and inputs.get('shared_off_permit','')=='','V2_NOT_ORDINARY')
     expected={'GITHUB_REPOSITORY':base.REPO,'GITHUB_REPOSITORY_ID':str(base.REPO_ID),'GITHUB_ACTOR_ID':base.OWNER_ID,
         'GITHUB_REF':'refs/heads/main','GITHUB_REF_PROTECTED':'true','GITHUB_EVENT_NAME':'workflow_dispatch',
         'GITHUB_RUN_ATTEMPT':'1','GITHUB_ACTIONS':'true','GITHUB_WORKFLOW_REF':old.WORKFLOW}
