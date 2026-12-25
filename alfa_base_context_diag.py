@@ -7,6 +7,7 @@ context is separately labelled, never substituted for native H1/M15.
 """
 import math
 import os
+import hashlib
 from copy import deepcopy
 
 from mexc_supertrend_v166 import valid_bars
@@ -115,14 +116,14 @@ class BaseContextDiagObserver:
             source=proof.get('source') if type(proof) is dict and horizon_status=='VERIFIED_CONDITIONAL_PRICE_PATH' else None
             source=source if type(source) is dict else {}
             source_tf=TF.get(source.get('step'),'UNKNOWN')
-            row={'symbol':sym,'signal_event_key':event,'signal_id':sig,'signal_known_ts':known,
+            row={'symbol':sym,'signal_event_key':event if valid else None,'signal_id_sha256':hashlib.sha256(sig.encode()).hexdigest() if valid else None,'signal_known_ts':known,
                  'asof_ts':self.now,'identity_status':'OBSERVED' if valid else 'UNKNOWN',
                  'side':side,'route':_text(candidate.get('v167_route'),96),'model_schema':_text(candidate.get('model_schema')),
                  'order_type':order,'entry':e,'stop':sl,'tp':tp,
                  'target_origin':candidate['primary_target_origin'],'target_kind':_text(candidate.get('target_kind'),96),
                  'entry_zone':_text(entry_zone,96),'target_zone':_text(candidate.get('v1686_target_zone'),96),
                  'setup_timeframe':_text(candidate.get('setup_timeframe'),16),'trigger_tf':trigger_tf,
-                 'trigger_known_ts':known if trigger_tf else None,
+                 'trigger_signal_known_ts':known if trigger_tf else None,
                  'target_source_tf':source_tf,'target_source_confirmed_ms':source.get('confirmed_ms') if _clock(source.get('confirmed_ms')) and source['confirmed_ms']<=(known or 0) else None,
                  'v171_entry':_text(candidate.get('v171_entry'),96),'htf_state':_text(ctx.get('htf_state'),48),
                  'native_context':frame,'derived_alt_context':derived,'horizon_status':_text(horizon_status,96),

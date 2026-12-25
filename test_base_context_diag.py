@@ -93,8 +93,10 @@ class BaseContextDiagTests(unittest.TestCase):
             row=next(r for r in state['instruments'] if r['symbol']=='LINK_USDT')
             row.update(quote_valid=True,analysis_fresh=True,trend_tick_valid=True,quote_ts=now,bid=99.99,ask=100.,price=100.,tick=.01)
             series=_series(now,100.)
+            first=series[2][0].ts
+            series[2][:0]=[NS(ts=first-(40-i)*900000,open=100.,high=100.5,low=99.5,close=100.) for i in range(40)]
             series[3][14].high=103.5  # closed H1 target, native BASE for a 1.4–1.9 risk
-            series[2][14].high=102.4  # separately confirmed natural level
+            series[2][54].high=102.4  # separately confirmed natural level
             for key,tf,bs in zip(('candles_1m','candles_5m','candles_15m','_trend_h1'),('Min1','Min5','Min15','Min60'),series):
                 values=[dict(t=b.ts//1000,o=b.open,h=b.high,l=b.low,c=b.close,v=1000.) for b in bs]
                 row[key]=values;row.setdefault('_potential_series',{})[tf]=values
@@ -116,8 +118,11 @@ class BaseContextDiagTests(unittest.TestCase):
                     report=out['decision_audit'].pop('base_context_diag')
                     self.assertEqual(report['status'],'OBSERVED')
                     self.assertGreater(report['recorded'],0,report)
-                    self.assertTrue(any(r['signal_event_key']==raw['signal_event_key'] for r in report['records']))
-                    self.assertIn(b'FIXTURE_BASE',sc._json_bytes(report))
+                    matched=[r for r in report['records'] if r['signal_event_key']==raw['signal_event_key']]
+                    self.assertTrue(matched,report)
+                    self.assertTrue(any(all(r['native_context'][tf]['status']=='OBSERVED' and r['native_context'][tf]['asof_ms']<=now for tf in ('H1','M15','M5')) for r in matched),matched)
+                    self.assertIn(raw['signal_event_key'].encode(),sc._json_bytes(report))
+                    self.assertNotIn(b'FIXTURE_BASE',sc._json_bytes(report))
                 self.assertNotIn('base_context_diag',out['decision_audit'])
                 results.append((book,out,x))
             self.assertEqual(results[0],results[1])
