@@ -7,6 +7,7 @@ runtime write, live gate or activation. The output is bounded counts/hashes.
 from contextlib import ExitStack,contextmanager
 from copy import deepcopy
 from hashlib import sha256
+from time import perf_counter_ns
 from unittest.mock import patch
 
 import alfa_primary_alt_horizon as h
@@ -21,6 +22,9 @@ import alfa_h1_opposing_zone_alt_off as off
 
 VERSION='ALFA_H1_ALT_BASE_EXACT_FRAME_REPLAY_OFF_V1'
 CAP=1000
+TRACE_BUDGET_NS=20_000_000  # detached observer only; stop on budget, never extend B timeout
+EVALUATION_RESERVE_NS=500_000_000  # require explicitly known caller slack
+MAX_PAIRS=3
 REFUSAL='ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN'
 MISSING='NOT_ATTEMPTED_SOURCE_MISSING'
 REASONS=('CONDITIONAL_H1_ZONE_PRICE_PATH_ONLY','NO_TP_FIRST','NO_COMPATIBLE_WINDOWS',
@@ -54,11 +58,18 @@ class _Trace:
     Never choose another zone by price. All hooks forward native calls once.
     """
     def __init__(self):
-        self.local=None;self.pending={};self.targets={};self.failed=False
+        self.local=None;self.pending={};self.targets={};self.failed=False;self.observer_ns=0
+    def clear(self):
+        self.local=None;self.pending.clear();self.targets.clear()
     def _run(self,fn,*args):
         if self.failed:return
+        start=perf_counter_ns()
         try:fn(*args)
         except Exception:self.failed=True
+        finally:
+            self.observer_ns+=max(0,perf_counter_ns()-start)
+            if self.observer_ns>TRACE_BUDGET_NS:self.failed=True
+            if self.failed:self.clear()
     @contextmanager
     def capture(self):
         original={k:getattr(provenance,k) for k in ('zone_level','representative','target_level','target')}
@@ -147,27 +158,36 @@ def _pair(c,zone,series,ready,now):
                 else 'NO_TP_FIRST' if x['paths'] else 'NO_COMPATIBLE_WINDOWS')
     except Exception:return 'FROZEN_SOURCE_UNKNOWN'
 
-def evaluate_exact_frame_off(root,prior_book,actual_book,actual_state):
-    """Explicit detached invocation only on sealed runner-local source.
-    Requires the native source-build checkout and externally verified runtime
-    pair, as does the existing ordinary post-persist replay; never auto-called.
+def evaluate_existing_a_off(frame,prior_book,actual_book,actual_state,already_a,trace,*,deadline_ns=None):
+    """Consume the already-run baseline A and its explicit detached observer.
+    Never invokes native A/B, never opens/reloads the raw source file, no
+    ordinary caller. The caller must have loaded the exact frame once using
+    the existing source.load_exact and execute A in the native source-build
+    checkout within trace.capture(). Invoke only AFTER that existing A and
+    B have finished, with genuinely known residual child deadline. A budget
+    HOLD has no effect on either arm or their immutable journal.
     """
     if h.active() or market.current() is not None:return _hold('ACTIVE_NATIVE_OR_PRIVATE_SCOPE_FORBIDDEN')
     try:
+        if frame is None:return _hold('SOURCE_UNAVAILABLE')
+        if type(already_a) is not dict or not isinstance(trace,_Trace):return _hold('EXISTING_A_REQUIRED')
+        if type(deadline_ns) is not int or deadline_ns-perf_counter_ns()<EVALUATION_RESERVE_NS:
+            return _hold('DETACHED_BUDGET_UNKNOWN_OR_INSUFFICIENT')
+        if trace.failed:return _hold('DETACHED_SOURCE_TRACE_INCOMPLETE')
         summary=actual_state['main_summary'];da=summary['decision_audit'];meta=da['native_dna_ab_source']
         baseline=da['native_dna_ab_receipts'];contexts=da['base_context_diag'];alt=da['alt_origin_audit']
         if (contexts.get('status')!='OBSERVED' or contexts.get('truncated') is not False or
             alt.get('status')!='OBSERVED' or (alt.get('base_source_missing_provenance') or {}).get('status')!='OBSERVED'):
             return _hold('ACTUAL_VARIANT_CONTEXT_INCOMPLETE')
-        frame,reason=source.load_exact(root,meta,prior_book,baseline)
-        if frame is None:return _hold(reason)
-        if actual_state.get('updated_ts')!=frame['asof_ts']:return _hold('ACTUAL_SOURCE_CLOCK_MISMATCH')
-        if alt['base_source_missing_provenance']['by_producer'].get('OPPOSING_ZONE_H1',0)==0:
-            return {**_hold('NO_OBSERVED_H1_OPPOSING_SOURCE'),'status':'NO_ELIGIBLE_SOURCE'}
-        trace=_Trace()
-        with trace.capture():
-            a=replay._arm(frame,prior_book,False,summary['primary_depth_final_gate'])
-        if trace.failed:return _hold('DETACHED_SOURCE_TRACE_INCOMPLETE')
+        if (meta.get('status')!='SOURCE_STORED_EPHEMERAL' or
+            source.digest(frame)!=meta.get('frame_sha256') or source.digest(prior_book)!=meta.get('prior_book_sha256') or
+            source.digest(baseline)!=meta.get('baseline_receipt_sha256') or
+            any(frame.get(k)!=meta.get(k) for k in ('code_build_sha','prior_runtime_sha','asof_ts')) or
+            actual_state.get('updated_ts')!=frame['asof_ts'] or
+            frame.get('state',{}).get('updated_ts')!=frame['asof_ts']):
+            return _hold('EXACT_STORED_SOURCE_IDENTITY_MISMATCH')
+        a=already_a
+        if a.get('depth_status')!='EXACT_ACTUAL_WALL_PROOF':return _hold('EXISTING_NATIVE_A_WALL_PROOF_REQUIRED')
         audit=a['summary']['decision_audit']
         if (source.digest(audit['native_dna_ab_receipts'])!=source.digest(baseline) or
             source.digest(audit['base_context_diag'])!=source.digest(contexts) or
@@ -177,16 +197,23 @@ def evaluate_exact_frame_off(root,prior_book,actual_book,actual_state):
             observed=native.capture_native_placements(prior_book,actual_book,frame['asof_ts'])
         if observed.get('status')!='OBSERVED_NATIVE_PLACEMENTS' or observed!=a['placements']:
             return _hold('ACTUAL_NATIVE_PLACEMENT_PARITY_MISMATCH')
+        if alt['base_source_missing_provenance']['by_producer'].get('OPPOSING_ZONE_H1',0)==0:
+            return {**_hold('NO_OBSERVED_H1_OPPOSING_SOURCE'),'status':'NO_ELIGIBLE_SOURCE',
+                    'actual_context_parity':True,'actual_placement_parity':True,
+                    'observer_ms':round(trace.observer_ns/1000000,3)}
         ready={}
         for r in frame['state']['instruments']:
             s=r['symbol'];ready[s]=None if s in ready else r.get(h.READY)
-        counts=dict.fromkeys(REASONS,0);matched=0
+        counts=dict.fromkeys(REASONS,0);matched=not_evaluated=0
         for item in trace.targets.values():
             if item is None:counts['UNKNOWN']+=1;continue
             c,z,series=item
             rows=[r for r in contexts['records'] if _match_actual(c,r)]
             if len(rows)!=1:
                 counts['ACTUAL_VARIANT_PARITY_UNKNOWN']+=1;continue
+            # Fixed original order and at most three matches; no outcome-driven selection.
+            if matched>=MAX_PAIRS or deadline_ns-perf_counter_ns()<EVALUATION_RESERVE_NS:
+                not_evaluated+=1;continue
             matched+=1
             counts[_pair(c,z,series,ready.get(c['symbol']),frame['asof_ts'])]+=1
         return dict(version=VERSION,mode='OFF_ONLY',status='OBSERVED_DETACHED_SOURCE_PARITY',
@@ -194,7 +221,11 @@ def evaluate_exact_frame_off(root,prior_book,actual_book,actual_state):
             source_build_sha=meta['code_build_sha'],baseline_receipt_sha256=meta['baseline_receipt_sha256'],
             asof_ts=frame['asof_ts'],actual_context_parity=True,actual_placement_parity=True,
             actual_h1_missing_observations=alt['base_source_missing_provenance']['by_producer']['OPPOSING_ZONE_H1'],
-            matched_unique_variants=matched,counts=counts,baseline_status=MISSING,
+            matched_unique_variants=matched,budget_or_fixed_cap_not_evaluated=not_evaluated,counts=counts,baseline_status=MISSING,
+            observer_ms=round(trace.observer_ns/1000000,3),
             actual_financial_status='NOT_EVALUATED',actual_execution_status='NOT_EVALUATED',
             activation_allowed=False,raw_publication=False)
     except Exception:return _hold('DETACHED_REPLAY_OR_SOURCE_UNAVAILABLE')
+    finally:
+        # Never retain the raw frame/series or native target source beyond this call.
+        if isinstance(trace,_Trace):trace.clear()
