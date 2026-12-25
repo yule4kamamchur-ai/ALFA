@@ -49,6 +49,8 @@ def zones(c,series,now,smc_zones=(),*,capture_alt=False):
         distance,step,untouched=raw
         if out and distance-out[-1]['distance']<=tol:
             out[-1]['strength']=max(out[-1]['strength'],step);out[-1]['touches']+=1;out[-1]['untouched']=out[-1]['untouched'] or untouched
+            if capture_alt and '_primary_alt_source' not in out[-1] and id(raw) in sources and distance==out[-1]['distance']:
+                out[-1]['_primary_alt_source']=sources[id(raw)]
         else:
             out.append(dict(distance=distance,strength=step,touches=1,untouched=untouched))
             alt_receipts.representative(out[-1],raw)
