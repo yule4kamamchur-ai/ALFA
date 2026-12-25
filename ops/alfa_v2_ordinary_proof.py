@@ -31,7 +31,7 @@ PUBLIC_KEYS=('mode','started_ts','initial_deposit','balance_usdt','equity_usdt',
     'trades','wins','admissions','scan_mdd_usdt','reserved_usdt','risk_budget_usdt','risk_policy',
     'max_positions','max_unprotected','position_margin_usdt','max_trade_risk_usdt','portfolio_risk_usdt',
     'free_slots','unprotected_count','free_margin_usdt','reserved_notional_usdt','margin_used_usdt',
-    'notional_cap_usdt','over_cap','open_count','open_positions','max_leverage','primary_leverage_policy')
+    'notional_cap_usdt','over_cap','open_count','max_leverage','primary_leverage_policy')
 BOOK_KEYS=('started_ts','admissions','archived','archived_last_closed_ts','mdd','peak','consumed_signals',
     'v172_capital','v1712_restore_cancelled','v1718_archived_asset_stats',KEY,ARCHIVE_V1)
 LIMIT=8*1024*1024
@@ -56,7 +56,9 @@ def protected_fingerprint(state,mem,closure_tree):
     # validate_pair verifies actual authoritative ledger/timestamp/twin, not a
     # dashboard proxy; existing transport already verified archive chunk files.
     book,public,active,hot=validate_pair(state,mem)
-    require(not active and public.get('open_count')==0 and public.get('open_positions')==[],'V2_NOT_FLAT')
+    require(not active and public.get('open_count')==0,'V2_NOT_FLAT')
+    # Native compact_summary removes the redundant public open_positions list;
+    # validate_pair already matches every actual slot to published active views.
     require(all(type(public.get(k)) in (int,float) and public[k]==0 for k in
         ('reserved_usdt','reserved_notional_usdt','margin_used_usdt','unprotected_count')) and
         public.get('free_slots')==2 and public.get('over_cap') is False,'V2_NOT_FLAT')

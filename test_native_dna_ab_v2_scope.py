@@ -149,6 +149,12 @@ class V2OwnerScopeTests(unittest.TestCase):
                 self.assertEqual(v2._old_root(current),old_before)
                 self.assertEqual(j['decisions'][0]['previous_sha256'],old['head_sha256'])
                 ctx=v2.continuation_context(current);self.assertEqual(ctx['mode'],'CONTINUE')
+            # A malformed/expired closed legacy request must not overwrite
+            # the protected current journal or run a detached replay.
+            with patch.dict(os.environ,env),patch('time.time_ns',return_value=(now+1001)*1000000),patch('subprocess.run',side_effect=AssertionError('legacy must not replay')):
+                invalid_state={}
+                src.after_stage(None,Path(tmp)/'stage',invalid_state,{src.RUNTIME_KEY:current})
+                self.assertEqual(invalid_state[src.RUNTIME_KEY],current)
             with self.assertRaises(ValueError):v2.append(current,r,meta,ctx) # repeated same actual source
             next_meta=source(53,now+360000)
             held=v2.append(current,dict(status='HOLD',reason='NATIVE_B_DEPTH_TIMING_UNKNOWN'),next_meta,ctx)

@@ -128,7 +128,7 @@ def owner_launch_context(previous,env=None,now_ms=None):
     except Exception as exc:
         reason=str(exc)
         return dict(mode='REFUSED',reason=reason if reason in ('V2_PERMIT_ALREADY_USED','V2_OWNER_PROVENANCE',
-            'V2_PERMIT_SCOPE','V2_HISTORY_SCOPE_MISMATCH','V2_EVENT_UNAVAILABLE','V2_EVENT_UNKNOWN') else 'V2_PERMIT_UNAVAILABLE')
+            'V2_PERMIT_SCOPE','V2_HISTORY_SCOPE_MISMATCH','V2_EVENT_UNAVAILABLE','V2_EVENT_UNKNOWN') else 'V2_PERMIT_UNAVAILABLE',unauthorized=True)
 def _successor_receipt_valid(p):
     from ops import alfa_v2_one_successor as v2
     from ops import alfa_v2_ordinary_proof as op
