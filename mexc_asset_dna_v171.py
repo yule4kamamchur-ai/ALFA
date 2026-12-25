@@ -306,18 +306,21 @@ def admission(c,z,history,now,htf=None,local=None,*,evidence_cache=None,btc_pres
     ev=evidence_cache.get(c) if evidence_cache is not None else evidence(c,history,now);cls=asset_class(c['symbol']);preferred=c['v167_route'] in PREF[cls]
     # Adaptive Route Health: aggregate deduplicated outcomes (including Shadow probes) chronologically.
     ra_rows=evidence_cache.by_route.get(c['v167_route'],()) if evidence_cache is not None else [h for h in history if h.get('v167_route')==c['v167_route']]
-    ra={};sh={}
+    ra={};sh={};sh_mkt={}
     for h in ra_rows:
         end=h.get('closed_ts');start=h.get('placed_ts') or h.get('opened_ts');v=h.get('net_r');key=h.get('signal_event_key') or h.get('trade_id')
         if not h.get('symbol') or not key or not isinstance(end,int) or not isinstance(start,int) or not start<end<now or now-end>21*86400000 or h.get('quality') not in ('OBSERVED_M1','AMBIGUOUS_LIMIT_FILL','PARTIAL_ENTRY_BAR','QUOTE_EXIT_UNOBSERVED_INTRABAR') or h.get('close_origin')=='MANUAL' or h.get('cost_status')!='FUNDING_SETTLED_RATE_MARK_PROXY' or not isinstance(v,(int,float)) or not math.isfinite(v):continue
         if h.get('alpha_exit_policy')==POLICY and str(h.get('model_schema') or '').startswith(SCHEMA_PREFIX):
             k=(h['symbol'],key);o=(start,str(h.get('model_schema')),str(h.get('signal_id')),end)
+            row=(o,max(-4.,min(6.,v)),.4 if h.get('quality')=='AMBIGUOUS_LIMIT_FILL' else 1.,end,h)
             target=sh if h.get('source')=='SHADOW' else ra
-            if k not in target or o<target[k][0]:target[k]=(o,max(-4.,min(6.,v)),.4 if h.get('quality')=='AMBIGUOUS_LIMIT_FILL' else 1.,end,h)
+            if k not in target or o<target[k][0]:target[k]=row
+            if h.get('source')=='SHADOW' and (h.get('order_type') or h.get('route'))=='MARKET':
+                if k not in sh_mkt or o<sh_mkt[k][0]:sh_mkt[k]=row
     ra_sorted=sorted(ra.values(),key=lambda x:x[3])
     ra_w=sum(x[2] for x in ra_sorted);ra_s=sum(x[1]*x[2] for x in ra_sorted);ra_wins=sum(1 for x in ra_sorted if x[1]>0)
     sh_w=sum(x[2] for x in sh.values());sh_s=sum(x[1]*x[2] for x in sh.values())
-    sh_market=[x for x in sh.values() if x[4].get('side')==c['side'] and asset_class(x[4]['symbol'])==cls and (x[4].get('order_type') or x[4].get('route'))=='MARKET']
+    sh_market=[x for x in sh_mkt.values() if x[4].get('side')==c['side'] and asset_class(x[4]['symbol'])==cls]
     nonpref_market_proven=(ev['route_exact_effective_n']>=3 and (ev['route_exact_mean_r'] or 0)>0) or (sum(x[2] for x in sh_market)>=10 and sum(x[1]*x[2] for x in sh_market)>0)
     last_live_ts=ra_sorted[-1][3] if ra_sorted else 0
     calib_pre=_route_calibration(c['v167_route'],[x[4] for x in ra_sorted])
