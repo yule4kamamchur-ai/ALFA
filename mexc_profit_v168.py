@@ -1615,7 +1615,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     if private_policy is None:independent_shadow.observe_feed(sc,book,state,inputs,flow)
     elif manual_requests:raise ValueError('Manual requests forbidden in independent Shadow')
     now=int(state['updated_ts']);book.setdefault('started_ts',now)
-    audit=CycleAudit(now,origin_diagnostics=_primary_budget_enabled(),market_diagnostics=_primary_budget_enabled())
+    audit=CycleAudit(now,origin_diagnostics=_primary_budget_enabled(),market_diagnostics=_primary_budget_enabled(),base_context_diagnostics=_primary_budget_enabled())
     depth_target_counts={'threshold_ms':2000,'targets':0,'fresh':0,'stale':0,'unknown':0,'max_age_ms':None,'by_symbol':{}}
     measure_depth=_primary_budget_enabled() and (state.get('health') or {}).get('source')=='GITHUB_ACTIONS' and (state.get('health') or {}).get('microstructure_schedule')=='DEPTH_LAST'
     if book.get('last_run_ts',-1)>=now:raise ValueError('Non-monotonic v16.8 time')
@@ -1781,6 +1781,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
             if a is not None:alternatives.append(a)
         seen=set()
         htf_ctx = st.context(m15, h1, now) if confluence.enabled() or dna.enabled() or paired.enabled() else None
+        if audit.base_context_cycle is not None:audit.base_context(sym,htf_ctx,local,series,state.get('btc_macro'))
         raw_dir_pool = [{'side': r.get('side'), 'v167_route': route(r)} for r in candidates + alternatives + new + smc_new + early_new + rebuilt if route(r) and route(r) not in RESEARCH_ROUTES and r.get('side') in (1, -1) and r.get('status') in ('READY', 'WATCH')]
         agree_map, oppose_map = confluence.direction_map(raw_dir_pool) if confluence.enabled() else ({1: set(), -1: set()}, {1: set(), -1: set()})
         for rawc in candidates+alternatives+new+smc_new+early_new+rebuilt:

@@ -1,4 +1,4 @@
-"""Passive PAPER decision coverage. Public summary contains counts only.
+"""Passive PAPER decision coverage. Public summary contains counts and bounded primary BASE context observations.
 
 Private research trace is opt-in, in-process, and never sent to runtime files,
 GitHub, logs or the dashboard. No market requests or trading inputs are changed.
@@ -11,6 +11,7 @@ import alfa_candidate_receipts_v2 as candidate_v2
 import alfa_target_origin_diagnostics as origin_diag
 import alfa_primary_alt_horizon as horizon_diag
 import alfa_market_diagnostics as market_diag
+import alfa_base_context_diag as base_diag
 
 _PRIVATE = ContextVar('alfa_private_decision_trace', default=None)
 VERSION = 'ALFA_DECISION_COVERAGE_1'
@@ -42,7 +43,7 @@ def _safe(fn):
     return wrapped
 
 class CycleAudit:
-    def __init__(self, now, *, origin_diagnostics=False, market_diagnostics=False):
+    def __init__(self, now, *, origin_diagnostics=False, market_diagnostics=False, base_context_diagnostics=False):
         self.now = now
         self.private = _PRIVATE.get()
         self.counts = Counter({k:0 for k in ('symbols','fresh_quotes','missing_fresh_quotes','trade_count_observed','trade_count_missing','executable_size_unavailable','closed_m1_observed','closed_m1_missing','raw_candidates')})
@@ -54,6 +55,10 @@ class CycleAudit:
         self.raw = []
         self.market = {}
         self.errors = 0
+        self.base_context_cycle = None
+        if base_context_diagnostics is True and base_diag.enabled():
+            try:self.base_context_cycle=base_diag.BaseContextDiagObserver(now)
+            except Exception:pass
         self.market_cycle = None
         self.market_diagnostics_requested = market_diagnostics is True
         if self.market_diagnostics_requested:
@@ -106,6 +111,10 @@ class CycleAudit:
                 closed_bar_coverage={tf:dict(count=len(bars),first_ts=bars[0].ts if bars else None,last_ts=bars[-1].ts if bars else None)
                     for tf,bars in zip(('M1','M5','M15','H1','H4'),series)})
 
+    def base_context(self,symbol,htf,local,series,btc_macro):
+        if self.base_context_cycle is not None:
+            self.base_context_cycle.register(symbol,htf,local,series,btc_macro)
+
     @_safe
     def candidate(self, sym, route, raw, *, primary_route=True):
         self.counts['raw_candidates'] += 1
@@ -131,11 +140,16 @@ class CycleAudit:
     def target(self, raw_id, candidate, option):
         # Keep references until final selection. Do not change either object.
         self.targets.append((raw_id,candidate,option))
+        horizon_status=None
         if self.target_origins is not None and len(self.target_origins)<origin_diag.MAX_ROWS:
             try:self.target_origins.append(origin_diag.snapshot(candidate))
             except Exception:self.target_origins.append(None)
-            try:self.target_horizons.append(horizon_diag.diagnostic_status(candidate,self.now))
+            try:
+                horizon_status=horizon_diag.diagnostic_status(candidate,self.now)
+                self.target_horizons.append(horizon_status)
             except Exception:self.target_horizons.append(None)
+        if self.base_context_cycle is not None and option.get('research_only') is not True:
+            self.base_context_cycle.record(candidate,horizon_status=horizon_status)
         candidate_v2.target(candidate,self.now,raw_id)
 
     @_safe
@@ -157,6 +171,7 @@ class CycleAudit:
             elif ident in pools[0]: reason='ADMISSION_UNAVAILABLE'
             else: reason=str(o.get('reason') or 'NOT_ELIGIBLE')
             outcomes[reason] += 1
+            if self.base_context_cycle is not None:self.base_context_cycle.outcome(c,reason)
             if self.market_cycle is not None:self._market('target',raw,c,o,reason,pools,final_rejections,native_active)
             if self.target_origins is not None and len(origin_reasons)<origin_diag.MAX_ROWS+1:origin_reasons.append(reason)
             if final_rejections is not None:
@@ -198,4 +213,7 @@ class CycleAudit:
             if report is None:report={'version':market_diag.CYCLE_VERSION,'status':'INCOMPLETE'}
             if self.errors:report['status']='INCOMPLETE'
             result['market_limit_funnel']=report
+        if self.base_context_cycle is not None:
+            try:result['base_context_diag']=self.base_context_cycle.report()
+            except Exception:result['base_context_diag']={'version':base_diag.VERSION,'status':'INCOMPLETE'}
         return result
