@@ -69,7 +69,7 @@ class Source:
     Immutable receipts are snapshots, not authorization to trade later.
     """
     def __init__(self, *, symbol, generation, tick, contract_size, volume_step,
-                 spec_source, seed_payload, seed_receive_ms, buffered_seed=False):
+                 spec_source, seed_payload, seed_receive_ms, buffered_seed=False,historical_initializer=False):
         if not all(type(v) is str and 0<len(v)<=200 for v in (symbol,generation,spec_source)):
             raise Hold("NATIVE_SPEC_OR_GENERATION")
         self._lock=RLock()
@@ -78,7 +78,7 @@ class Source:
         self._step=_d(volume_step)
         if self._size<=0 or self._step<=0:raise Hold("NATIVE_CONTRACT_UNITS")
         self._spec_source=spec_source
-        self._book=Book(symbol,tick,seed_payload,seed_receive_ms,buffered_seed=buffered_seed)
+        self._book=Book(symbol,tick,seed_payload,seed_receive_ms,buffered_seed=buffered_seed,historical_initializer=historical_initializer)
         self._seed_version=self._book.version
         self._seed_sha=sha256(json.dumps(seed_payload,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
         self._seed_receive=seed_receive_ms

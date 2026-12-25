@@ -15,6 +15,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*a,**k):return None
 def _wall():return time.time_ns()//1_000_000
 def _depth(sym):return HOST+"/api/v1/contract/depth/"+sym+"?limit=10"
+def _pb_seed(sym):return HOST+"/api/v1/contract/depth/"+sym+"?limit=1000"
 def _funding(sym):return HOST+"/api/v1/contract/funding_rate/"+sym
 
 def _open(request,timeout,on_wire,*,send_guard=None):
@@ -45,6 +46,14 @@ def _number(value):
 
 def _validate(payload,url,receive):
     if type(payload) is not dict or payload.get("success") is not True or type(payload.get("code")) is not int or payload["code"]!=0 or "data" not in payload:raise Hold("BAD_API_ENVELOPE")
+    if url in {_pb_seed(s) for s in SYMBOLS}:
+        # Non-decision initializer only. Exact tick, units, count, and full
+        # known coverage are authenticated by native PB Source before replay.
+        d=payload["data"];sym=urllib.parse.urlsplit(url).path.rsplit("/",1)[1]
+        if type(d) is not dict or d.get("symbol",sym)!=sym or type(d.get("version")) is not int or not 0<d["version"]<2**63 or type(d.get("timestamp")) is not int or not 10**12<=d["timestamp"]<=receive<10**13:raise Hold("BAD_PB_INITIALIZER_CLOCK")
+        for side in ("bids","asks"):
+            if type(d.get(side)) is not list or not 10<=len(d[side])<=1000:raise Hold("BAD_PB_INITIALIZER_DEPTH")
+        return d["timestamp"]
     if url in {_depth(s) for s in SYMBOLS}:
         from alfa_jit_depth_off import _book
         sym=urllib.parse.urlsplit(url).path.rsplit("/",1)[1]
@@ -147,10 +156,10 @@ class Broker:
         p=self.priority[arm]
         if url in {_funding(s) for s in p}:
             if arm=="B" and not all((arm,_depth(s)) in self.receipts for s in SYMBOLS-set(p)):raise Hold("B_NONPRIORITY_NOT_COMPLETE")
-            if any((arm,_depth(s)) in self.ledger for s in p):raise Hold("PRIORITY_DEPTH_ALREADY_STARTED")
+            if any((arm,u) in self.ledger for s in p for u in (_depth(s),_pb_seed(s))):raise Hold("PRIORITY_DEPTH_ALREADY_STARTED")
             return
-        if url not in {_depth(s) for s in SYMBOLS}:raise Hold("OUT_OF_SCOPE")
-        if url in {_depth(s) for s in p} and not all((arm,_funding(s)) in self.receipts for s in p):raise Hold("FUNDING_NOT_COMPLETE")
+        if url not in {_depth(s) for s in SYMBOLS} and not (arm=="B" and url in {_pb_seed(s) for s in p}):raise Hold("OUT_OF_SCOPE")
+        if url in {u for s in p for u in (_depth(s),_pb_seed(s))} and not all((arm,_funding(s)) in self.receipts for s in p):raise Hold("FUNDING_NOT_COMPLETE")
     def _halt(self,reason,headers=None):
         self.stop=self.stop or reason
         raw=(headers or {}).get("Retry-After","")
@@ -166,13 +175,17 @@ class Broker:
             if self.stop or self.mono()<self.cooldown_until:raise Hold("STOPPED_"+str(self.stop))
             self._authorize(arm,url);key=(arm,url)
             if key in self.ledger:raise Hold("DUPLICATE_ATTEMPT")
+            sym=urllib.parse.urlsplit(url).path.rsplit("/",1)[1]
+            if sym in SYMBOLS and url in (_depth(sym),_pb_seed(sym)):
+                if any((arm,u) in self.ledger for u in (_depth(sym),_pb_seed(sym))):raise Hold("DUPLICATE_ATTEMPT")
+                if (url==_pb_seed(sym))!=(pb_guard is not None):raise Hold("PB_INITIALIZER_GUARD_SCOPE")
             if pb_guard is not None:
                 if type(pb_guard) is not PBArmCapture or pb_guard.broker is not self or arm!='B':raise Hold('PB_SEED_GUARD_SCOPE')
                 pb_guard.before_seed_wire(url)
             self.pace()
             if pb_guard is not None:pb_guard.before_seed_wire(url)
             self.ledger.add(key);attempt=self.wall()
-            wire=None;wire_mono=None;recv=None;status=None;result="UNKNOWN"
+            wire=None;wire_mono=None;recv=None;status=None;result="UNKNOWN";body_bytes=None
             def on_wire():
                 nonlocal wire,wire_mono
                 if wire is not None:raise Hold("MULTIPLE_WIRE_SEND")
@@ -193,7 +206,7 @@ class Broker:
                     if status!=200:
                         halt("HTTP_"+str(status),resp.headers);raise Hold("HTTP_"+str(status))
                     headers=resp.headers
-                    raw=resp.read(MAX_BODY+1);recv=self.wall()
+                    raw=resp.read(MAX_BODY+1);recv=self.wall();body_bytes=len(raw)
                 if wire is None or recv<wire or len(raw)>MAX_BODY:raise Hold("INVALID_RECEIVE")
                 payload=json.loads(raw.decode("utf-8"))
                 if type(payload) is dict and type(payload.get("code")) is int and payload["code"]==429:
@@ -208,7 +221,7 @@ class Broker:
             except Exception as exc:
                 result=exc.args[0] if isinstance(exc,Hold) else type(exc).__name__
                 halt(result);raise Hold(result) from None
-            finally:self.attempt_log.append({"arm":arm,"url":url,"queue_ms":queue,"attempt_ms":attempt,"wire_ms":wire,"wire_mono":wire_mono,"receive_ms":recv,"http_status":status,"result":result})
+            finally:self.attempt_log.append({"arm":arm,"url":url,"queue_ms":queue,"attempt_ms":attempt,"wire_ms":wire,"wire_mono":wire_mono,"receive_ms":recv,"http_status":status,"result":result,"body_bytes":body_bytes})
     def bind(self,arm):
         return BoundFetcher(self,arm)
     def receipt(self,arm,url,decision_ms=None):
@@ -322,10 +335,12 @@ class _BufferedPBStream:
         c=self.candidate;spec=c['contract_spec']
         with self.condition:
             if self.error or self.closing or self.source is not None:raise Hold('PB_SEED_ATTACH_SCOPE')
+            historical=seed.get("url")==_pb_seed(self.symbol)
+            if seed.get("url") not in (None,_depth(self.symbol),_pb_seed(self.symbol)):raise Hold("PB_INITIALIZER_URL")
             source=PBSource(symbol=self.symbol,generation='JIT-B-'+str(seed['wire_ms'])+'-'+self.symbol,
                 tick=str(c['tick']),contract_size=str(spec['contractSize']),volume_step=str(spec['volUnit']),
                 spec_source=native_spec_digest(c),seed_payload=seed['payload'],seed_receive_ms=seed['receive_ms'],
-                buffered_seed=True)
+                buffered_seed=True,historical_initializer=historical)
             version=source._book.version;seed_version=version;started=False
             # Subscribed before seed. Discard only complete updates already
             # represented by the seed version; never slice a merged range.
@@ -346,7 +361,9 @@ class _BufferedPBStream:
                 if self.source is not None:
                     with self.source._lock:
                         b=self.source._book
-                        if (b.valid and not b.dead and b.last is not None and b.last.receive_ms>=self.source._seed_receive
+                        if (b.valid and not b.dead and b.last is not None and b.last.receive_ms>self.source._seed_receive
+                            and 0<=b.last.receive_ms-b.last.engine_ms<=2000
+                            and (not b._historical_initializer or b.last.engine_ms>=b.seed_system_ms)
                             and len([p for p in b.bids if p>=b.bid_boundary])>=10
                             and len([p for p in b.asks if p<=b.ask_boundary])>=10):
                             return
@@ -408,7 +425,7 @@ class PBArmCapture:
 
     def before_seed_wire(self,url):
         self.check_all_started()
-        match=[s for s in self.priority if url==_depth(s)]
+        match=[s for s in self.priority if url==_pb_seed(s)]
         if (len(match)!=1 or self.closed or self.broker.stop or time.monotonic()>=self.deadline
             or _wall()//60000!=self.scope.nominal_ms//60000):raise Hold('PB_SEED_CLOCK_OR_STOP')
         stream=self.streams[match[0]]
@@ -426,7 +443,7 @@ class PBArmCapture:
             self.check_all_started()
             if self.broker.stop or time.monotonic()>=self.deadline or _wall()//60000!=self.scope.nominal_ms//60000:
                 raise Hold('PB_SEED_CLOCK_OR_STOP')
-            url=_depth(sym);self.broker.fetch('B',url,timeout=min(7.,max(.001,self.deadline-time.monotonic())),pb_guard=self)
+            url=_pb_seed(sym);self.broker.fetch('B',url,timeout=min(7.,max(.001,self.deadline-time.monotonic())),pb_guard=self)
             self.check_all_started()
             self.seed_count+=1;stream.attach(self.broker.receipt('B',url))
         for stream in self.streams.values():

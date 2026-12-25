@@ -440,16 +440,17 @@ def run_ordinary_native_A(frame,memory,policy,plan,broker,nominal):
 
 def _evaluate_native_live_arm(staged,scope,deals,broker,pb_capture=None):
     import mexc_microstructure_v164 as micro
-    from alfa_jit_live_transport import _depth,_funding
+    from alfa_jit_live_transport import _depth,_funding,_pb_seed
     _require(_live_arm_allowed(scope,scope.nominal_ms),"LIVE_ARM_CLOCK_MOVED")
     if pb_capture is None:
         decision=time.time_ns()//1000000;pairs=None
     else:
         decision,pairs=pb_capture.observe()
     symbols=scope.plan.symbols;priority=broker.priority[scope.arm]
-    seeds={sym:broker.receipt(scope.arm,_depth(sym),decision) for sym in symbols}
+    seeds={sym:broker.receipt(scope.arm,_pb_seed(sym) if pairs is not None and sym in pairs else _depth(sym),decision) for sym in symbols}
     funds={sym:broker.receipt(scope.arm,_funding(sym),decision) for sym in priority}
-    flow={sym:{**deepcopy(deals[sym]),**micro.parse_depth(seeds[sym]["payload"],seeds[sym]["receive_ms"])} for sym in symbols}
+    # The 1000-level historical initializer is never a REST decision input.
+    flow={sym:{**deepcopy(deals[sym]),**({} if pairs is not None and sym in pairs else micro.parse_depth(seeds[sym]["payload"],seeds[sym]["receive_ms"]))} for sym in symbols}
     if pb_capture is None:
         return _evaluate_native_live_flow(staged,scope,flow,seeds,funds,decision)
     from alfa_jit_pb_bridge import live_batch_scope

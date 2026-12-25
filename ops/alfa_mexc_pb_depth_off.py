@@ -86,12 +86,17 @@ class Book:
     """One verified REST seed + exact contiguous WS updates; any gap latches HOLD.
     No BBO event timestamp until first valid engine-clock update.
     """
-    def __init__(self,symbol,tick,payload,receive_ms,*,buffered_seed=False):
+    def __init__(self,symbol,tick,payload,receive_ms,*,buffered_seed=False,historical_initializer=False):
         self.symbol=symbol;self.tick=_d(tick);self.valid=False;self.dead=False;self.last=None
         if self.tick<=0 or type(payload) is not dict or payload.get("success") is not True or type(payload.get("code")) is not int or payload["code"]!=0:raise Hold("SEED_ENVELOPE")
-        d=payload["data"];v=d.get("version");ts=d.get("timestamp")
-        if d.get("symbol",symbol)!=symbol or type(v) is not int or v<=0 or type(ts) is not int or not 10**12<=ts<=receive_ms<10**13 or not 0<=receive_ms-ts<=2000:raise Hold("SEED_CLOCK")
-        if type(buffered_seed) is not bool:raise Hold('SEED_BUFFER_SCOPE')
+        d=payload.get("data")
+        if type(d) is not dict:raise Hold("SEED_ENVELOPE")
+        v=d.get("version");ts=d.get("timestamp")
+        if d.get("symbol",symbol)!=symbol or type(v) is not int or v<=0 or type(ts) is not int or not 10**12<=ts<=receive_ms<10**13 or (not historical_initializer and not 0<=receive_ms-ts<=2000):raise Hold("SEED_CLOCK")
+        if type(buffered_seed) is not bool or type(historical_initializer) is not bool or (historical_initializer and not buffered_seed):raise Hold('SEED_BUFFER_SCOPE')
+        self._historical_initializer=historical_initializer
+        self.seed_system_ms=ts
+        if historical_initializer and (type(d.get('asks')) is not list or type(d.get('bids')) is not list or not 10<=len(d['asks'])<=1000 or not 10<=len(d['bids'])<=1000):raise Hold('SEED_FULL_TOP10_UNKNOWN')
         self.version=v;self.seed_received=receive_ms;self._buffered_seed=buffered_seed
         self.asks,self.ask_counts=_levels(d["asks"],self.tick,include_counts=True)
         self.bids,self.bid_counts=_levels(d["bids"],self.tick,include_counts=True)
@@ -120,6 +125,7 @@ class Book:
         except Exception:self.dead=True;self.valid=False;raise
     def observe(self,decision_ms):
         if self.dead or not self.valid or self.last is None:raise Hold("NO_ENGINE_BOOK")
+        if self._historical_initializer and (self.last.receive_ms<=self.seed_received or self.last.engine_ms<self.seed_system_ms):raise Hold("NO_POSTSEED_ENGINE_BOOK")
         u=self.last
         if type(decision_ms) is not int or not u.receive_ms<=decision_ms or not 0<=decision_ms-u.engine_ms<=2000:raise Hold("STALE")
         bid=max(self.bids);ask=min(self.asks)

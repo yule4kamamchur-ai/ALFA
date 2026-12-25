@@ -65,7 +65,7 @@ def _projection(r):
 
 
 def _seed_record(seed,sym,r,actual):
-    _need(type(seed) is dict and seed.get('url')==BASE+sym+'?limit=10'
+    _need(type(seed) is dict and seed.get('url') in (BASE+sym+'?limit=10',BASE+sym+'?limit=1000')
         and seed.get('redirected') is False and type(seed.get('attempts')) is int and seed['attempts']==1
         and type(seed.get('http_status')) is int and seed['http_status']==200
         and type(seed.get('payload')) is dict and seed.get('decision_ms')==actual,
@@ -75,9 +75,13 @@ def _seed_record(seed,sym,r,actual):
     _need(all(type(t) is int and t>0 for t in times) and times==tuple(sorted(times))
         and seed['receive_ms']==r.seed_receive_ms and d.get('version')==r.seed_version
         and _hash(p)==r.seed_sha256 and d.get('symbol',sym)==sym,'PB_SEED_IDENTITY_OR_CLOCK')
+    if seed['url'].endswith('?limit=1000'):
+        _need(r.receive_ms>r.seed_receive_ms and r.version>r.seed_version and type(d.get('timestamp')) is int
+            and 10**12<=d['timestamp']<=r.seed_receive_ms and r.cts_ms>=d['timestamp']
+            and 0<=r.receive_ms-r.cts_ms<=2000 and 0<=actual-r.cts_ms<=2000,'PB_INITIALIZER_NOT_ADVANCED')
     return {'kind':PB_DEPTH_LAYOUT,'source_kind':SOURCE_KIND,'symbol':sym,'seed_wire_ms':seed['wire_ms'],
         'seed_receive_ms':seed['receive_ms'],'seed_sha256':r.seed_sha256,'seed_receipt_sha256':_hash(seed),
-        'seed_version':r.seed_version,'generation':r.generation,'version':r.version,'begin':r.begin,
+        'seed_version':r.seed_version,'initializer_only':seed['url'].endswith('?limit=1000'),'generation':r.generation,'version':r.version,'begin':r.begin,
         'frame_sha256':r.frame_sha256,'source_ms':r.cts_ms,'system_ms':r.system_ms,
         'receive_ms':r.receive_ms,'apply_ms':r.apply_ms,'decision_ms':actual}
 
@@ -145,8 +149,8 @@ def live_batch_scope(capture,scope,pairs,seeds,candidates,actual):
         and _live_arm_allowed(scope,scope.nominal_ms) and capture.healthy() and _SCOPE.get() is None
         and type(pairs) is dict and set(pairs)==set(capture.priority)
         and all(pair[0] is capture.streams[sym].source for sym,pair in pairs.items()),'PB_LIVE_CAPTURE_SCOPE')
-    from alfa_jit_live_transport import _depth
-    _need(all(seeds[sym]==scope.broker.receipt('B',_depth(sym),actual) for sym in pairs),'PB_BROKER_SEED_BINDING')
+    from alfa_jit_live_transport import _pb_seed
+    _need(all(seeds[sym]==scope.broker.receipt('B',_pb_seed(sym),actual) for sym in pairs),'PB_BROKER_SEED_BINDING')
     batch=Batch(_AUTH,pairs,seeds,candidates,capture.priority,actual,capture=capture)
     token=_SCOPE.set(batch)
     try:yield batch
@@ -168,12 +172,12 @@ def bind_native_context(batch):
 
 
 def live_seed_matches(scope,record,sym,actual):
-    from alfa_jit_live_transport import _depth
+    from alfa_jit_live_transport import _pb_seed
     batch=_SCOPE.get()
     try:
         return (type(batch) is Batch and batch.capture is not None and batch.capture.scope is scope
             and batch.actual==actual and batch.validate(sym,record)
-            and record['seed_receipt_sha256']==_hash(scope.broker.receipt('B',_depth(sym),actual)))
+            and record['seed_receipt_sha256']==_hash(scope.broker.receipt('B',_pb_seed(sym),actual)))
     except (KeyError,TypeError,ValueError,RuntimeError):return False
 
 

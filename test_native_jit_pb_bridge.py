@@ -187,6 +187,56 @@ class BoundedPBAcquisitionTests(unittest.TestCase):
                 stream._consume(pb_frame(sym,5,nominal+190),nominal+195)
         self.assertTrue(stream.source._book.dead)
 
+    def test_stale_full_initializer_requires_new_exact_engine_book(self):
+        from alfa_jit_live_transport import _BufferedPBStream,_pb_seed,_depth
+        from test_native_jit_depth import NOW
+        sym='SOL_USDT';c={'symbol':sym,'tick':.01,'contract_spec':{'contractSize':1.,'volUnit':1.,'minVol':1.}}
+        seed={'url':_pb_seed(sym),'payload':seed_payload(sym,99.99,100.,.01,NOW-3500,n=1000),
+            'wire_ms':NOW+120,'receive_ms':NOW+200}
+        seed['payload']['data']['version']=2
+        # The original small REST seed cannot relax its freshness threshold.
+        small=deepcopy(seed);small['url']=_depth(sym)
+        with patch('alfa_jit_live_transport._wall',return_value=NOW+210):
+            with self.assertRaisesRegex(ValueError,'SEED_CLOCK'):_BufferedPBStream(sym,c,100.).attach(small)
+        stream=_BufferedPBStream(sym,c,100.)
+        stream._consume(pb_frame(sym,2,NOW-3400),NOW+160)
+        stream._consume(pb_frame(sym,3,NOW+161,bids=(('99.99','10000',82),)),NOW+170)
+        with patch('alfa_jit_live_transport._wall',return_value=NOW+210):stream.attach(seed)
+        with self.assertRaisesRegex(ValueError,'NO_POSTSEED_ENGINE_BOOK'):
+            stream.source.observe(decision_ms=NOW+211)
+        with patch('alfa_jit_live_transport._wall',return_value=NOW+230):
+            stream._consume(pb_frame(sym,4,NOW+220,bids=(('99.99','10000',83),)),NOW+225)
+        r=stream.source.observe(decision_ms=NOW+240)
+        self.assertEqual((r.seed_version,r.version,r.receive_ms,r.cts_ms),(2,4,NOW+225,NOW+220))
+        self.assertEqual(len(r.bids),1000)
+        self.assertEqual(r.bid_counts[0][1],83)
+        with self.assertRaisesRegex(ValueError,'RECEIPT_NOT_CURRENT'):
+            stream.source.require_current(r,decision_ms=NOW+2221)
+        # No missing version, malformed lattice/count, or unknown top ten.
+        for reason,mutate in (
+            ('SEED_FULL_TOP10_UNKNOWN',lambda p:p['data'].__setitem__('asks',p['data']['asks'][:9])),
+            ('BAD_LEVEL',lambda p:p['data']['bids'][0].__setitem__(2,0)),
+            ('SEED_CLOCK',lambda p:p['data'].__setitem__('timestamp',NOW+201))):
+            bad=deepcopy(seed);mutate(bad['payload'])
+            with patch('alfa_jit_live_transport._wall',return_value=NOW+210):
+                with self.assertRaisesRegex(ValueError,reason):_BufferedPBStream(sym,c,100.).attach(bad)
+        gap=_BufferedPBStream(sym,c,100.);gap._consume(pb_frame(sym,4,NOW+161),NOW+170)
+        with patch('alfa_jit_live_transport._wall',return_value=NOW+210):
+            with self.assertRaisesRegex(ValueError,'VERSION_GAP_OR_CLOCK'):gap.attach(seed)
+        self.assertIsNone(gap.source)
+        stale=_BufferedPBStream(sym,c,100.)
+        with patch('alfa_jit_live_transport._wall',return_value=NOW+210):stale.attach(seed)
+        with patch('alfa_jit_live_transport._wall',return_value=NOW+230):
+            stale._consume(pb_frame(sym,3,NOW-3000),NOW+225)
+        with self.assertRaisesRegex(ValueError,'STALE'):stale.source.observe(decision_ms=NOW+240)
+        unknown=_BufferedPBStream(sym,c,100.)
+        with patch('alfa_jit_live_transport._wall',return_value=NOW+210):unknown.attach(seed)
+        # Missing CTS, no invented engine clock.
+        missing=field(1,sym)+field(2,'push.depth')+field(3,NOW+221)+field(2016,field(3,3)+field(4,3))
+        with patch('alfa_jit_live_transport._wall',return_value=NOW+230):
+            with self.assertRaisesRegex(ValueError,'CLOCK_VERSION'):unknown._consume(missing,NOW+225)
+        self.assertTrue(unknown.source._book.dead)
+
     def test_overlap_or_duplicate_after_seed_fails_no_rebase(self):
         from alfa_jit_live_transport import _BufferedPBStream,Hold
         from test_native_jit_depth import NOW
@@ -216,23 +266,34 @@ class BoundedPBAcquisitionTests(unittest.TestCase):
                 thread=SimpleNamespace(is_alive=lambda:True)) for sym in cap.priority}
             return b,f,cap
         b,f,cap=ready();before=len(f.calls)
+        f.override[tr._pb_seed(LTC)]=seed_payload(LTC,42,43,.01,T-3500,n=1000)
         with patch('alfa_jit_live_transport._wall',return_value=T),patch('time.monotonic',return_value=10.):
-            b.fetch('B',tr._depth(LTC),pb_guard=cap)
-            with self.assertRaisesRegex(tr.Hold,'DUPLICATE_ATTEMPT'):b.fetch('B',tr._depth(LTC),pb_guard=cap)
+            b.fetch('B',tr._pb_seed(LTC),pb_guard=cap)
+            with self.assertRaisesRegex(tr.Hold,'DUPLICATE_ATTEMPT'):b.fetch('B',tr._pb_seed(LTC),pb_guard=cap)
         self.assertEqual(len(f.calls),before+1)
+        self.assertEqual(b.receipt('B',tr._pb_seed(LTC))['source_ms'],T-3500)
+        with self.assertRaisesRegex(tr.Hold,'DUPLICATE_ATTEMPT'):b.fetch('B',tr._depth(LTC))
+        b,f,cap=ready()
+        with self.assertRaisesRegex(tr.Hold,'PB_INITIALIZER_GUARD_SCOPE'):b.fetch('B',tr._pb_seed(LTC))
+        with self.assertRaisesRegex(tr.Hold,'OUT_OF_SCOPE'):b.fetch('A',tr._pb_seed(LTC))
+        f.override[tr._pb_seed(LTC)]={'success':False,'code':429}
+        with patch('alfa_jit_live_transport._wall',return_value=T),patch('time.monotonic',return_value=10.):
+            with self.assertRaisesRegex(tr.Hold,'API_429'):b.fetch('B',tr._pb_seed(LTC),pb_guard=cap)
+            with self.assertRaisesRegex(tr.Hold,'STOPPED_API_429'):b.fetch('B',tr._pb_seed(SOL),pb_guard=cap)
+        self.assertGreaterEqual(b.cooldown_until,25.)
         b,f,cap=ready();before=len(f.calls);clock=[10.]
         b.pace=lambda:clock.__setitem__(0,12.)
         with patch('alfa_jit_live_transport._wall',return_value=T),patch('time.monotonic',side_effect=lambda:clock[0]):
-            with self.assertRaisesRegex(tr.Hold,'PB_GLOBAL_SOURCE_STOP'):b.fetch('B',tr._depth(LTC),pb_guard=cap)
+            with self.assertRaisesRegex(tr.Hold,'PB_GLOBAL_SOURCE_STOP'):b.fetch('B',tr._pb_seed(LTC),pb_guard=cap)
         self.assertEqual(len(f.calls),before)
-        self.assertNotIn(('B',tr._depth(LTC)),b.ledger)
+        self.assertNotIn(('B',tr._pb_seed(LTC)),b.ledger)
         # An error on the first stream must stop even the other symbol's
         # otherwise valid seed before existing limiter or physical wire.
         b,f,cap=ready();before=len(f.calls);cap.streams[LTC].error='WS_CLOSED'
         with patch('alfa_jit_live_transport._wall',return_value=T),patch('time.monotonic',return_value=10.):
-            with self.assertRaisesRegex(tr.Hold,'PB_GLOBAL_SOURCE_STOP'):b.fetch('B',tr._depth(SOL),pb_guard=cap)
+            with self.assertRaisesRegex(tr.Hold,'PB_GLOBAL_SOURCE_STOP'):b.fetch('B',tr._pb_seed(SOL),pb_guard=cap)
         self.assertEqual(len(f.calls),before)
-        self.assertNotIn(('B',tr._depth(SOL)),b.ledger)
+        self.assertNotIn(('B',tr._pb_seed(SOL)),b.ledger)
 
     def test_actual_send_latch_race_no_queued_send_after_failure(self):
         from alfa_jit_live_transport import _AtomicSendLatch,Hold
