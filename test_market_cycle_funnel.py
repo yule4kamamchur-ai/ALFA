@@ -69,6 +69,47 @@ class TestMarketCycleFunnel(unittest.TestCase):
         self.assertEqual(opts[5]['final_admission_status'],'REJECTED')
         self.assertEqual(opts[4]['final_admission_status'],'NOT_EVALUATED')
 
+    def test_preview_pass_joint_exact_stage_and_fixed_reason(self):
+        a=md.MarketCycle(NOW)
+        stages=md.PREVIEW_JOINT_STAGES
+        reasons=('ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN','ADMISSION_UNAVAILABLE',
+            'SIGNAL_GATE_FILTER','BTC_PRESSURE_FILTER','ALFA_WEAK_ROUTE_PAPER_V1',
+            'ALFA_PRIMARY_GROSS_RR_LT_2_00','NOT_SELECTED','ADMITTED')
+        candidates=[cand(n=100+i) for i in range(len(stages))]
+        for i,c in enumerate(candidates):
+            # Membership rises one level at each stage; simulate the same
+            # native id-set contract, never reinterpret a gate.
+            depth=min(i,5)
+            pools=[{id(c)} if j<depth else set() for j in range(6)]
+            if i==7:pools[5].add(id(c))
+            reject={id(c):reasons[i]} if i==5 else {}
+            active=[{**c,'phase':'OPEN','opened_ts':NOW}] if i==7 else []
+            a.target(1,c,{'reference_money_ok':False,'money_ok':True},
+                reasons[i],pools,reject,active)
+        # money_ok without the native reference marker is NOT a funded PASS.
+        a.target(1,cand(n=200),{'money_ok':True},'NOT_ELIGIBLE',[set()]*6,{},[])
+        # Arbitrary strings cannot become public labels in the new joint map.
+        a.target(1,cand(n=201),{'reference_money_ok':True,'money_ok':True},
+            'PRIVATE_SIGNAL_987654321',[set()]*6,{},[])
+        row=a.report()['by_raw_and_target_order']['MARKET']
+        joint=row['funded_preview_pass_joint']
+        self.assertEqual(row['funded_preview']['FUNDED_PREVIEW_PASS'],9)
+        self.assertEqual(joint['observations'],9)
+        self.assertEqual(joint['expected_funded_preview_pass'],9)
+        self.assertEqual(joint['unknown_reason_observations'],1)
+        self.assertEqual(joint['status'],'UNKNOWN_REASON_PRESENT')
+        self.assertEqual(joint['version'],md.PREVIEW_JOINT_VERSION)
+        expected={stage:{reason:1} for stage,reason in zip(stages,reasons)}
+        expected['PRE_FINAL_NOT_ELIGIBLE']['UNKNOWN_REASON']=1
+        self.assertEqual(joint['by_stage_and_reason'],expected)
+        self.assertNotIn('PRIVATE_SIGNAL',json.dumps(joint))
+        self.assertNotIn('SOL_USDT',json.dumps(joint))
+        self.assertEqual(row['native_selected_receipts'],{'MARKET_OPEN_CONFIRMED':1})
+        self.assertEqual(row['final_rejection_reasons'],{'ALFA_PRIMARY_GROSS_RR_LT_2_00':1})
+        self.assertEqual(a.report()['by_raw_and_target_order']['LIMIT']['funded_preview_pass_joint']['observations'],0)
+        a.errors=1
+        self.assertEqual(a.report()['by_raw_and_target_order']['MARKET']['funded_preview_pass_joint']['status'],'INCOMPLETE')
+
     def test_primary_observer_off_preserves_legacy_audit_and_options(self):
         new,newopts=exercise(True);old,oldopts=exercise(False)
         self.assertNotIn('market_limit_funnel',old)
