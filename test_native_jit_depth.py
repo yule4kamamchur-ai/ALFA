@@ -366,7 +366,20 @@ class NativeDepthJITTests(unittest.TestCase):
             h.issue(c,m,hr,nominal,c[h.SOURCE])
             self.assertTrue(h.live_verified(c))
             original=deepcopy(c)
+            # Two distinct frozen candidate identities on the SAME existing
+            # causal price-path fixture, not two market events or new data.
+            c2=deepcopy(c);c2.update(signal_id='second-fixture',signal_event_key='second-event')
+            c2['primary_target_frozen']=[c2[k] for k in h.FIELDS]
+            h.issue(c2,m,hr,nominal,c2[h.SOURCE]);self.assertTrue(h.live_verified(c2))
             with patch('time.time_ns',return_value=actual*1000000):
+                with native._open_t1_target_siblings([c,c2],nominal,actual) as two:
+                    self.assertEqual(len(two),2)
+                    self.assertTrue(all(h.live_verified(v) for v in two))
+                    self.assertNotEqual(two[0][h.DIGEST],two[1][h.DIGEST])
+                    self.assertEqual([v[h.PROOF]['source'] for v in two],[c[h.PROOF]['source'],c2[h.PROOF]['source']])
+                self.assertTrue(h.live_verified(c));self.assertTrue(h.live_verified(c2))
+                with self.assertRaises(ValueError):
+                    with native._open_t1_target_siblings([c,{**c2,'tp':102.01}],nominal,actual):pass
                 with native.open_t1_size_fixture(b,c,actual,fixture_transport=native.FrozenFixtureTransport({})) as (c1,b1,r):
                     self.assertTrue(h.live_verified(c1))
                     self.assertEqual(c1[h.PROOF]['asof_ms'],actual)

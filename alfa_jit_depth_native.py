@@ -479,59 +479,59 @@ class FixturePrimaryContinuation:
             report['native_postflow_ranked_count']=len(ranked)
             keys=('symbol','signal_event_key','signal_id','side','entry','stop','tp','order_type','v167_route','model_schema')
             report['native_postflow_ranked_sha256']=_book_digest([[c.get(k) for k in keys] for c in ranked])
+            report['native_rank_economics_sha256']=_book_digest([{
+                'identity':[c.get(k) for k in keys],'rank':list(p.quality_rank(c)),
+                'expected':c.get('v167_expected'),'funded_preview':c.get('sizing'),
+                'origin':c.get('primary_target_origin'),'frozen':c.get('primary_target_frozen'),
+                'ALT_source':(c.get(h.PROOF) or {}).get('source'),
+                'cost_fields':{k:c.get(k) for k in ('fee_rate','slippage_rate','entry_fee_rate','exit_fee_rate','entry_slip_rate','exit_slip_rate','spread_cost_rate','funding_rate')},
+                'liquidation_mark':c.get('liquidation_mark'),'liquidation_metadata':c.get('liquidation_metadata')}
+                for c in ranked])
+            report['native_t1_ALT_proof_sha256']=[c.get(h.DIGEST) for c in ranked if c.get('primary_target_origin')=='ALTERNATIVE_BASE']
             if not ranked:return report
-            if live is not None:
-                # Live-native source gates ran on the owned t0 management copy.
-                # Current evidence does not release the actual live portfolio
-                # and creation-clock path. Never call a fixture-only creator.
-                report.update(status='HOLD_LIVE_T1_NATIVE_PORTFOLIO_AND_CREATION_CLOCK');return report
             if ranked[0]['symbol'] not in priority:
                 report.update(status='HOLD_T1_FINAL_PRIORITY_CHANGED');return report
-            # Even in a detached diagnostic clone, never approve two rows
-            # without sequential native portfolio reservation. Current
-            # source witnesses do not establish live funding/volume or
-            # actual lifecycle at t1. One *frozen-input* funded check is
-            # permitted; it is never a native admission/order receipt.
-            pick=ranked[0]
-            if pick.get('primary_target_origin')=='ALTERNATIVE_BASE':
-                report.update(status='HOLD_T1_ALT_FINAL_SCOPE_REBIND_REQUIRED');return report
+            # One actual native funded/second-size boundary diagnostic. No
+            # second candidate without actual sequential native reservation.
+            pick=ranked[0];raw=depth_receipts[pick['symbol']]
+            gate_token=None
+            if live is not None:
+                source=(funding_receipts or {}).get(pick['symbol'])
+                if _native_funding_witness(pick,source,raw,nominal,actual_ms)['status']!='FUNDING_SOURCE_PARITY_ONLY':
+                    report.update(status='HOLD_LIVE_T1_FUNDING_SOURCE_UNVERIFIED');return report
+                if p.positions(owned):
+                    report.update(status='HOLD_LIVE_T1_ACTIVE_PORTFOLIO_UNVERIFIED');return report
+                gate_token=_LIVE_T1_GATE_SCOPE.set({'arm':live,'actual_ms':actual_ms,
+                    'candidate_sha256':_identity_digest(pick),'book_sha256':_book_digest(owned),
+                    'depth_sha256':_book_digest(raw),'funding_receipt':json.dumps(source,sort_keys=True,separators=(',',':'),allow_nan=False)})
             try:
-                with open_t1_size_fixture(owned,pick,actual_ms,fixture_transport=self._fixture_transport) as (c1,b1,receipt):
-                    if not receipt['t1_sizing_clock_known']:
+                with _open_t1_funded_scope(owned,pick,nominal,actual_ms,live_scope=live) as (c1,b1,size_ok):
+                    if not size_ok:
                         report.update(status='HOLD_T1_PORTFOLIO_OR_QUOTE_CLOCK_UNKNOWN');return report
-                    rejection={}
-                    raw=(depth_receipts or {}).get(pick['symbol'])
-                    if raw is not None:
-                        if not _native_depth_flow_receipt_matches(raw,flow[pick['symbol']],pick['symbol'],actual_ms):
-                            report.update(status='HOLD_T1_RECEIPT_FLOW_IDENTITY_CHANGED');return report
-                        boundary=evaluate_native_creation_boundary_fixture(c1,b1,actual_ms,raw)
-                        report['native_creation_boundary']=boundary['boundary']
-                        funded=boundary['funded']
-                    else:
-                        funded=p._native_funded_admission_check(c1,b1,None,actual_ms,diag,rejection,decision_asof_ms=actual_ms)
+                    if not _native_depth_flow_receipt_matches(raw,flow[pick['symbol']],pick['symbol'],actual_ms):
+                        report.update(status='HOLD_T1_RECEIPT_FLOW_IDENTITY_CHANGED');return report
+                    boundary=evaluate_native_creation_boundary_fixture(c1,b1,actual_ms,raw)
+                    report['native_creation_boundary']=boundary['boundary']
+                    funded=boundary['funded']
                     fields=('contracts','portfolio_reserved_risk_usd','v168_net_tp_usd','v168_net_rr_usd','v168_leverage','v168_reserved_margin_usd')
-                    report['native_funded_check']={'status':'FROZEN_INPUTS_PASS_NOT_ADMISSION' if funded else 'FROZEN_INPUTS_REJECTED',
-                        'sizing':{k:funded.get(k) for k in fields} if funded else None,'rejection_reason':c1.get('alpha_execution_reason')}
-            except ValueError:
+                    report['native_funded_check']={'status':'NATIVE_FUNDED_DIAGNOSTIC_NOT_ADMISSION' if funded else 'NATIVE_FUNDED_REJECTED',
+                        'sizing':{k:funded.get(k) for k in fields} if funded else None,
+                        'full_sizing_sha256':_book_digest(funded) if funded else None,
+                        'native_final_rejection':boundary.get('rejections'),
+                        'rejection_reason':c1.get('alpha_execution_reason')}
+                    if live is not None:report.update(status='HOLD_LIVE_T1_NATIVE_CREATION_RELEASE')
+            except (ValueError,TypeError,RuntimeError,KeyError):
                 report.update(status='HOLD_T1_FUNDED_SCOPE_UNKNOWN')
+            finally:
+                if gate_token is not None:_LIVE_T1_GATE_SCOPE.reset(gate_token)
             if len(ranked)>1:report['unverified'].append('sequential_native_reservation')
             return report
-        alt=[c for c in eligible if c.get('primary_target_origin')=='ALTERNATIVE_BASE']
-        if alt:
-            if live is not None:
-                report.update(status='HOLD_LIVE_T1_ALT_SIBLING_SCOPE');return report
-            if len(eligible)!=1:
-                report.update(status='HOLD_T1_MULTI_ALT_SCOPE_UNVERIFIED');return report
-            try:
-                with open_t1_size_fixture(b,eligible[0],actual_ms,fixture_transport=self._fixture_transport) as (c1,b1,receipt):
-                    report['t1_ALT_proof_sha256']=receipt['t1_ALT_proof_sha256']
-                    return filters([c1],b1,eligible)
-            except ValueError:
-                report.update(status='HOLD_T1_ALT_PROOF_UNAVAILABLE');return report
-        if any(c.get('primary_target_origin') not in ('NATIVE_BASE','NATIVE_DETECTOR') for c in eligible):
-            report.update(status='HOLD_T1_TARGET_ORIGIN_UNKNOWN');return report
-        with h.cycle(actual_ms,[],False):
-            return filters(eligible,b,eligible)
+        try:
+            with _open_t1_target_siblings(eligible,nominal,actual_ms) as candidates:
+                report['t1_ALT_sibling_count']=sum(c.get('primary_target_origin')=='ALTERNATIVE_BASE' for c in candidates)
+                return filters(candidates,b,eligible)
+        except ValueError:
+            report.update(status='HOLD_T1_ALT_OR_TARGET_PROOF_UNAVAILABLE');return report
 
     def resume(self,flow):
         if self._live_scope is not None:raise ValueError('Live t1 cannot resume a nominal t0 fixed fixture')
@@ -759,20 +759,89 @@ def _t1_sizing_allowed(book,decision_ms,candidate):
     scope=_T1_SIZE_SCOPE.get()
     try:
         return bool(scope and id(book)==scope['book_id'] and book.get('_v168_asof')==scope['nominal_ms']
-                    and type(decision_ms) is int and decision_ms==scope['actual_ms']==time.time_ns()//1000000
+                    and type(decision_ms) is int and decision_ms==scope['actual_ms'] and _t1_clock_allowed(scope,decision_ms)
                     and scope['size_clock_known'] and _book_digest(book)==scope['book_sha256']
                     and _identity_digest(candidate)==scope['candidate_sha256'])
     except (ValueError,TypeError,OverflowError):return False
 
 
 @contextmanager
-def open_t1_size_fixture(book,candidate,actual_ms,*,fixture_transport):
-    """Sibling t1 ALT proof and native funded sizing ONLY on detached copies.
+def _open_t1_target_siblings(candidates,nominal,actual_ms):
+    """Reissue only actual live-verified t0 ALT BASE proof sources at t1."""
+    import alfa_primary_alt_horizon as h
+    owned=deepcopy(candidates);sources=[];ready={}
+    for original,c in zip(candidates,owned):
+        if c.get('primary_target_frozen')!=[c.get(k) for k in h.FIELDS]:
+            raise ValueError('Native t1 frozen target identity changed')
+        origin=c.get('primary_target_origin')
+        if origin=='ALTERNATIVE_BASE':
+            if not h.live_verified(original) or original[h.PROOF]['asof_ms']!=nominal:
+                raise ValueError('Native t0 ALT proof not live verified')
+            proof=deepcopy(original[h.PROOF]);sym=c['symbol'];clock=proof['input_ready_ms']
+            if sym in ready and ready[sym]!=clock:raise ValueError('ALT input clock mismatch')
+            ready[sym]=clock;sources.append((c,proof))
+            c.pop(h.PROOF,None);c.pop(h.DIGEST,None)
+        elif origin in ('NATIVE_BASE','NATIVE_DETECTOR'):
+            if h.PROOF in c or h.DIGEST in c:raise ValueError('Unexpected ALT proof on native target')
+        else:raise ValueError('Native t1 target origin unavailable')
+    rows=[{'symbol':sym,h.READY:stamp} for sym,stamp in ready.items()]
+    with h.cycle(actual_ms,rows,bool(sources)):
+        for c,proof in sources:
+            h.issue(c,proof['closed_m15'],proof['closed_h1'],actual_ms,proof['source'])
+            if (not h.live_verified(c) or c[h.PROOF]['source']!=proof['source']
+                or c[h.PROOF]['frozen']!=proof['frozen']):
+                raise ValueError('Native sibling t1 proof not causally reissued')
+        yield owned
 
-    This intentionally does not resume admission: full native V171/flow/BTC/
-    pilot/rank and funding boundary are not proved by this sub-scope. Original
-    t0 candidate, proof audit, managed book, quote clocks and history stay exact.
+
+_LIVE_T1_GATE_SCOPE=ContextVar('alfa_native_live_t1_gate_scope',default=None)
+
+
+def _t1_clock_allowed(scope,actual_ms):
+    now=time.time_ns()//1000000
+    live=scope.get('live_scope')
+    if live is None:return actual_ms==now
+    from alfa_jit_live_adapter import _live_arm_allowed
+    return (_live_arm_allowed(live,scope['nominal_ms']) and
+        0<=now-actual_ms<=2000 and now//60000==actual_ms//60000)
+
+
+@contextmanager
+def _open_t1_funded_scope(book,candidate,nominal,actual_ms,*,live_scope=None):
+    """Native funded check on owned candidate whose t1 target scope is live.
+
+    A real sealed-arm diagnostic may only use its actual downstream gate
+    receipt and a flat primary portfolio invariant at both captured clocks.
+    This is not a production lifecycle, executable-volume or order release.
     """
+    import mexc_profit_v168 as p
+    import alfa_primary_alt_horizon as h
+    if _T1_SIZE_SCOPE.get() is not None:raise ValueError('Nested native t1 funded scope')
+    if candidate.get('primary_target_frozen')!=[candidate.get(k) for k in h.FIELDS]:
+        raise ValueError('Native t1 target geometry changed')
+    if candidate.get('primary_target_origin')=='ALTERNATIVE_BASE' and not h.live_verified(candidate):
+        raise ValueError('Native t1 ALT proof unavailable')
+    c=deepcopy(candidate);b=deepcopy(book)
+    quote=c.get('quote_ts');known=c.get('signal_known_ts')
+    common=(type(quote) is int and type(known) is int and 0<quote<=nominal and actual_ms-quote<=60000
+        and 0<known<=nominal and not p.is_quiet_hours(nominal) and not p.is_quiet_hours(actual_ms) and not p.positions(b))
+    if live_scope is None:
+        size_ok=common and not b.get('v168_probes') and not (b.get('v178_pairs') or {}).get('active')
+    else:
+        gate=_LIVE_T1_GATE_SCOPE.get()
+        size_ok=bool(common and gate and gate['arm'] is live_scope and gate['actual_ms']==actual_ms
+            and gate['candidate_sha256']==_identity_digest(candidate) and gate['book_sha256']==_book_digest(book)
+            and p.reservations(b,nominal)==p.reservations(b,actual_ms)
+            and p.risk_slots(b,nominal)==p.risk_slots(b,actual_ms))
+    token=_T1_SIZE_SCOPE.set({'book_id':id(b),'nominal_ms':nominal,'actual_ms':actual_ms,
+        'candidate_sha256':_identity_digest(c),'book_sha256':_book_digest(b),'size_clock_known':size_ok,'live_scope':live_scope})
+    try:yield c,b,size_ok
+    finally:_T1_SIZE_SCOPE.reset(token)
+
+
+@contextmanager
+def open_t1_size_fixture(book,candidate,actual_ms,*,fixture_transport):
+    """Sibling t1 ALT proof and native funded sizing only on detached fixture."""
     import mexc_profit_v168 as p
     import alfa_primary_alt_horizon as h
     nominal=book.get('_v168_asof')
@@ -782,37 +851,8 @@ def open_t1_size_fixture(book,candidate,actual_ms,*,fixture_transport):
         or not p._primary_budget_enabled() or p.candidate_v2.enabled()
         or p.market_receipts.current() is not None or p.independent_shadow._FEED.get() is not None):
         raise ValueError('Native t1 proof/sizing fixture clock or scope unavailable')
-    c=deepcopy(candidate);b=deepcopy(book)
-    if c.get('primary_target_frozen')!=[c.get(k) for k in h.FIELDS]:
-        raise ValueError('Native t1 frozen target identity changed')
-    origin=c.get('primary_target_origin')
-    if origin=='ALTERNATIVE_BASE':
-        # Require actual issued t0 proof before nesting a distinct t1 scope.
-        if not h.live_verified(candidate) or candidate[h.PROOF]['asof_ms']!=nominal:
-            raise ValueError('Native t0 ALT proof not live verified')
-        old_proof=deepcopy(candidate[h.PROOF])
-        source=old_proof['source'];m15=old_proof['closed_m15'];h1=old_proof['closed_h1']
-        ready=old_proof['input_ready_ms']
-        c.pop(h.PROOF,None);c.pop(h.DIGEST,None)
-        rows=[{'symbol':c['symbol'],h.READY:ready}]
-    elif origin in ('NATIVE_BASE','NATIVE_DETECTOR'):
-        if h.PROOF in c or h.DIGEST in c:raise ValueError('Unexpected ALT proof on native target')
-        old_proof=None;rows=[]
-    else:raise ValueError('Native t1 target origin unavailable')
-    with h.cycle(actual_ms,rows,old_proof is not None):
-        if old_proof is not None:
-            h.issue(c,m15,h1,actual_ms,source)
-            if not h.live_verified(c) or c[h.PROOF]['source']!=source or c[h.PROOF]['frozen']!=old_proof['frozen']:
-                raise ValueError('Native sibling t1 proof not causally reissued')
-        quote=c.get('quote_ts');known=c.get('signal_known_ts')
-        # Native managed-state equivalence at changed wall time has not been
-        # established for active positions/probes/pairs; refuse t1 size there.
-        size_ok=(type(quote) is int and type(known) is int and 0<quote<=nominal and actual_ms-quote<=60000 and 0<known<=nominal
-            and not p.is_quiet_hours(nominal) and not p.is_quiet_hours(actual_ms)
-            and not p.positions(b) and not b.get('v168_probes') and not (b.get('v178_pairs') or {}).get('active'))
-        token=_T1_SIZE_SCOPE.set({'book_id':id(b),'nominal_ms':nominal,'actual_ms':actual_ms,
-                                  'candidate_sha256':_identity_digest(c),'book_sha256':_book_digest(b),'size_clock_known':size_ok})
-        try:
+    with _open_t1_target_siblings([candidate],nominal,actual_ms) as rows:
+        with _open_t1_funded_scope(book,rows[0],nominal,actual_ms) as (c,b,size_ok):
             receipt={'status':'T1_SIBLING_PROOF_AND_NATIVE_SIZE_ONLY_HOLD_FULL_GATES',
                      'management_asof_ms':nominal,'decision_asof_ms':actual_ms,
                      'native_admission':None,'t1_sizing_clock_known':size_ok,
@@ -820,7 +860,6 @@ def open_t1_size_fixture(book,candidate,actual_ms,*,fixture_transport):
                      'unverified':['actual_funding_boundary','native_V171_and_final_rank','complete_native_flow_BTC_pilot_recheck',
                                    'actual_final_creation_clock','active_management_at_distinct_clocks']}
             yield c,b,receipt
-        finally:_T1_SIZE_SCOPE.reset(token)
 
 
 _T1_CREATION_SCOPE=ContextVar('alfa_native_t1_creation_fixture',default=None)
@@ -862,7 +901,7 @@ def _t1_creation_boundary(book,candidate,actual_ms):
     scope['boundary']=report
     now=time.time_ns()//1000000
     report['placement_clock_ms']=now
-    if (now!=actual_ms or not _t1_creation_size_allowed(book,candidate,scope['cap'],actual_ms)
+    if (not _t1_clock_allowed(_T1_SIZE_SCOPE.get() or {},actual_ms) or not _t1_creation_size_allowed(book,candidate,scope['cap'],actual_ms)
         or _book_digest(candidate.get('sizing'))!=scope['funded_sha256']):
         report.update(status='HOLD_T1_NATIVE_RESIZE_OR_CLOCK_CHANGED');return False
     report['native_second_size_matches']=True
@@ -879,6 +918,11 @@ def _t1_creation_boundary(book,candidate,actual_ms):
         if age is None or not age['fresh']:
             report.update(status='HOLD_T1_CREATION_DEPTH_STALE_OR_UNKNOWN',depth_age_ms=age);return False
         report['depth_age_ms']=age
+        if scope.get('funding_receipt') is not None:
+            funding=_native_funding_witness(candidate,json.loads(scope['funding_receipt']),frozen,_T1_SIZE_SCOPE.get()['nominal_ms'],now)
+            report['funding_source_check']=funding
+            if funding['status']!='FUNDING_SOURCE_PARITY_ONLY':
+                report.update(status='HOLD_T1_CREATION_FUNDING_SOURCE_CHANGED');return False
         if (bid[0],ask[0])!=(depth._num(candidate['bid']),depth._num(candidate['ask'])):
             report.update(status='HOLD_T1_CREATION_BBO_REBUILD_REQUIRED');return False
         quantity=ask[1] if candidate['side']==1 else bid[1]
@@ -907,6 +951,9 @@ def evaluate_native_creation_boundary_fixture(candidate,book,actual_ms,depth_rec
         or p.positions(book)):
         raise ValueError('Missing exact detached t1 financial scope')
     frozen=json.dumps(depth_receipt,sort_keys=True,separators=(',',':'),allow_nan=False)
+    live=_T1_SIZE_SCOPE.get().get('live_scope');gate=_LIVE_T1_GATE_SCOPE.get()
+    if live is not None and (not gate or gate['arm'] is not live or gate['depth_sha256']!=_book_digest(depth_receipt)):
+        raise ValueError('Live native boundary source receipt mismatch')
     diag={candidate['symbol']:{'entry_routes':{}}};rejects={}
     funded=p._native_funded_admission_check(candidate,book,None,actual_ms,diag,rejects,decision_asof_ms=actual_ms)
     if funded is None:
@@ -916,7 +963,8 @@ def evaluate_native_creation_boundary_fixture(candidate,book,actual_ms,depth_rec
     size_scope=_T1_SIZE_SCOPE.get()
     token=_T1_SIZE_SCOPE.set({**size_scope,'candidate_sha256':_identity_digest(candidate),'book_sha256':_book_digest(book)})
     scope={'book_id':id(book),'candidate_id':id(candidate),'cap':deepcopy(cap),'cap_sha256':_book_digest(cap),
-        'depth_receipt':frozen,'funded_sha256':_book_digest(funded),'boundary':None}
+        'depth_receipt':frozen,'funded_sha256':_book_digest(funded),'boundary':None,
+        'funding_receipt':gate['funding_receipt'] if live is not None else None}
     create_token=_T1_CREATION_SCOPE.set(scope)
     try:
         result=sc._advance_single_slot(p.slot(candidate['symbol']),sc._slot_group(candidate['cluster']),

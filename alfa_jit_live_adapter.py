@@ -307,7 +307,9 @@ def run_native_pair(frame,memory,policy,plan,broker):
         ga=result_a["native_gates"];gb=result_b["native_gates"]
         if not ga.get("native_postflow_ranked_count") and not gb.get("native_postflow_ranked_count"):
             status="NOT_EVALUATED_NO_FINAL_NATIVE_CANDIDATE"
-        elif ga.get("native_postflow_ranked_sha256")!=gb.get("native_postflow_ranked_sha256"):
-            status="NO_PAIR_NATIVE_FINAL_RANK"
+        elif (ga.get("native_postflow_ranked_sha256")!=gb.get("native_postflow_ranked_sha256")
+            or ga.get("native_rank_economics_sha256")!=gb.get("native_rank_economics_sha256")
+            or (ga.get("native_funded_check") or {}).get("sizing")!=(gb.get("native_funded_check") or {}).get("sizing")):
+            status="NO_PAIR_NATIVE_FINAL_RANK_OR_ECONOMICS"
         else:status="HOLD_FULL_NATIVE_LIVE_ADMISSION_AND_PARALLEL"
     return {"status":status,"A":result_a,"B":result_b,"native_admission":None,"actual_performance":"NOT_EVALUATED"}
