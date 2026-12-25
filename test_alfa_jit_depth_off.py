@@ -109,7 +109,7 @@ class JITDepthOFF(unittest.TestCase):
         self.assertEqual((spec,fx.book,flow,late),inputs)
         self.assertEqual(out['status'],'NATIVE_REVALIDATION_REQUIRED',out)
         self.assertIsNone(out['admission'])
-        self.assertTrue(out['financial_parity'],out)
+        self.assertTrue(out['nominal_financial_parity'],out)
         self.assertEqual(out['native_checks']['baseline']['sizing'],out['native_checks']['jit']['sizing'])
         self.assertEqual(out['native_checks']['jit']['status'],'NATIVE_PARTIAL_PASS')
 

@@ -250,9 +250,11 @@ def native_partial_recheck(preflight,book,baseline_flow,late_receipt,*,last_base
             report.update(sizing=z,category_a=cat_result,gross=gross,net_rr=rr,net_tp=floor,liquidation=liq_reason,
                           liquidation_proof=proof,status='NATIVE_PARTIAL_PASS' if cat_ok and not any((gross,rr,floor,liq_reason)) and proof else 'NATIVE_PARTIAL_REJECT')
         checks.update(baseline=reports[0],jit=reports[1])
-        result['financial_parity']=bool(reports[0].get('status')==reports[1].get('status')=='NATIVE_PARTIAL_PASS' and
+        result['nominal_financial_parity']=bool(reports[0].get('status')==reports[1].get('status')=='NATIVE_PARTIAL_PASS' and
                                         reports[0]['sizing']==reports[1]['sizing'])
-        result['unverified_dependencies']=['full_rank_rebuild','BTC_pressure','alt_trend_at_actual','native_candidate_rebuild']
+        result['unverified_dependencies']=['full_rank_rebuild','BTC_pressure','alt_trend_at_actual','native_candidate_rebuild',
+            'actual_reservations_and_budget_recheck','fresh_native_mark_and_funding_source','last_closed_bar_receipt',
+            'actual_consumed_identity_and_full_target_proof','executable_size_and_fill_chronology']
         return result
     except (AttributeError,KeyError,ValueError,TypeError,ArithmeticError) as exc:
         result['status']='UNKNOWN_NATIVE_RECHECK';result['error_type']=type(exc).__name__;return result
