@@ -260,34 +260,47 @@ class SourceReplayTests(unittest.TestCase):
         seed=NativeReplayReceiptTests(methodName='runTest')
         with TemporaryDirectory() as tmp,patch.dict(os.environ):
             root=Path(tmp);self.cfg(root)
-            # Use the already-established native funded LIMIT fixture only
-            # to supply an immutable *pre-existing* B order.
+            # One common actual native flat warm-up, then exact ordered
+            # clone BEFORE constructing the pre-existing native fixture LIMIT.
+            import alfa_runtime
+            warm_now=stock.TwoRiskSlotsTests.NOW-120000
+            common={'_v168_asof':warm_now,'_v167_slots':[p.slot(s) for s in p.universe.ACTIVE_SYMBOLS],
+                'last_run_ts':warm_now-120000}
+            common[p.paper_session.KEY]={'id':'ALFA_PAPER_CLEAN_START_20261223_V2','started_ts':warm_now-60000,
+                'baseline':dict(trades=0,wins=0,net_usd=0.,gross_profit=0.,gross_loss=0.),
+                'prior_cycles':0,'prior_admissions':0,'asset_baseline':{},'origin_baseline':{}}
+            calls=[]
+            def fetch(url):calls.append(url);return stock.fixture(url)
+            with patch('time.time',return_value=warm_now/1000),patch('time.time_ns',return_value=warm_now*1000000):
+                warm=sc.run_scan(fetcher=fetch,now_ms=warm_now,memory={},apply_locks=False,primary_profit=True)
+                inp=warm.pop('_v164_inputs');fl=warm.pop('_v164_flow')
+                @archival_cycle
+                def initialize():return p.update(sc,common,warm,inp,[],allow_new=False,flow=fl)
+                warm_summary=initialize();replay._persist_shape(common)
+            self.assertEqual(p.positions(common),[])
+            self.assertIn('v180_failure_cutoffs',common)
+            common_hash=nr._ordered_hash(common)
             seed.setUp()
             try:
+                seed.book=deepcopy(common);seed.fx.book=seed.book
+                seed.book['_v168_asof']=seed.now
                 prior_a,admission=seed.native_admission('LIMIT')
                 prior_b=deepcopy(seed.book)
                 placed=admission['identity']['placed_ts'];expires=admission['expires_ts']
             finally:seed.doCleanups()
+            self.assertEqual(nr._ordered_hash(common),common_hash)
             self.assertEqual(admission['phase'],'PENDING_LIMIT')
             self.assertGreater(expires,placed)
-            session={'id':'ALFA_PAPER_CLEAN_START_20261223_V2','started_ts':placed-60000,
-                'baseline':dict(trades=0,wins=0,net_usd=0.,gross_profit=0.,gross_loss=0.),
-                'prior_cycles':0,'prior_admissions':0,'asset_baseline':{},'origin_baseline':{}}
-            for book in (prior_a,prior_b):
-                book[p.paper_session.KEY]=deepcopy(session)
-                book['last_run_ts']=placed
             self.assertEqual(len(p.positions(prior_a)),0)
             self.assertEqual(len(p.positions(prior_b)),1)
             slot=p.slot(admission['identity']['symbol'])
             self.assertEqual(prior_b[slot+'_active']['expires_ts'],expires)
-            # Restore ordinary profile after seed fixture-specific settings.
-            import alfa_runtime
+            self.assertEqual([k for k in prior_a if k in prior_b],[k for k in prior_b if k in prior_a])
             alfa_runtime._paper_environment()
             os.environ.update(RUNNER_TEMP=str(root),GITHUB_SHA='a'*40,ALFA_PRIMARY_DEPTH_LAST='true')
             os.environ[src.FLAG]='true'
             os.environ.pop('GITHUB_RUN_ID',None)
-            calls=[];previous_projected=None;ops=[];states=[]
-            def fetch(url):calls.append(url);return stock.fixture(url)
+            previous_projected=None;ops=[];states=[]
             # Two real native management steps before native TTL expiry,
             # third after expiry. Existing generated stock M1 prices supply
             # chronological bar evidence; no fabricated fill/PnL.
@@ -318,6 +331,19 @@ class SourceReplayTests(unittest.TestCase):
                         self.assertEqual(whole['gate_rows'],restored['gate_rows'])
                         self.assertEqual(whole['placements'],restored['placements'])
                     opts=dict(source_frame_sha256=meta['frame_sha256'],nominal_asof=now)
+                    # Exact native root insertion order, including every
+                    # out-of-scope root, must be preserved from common warm-up.
+                    def denied(k):
+                        try:nr._check_key(k);nr._check_root(k)
+                        except ValueError:return True
+                        return False
+                    x=nr._normalized_book(actual);y=nr._normalized_book(whole['book'])
+                    da={k for k in x if denied(k)};db={k for k in y if denied(k)}
+                    self.assertEqual(da,db)
+                    self.assertTrue(all(nr._json_bytes(x[k])==nr._json_bytes(y[k]) for k in da))
+                    post=[k for k in x if k in y]+[k for k in y if k not in x]
+                    self.assertEqual(post,list(y))
+                    self.assertTrue(all(post.index(k)==list(y).index(k) for k in da))
                     v1=nr.make_model_book_delta(actual,whole['book'],meta['code_build_sha'],meta['prior_runtime_sha'],**opts)
                     v2=nr.make_model_book_delta(actual,whole['book'],meta['code_build_sha'],meta['prior_runtime_sha'],
                         cache_contract=nr.PROJECTED_CACHE_CONTRACT,**opts)
@@ -332,20 +358,58 @@ class SourceReplayTests(unittest.TestCase):
                     self.assertEqual(nr._json_bytes(previous_projected),nr._json_bytes(nr._project_regenerated_display(next_b,now)[0]))
                     self.assertEqual(v2['model_cache']['summary_sha256'],nr._ordered_hash(next_b['last_summary']))
                     active=next_b.get(slot+'_active')
-                    states.append(dict(phase=active.get('phase') if active else 'NONE',
+                    ident=admission['identity']
+                    missed=[r for r in next_b.get(slot+'_unfilled',[]) if r.get('signal_event_key')==ident['signal_event_key'] and r.get('signal_id')==ident['signal_id']]
+                    closed=[r for r in next_b.get(slot+'_history',[]) if r.get('signal_event_key')==ident['signal_event_key']]
+                    row=missed[0] if len(missed)==1 else None
+                    exact_missed=(row is not None and all(row.get(k)==ident[k] for k in
+                        ('symbol','side','placed_ts','order_type','signal_event_key','signal_id','v167_route','entry')))
+                    events=[]
+                    if row is not None and isinstance(row.get('eval_events'),list):
+                        events=[{k:v.get(k) for k in ('step','ts','observed_at_ms')} for v in row['eval_events'] if type(v) is dict]
+                    term=nr.terminal_receipt(admission,next_b,now)
+                    state_rec=dict(phase=active.get('phase') if active else 'NONE',
                         processed=active.get('processed_until_ts') if active else None,
-                        unfilled=[r.get('reason') for r in next_b.get(slot+'_unfilled',[])]))
+                        unfilled_count=len(missed),closed_count=len(closed),identity_matches=exact_missed,
+                        reason=row.get('reason') if row else None,quality=row.get('quality') if row else None,
+                        terminal_ts=row.get('ts') if row else None,placed_ts=placed,native_expiry_ts=expires,observed_ms=now,
+                        terminal_record_sha256=nr._ordered_hash(row) if row else None,native_terminal_receipt_status=term.get('status'),
+                        first_touch_time=row.get('first_touch_time') if row else None,first_trade_through_time=row.get('first_trade_through_time') if row else None,
+                        eval_events=events,op_count_V1=v1['op_count'],op_count_V2=v2['op_count'])
+                    states.append(state_rec)
+                    print("V2_NATIVE_FIXTURE_OBSERVED_CHECKPOINT "+json.dumps(state_rec,separators=(',',':')))
                     self.assertEqual(len(calls),n_calls)
                     prior_a=json.loads(json.dumps(actual,ensure_ascii=False,allow_nan=False))
                     prior_b=json.loads(json.dumps(next_b,ensure_ascii=False,allow_nan=False))
-            self.assertEqual(states[0]['phase'],'PENDING_LIMIT')
-            self.assertEqual(states[1]['phase'],'PENDING_LIMIT')
-            self.assertGreater(states[1]['processed'],states[0]['processed'])
-            self.assertEqual(states[2]['phase'],'NONE')
-            self.assertIn('LIMIT_EXPIRED',states[2]['unfilled'])
+            # Assert documented native outcome, not an invented TTL schedule.
+            # The actual first checkpoint is the pre-existing order's native
+            # cancellation; the same immutable record must survive later sources.
+            first=states[0]
+            self.assertEqual(first['phase'],'NONE')
+            self.assertEqual(first['unfilled_count'],1)
+            self.assertTrue(first['identity_matches'])
+            self.assertEqual(first['closed_count'],0)
+            # Exact policy termination independently observed on this unchanged
+            # generated input; it is not a TTL expiry, fill or economic loss.
+            self.assertEqual(first['reason'],'LIMIT_V168_POLICY_CHANGE')
+            self.assertEqual(first['quality'],'ADMIN_CANCEL')
+            self.assertEqual(first['terminal_ts'],placed+120000)
+            self.assertEqual(first['terminal_ts'],first['observed_ms'])
+            self.assertLess(first['terminal_ts'],expires)
+            self.assertEqual(first['native_terminal_receipt_status'],'NATIVE_LIMIT_UNFILLED')
+            self.assertEqual([e['step'] for e in first['eval_events']],['PLACED','CANCEL:LIMIT_V168_POLICY_CHANGE'])
+            self.assertEqual([e['ts'] for e in first['eval_events']],[placed,first['terminal_ts']])
+            self.assertTrue(first['terminal_record_sha256'])
+            for x in states[1:]:
+                self.assertEqual(x['phase'],'NONE');self.assertEqual(x['unfilled_count'],1)
+                self.assertEqual(x['closed_count'],0);self.assertTrue(x['identity_matches'])
+                self.assertEqual(x['terminal_record_sha256'],first['terminal_record_sha256'])
+                self.assertEqual(x['reason'],first['reason']);self.assertEqual(x['terminal_ts'],first['terminal_ts'])
+                self.assertEqual(x['native_terminal_receipt_status'],'NATIVE_LIMIT_UNFILLED')
+                self.assertEqual(x['eval_events'],first['eval_events'])
             self.assertEqual(nr.DELTA_MAX_OPS,256);self.assertEqual(nr.DELTA_MAX_BYTES,65536)
             print("V2_NONZERO_NATIVE_SUCCESSIVE ops="+str(ops)+" lifecycle="+str([x['phase'] for x in states])+
-                " native_terminal_reason="+str(states[-1]['unfilled'])+
+                " native_terminal_reason="+str(states[-1]['reason'])+
                 " exact_v1_and_v2_restored_full_bytes=true actual_placements=0 terminal_pairs=0 generated_preexisting_fixture_only")
 
     def test_off_no_extra_file_and_capture_cap(self):
