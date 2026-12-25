@@ -1,0 +1,21 @@
+name: ALFA isolated lease CAS provider proof
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+permissions: {}
+jobs:
+  provider:
+    if: github.repository == 'yule4kamamchur-ai/ALFA' && github.repository_id == '1503999681' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'research/lease-cas-provider-proof-20261225' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B ops/research_lease_cas_provider_proof.py
