@@ -9,10 +9,10 @@ import test_alfa_dna_pre_cap_combined as test
 p=(HERE/"alfa_dna_ordinal3_pinned_native_slices.json").read_bytes()
 assert hashlib.sha256(p).hexdigest()=="1d22db2a7930a7a104d1e176bf1ad8963f5613f873b1a5159e0a9546d2a73af8"
 raw=(ROOT/"mexc_profit_v168.py").read_bytes()
-assert hashlib.sha256(raw).hexdigest()=="98557b4d9ba2abd8ab91c474bc5f2e2477a0c13e22a98626b28b09befe88f700"
+assert hashlib.sha256(raw).hexdigest()=="5543ef06874a9683bafb04a2f1a03fb3ce3f771b8458be4f816b8466551b2c65"
 s=raw.decode()
 a="            if use_dna and dna.asset_class(sym)=='ALT':"
-b="                market=dna.market_variant(c,series,now)"
+b="                market,mkt_why=dna.market_variant_reason(c,series,now)"
 assert s.count(a)==1 and s.count(b)==1
 i=s.index(a);j=s.index(b,i)
 # This target-source change leaves the exact generic pre-cap seam unchanged.

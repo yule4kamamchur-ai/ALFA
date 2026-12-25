@@ -10,6 +10,7 @@ import math
 import alfa_candidate_receipts_v2 as candidate_v2
 import alfa_target_origin_diagnostics as origin_diag
 import alfa_primary_alt_horizon as horizon_diag
+import alfa_market_diagnostics as market_diag
 
 _PRIVATE = ContextVar('alfa_private_decision_trace', default=None)
 VERSION = 'ALFA_DECISION_COVERAGE_1'
@@ -41,7 +42,7 @@ def _safe(fn):
     return wrapped
 
 class CycleAudit:
-    def __init__(self, now, *, origin_diagnostics=False):
+    def __init__(self, now, *, origin_diagnostics=False, market_diagnostics=False):
         self.now = now
         self.private = _PRIVATE.get()
         self.counts = Counter({k:0 for k in ('symbols','fresh_quotes','missing_fresh_quotes','trade_count_observed','trade_count_missing','executable_size_unavailable','closed_m1_observed','closed_m1_missing','raw_candidates')})
@@ -53,6 +54,18 @@ class CycleAudit:
         self.raw = []
         self.market = {}
         self.errors = 0
+        self.market_cycle = None
+        self.market_diagnostics_requested = market_diagnostics is True
+        if self.market_diagnostics_requested:
+            try:self.market_cycle = market_diag.MarketCycle(now)
+            except Exception:pass
+
+    def _market(self, method, *args):
+        if self.market_cycle is None:return None
+        try:return getattr(self.market_cycle,method)(*args)
+        except Exception:
+            self.market_cycle.errors+=1
+            return None
 
     @_safe
     def symbol(self, sym, base, series, flow):
@@ -94,9 +107,10 @@ class CycleAudit:
                     for tf,bars in zip(('M1','M5','M15','H1','H4'),series)})
 
     @_safe
-    def candidate(self, sym, route, raw):
+    def candidate(self, sym, route, raw, *, primary_route=True):
         self.counts['raw_candidates'] += 1
         idx = self.counts['raw_candidates']
+        if self.market_cycle is not None:self._market('raw',idx,sym,route,raw,primary_route)
         if self.private is not None:
             self.raw.append(dict(id=f'{self.now}:{sym}:raw:{idx}',symbol=sym,route=route,
                 geometry=_fields(raw, ('signal_id','signal_event_key','side','order_type','entry','stop','tp','status')),
@@ -106,8 +120,12 @@ class CycleAudit:
     @_safe
     def raw_result(self, idx, reason):
         self.raw_reasons[str(reason or 'UNKNOWN')] += 1
+        if self.market_cycle is not None:self._market('raw_result',idx,reason)
         if self.private is not None and idx:
             self.raw[idx-1]['result'] = str(reason or 'UNKNOWN')
+
+    def dna_variant(self, idx, entry_variants, market, reason):
+        self._market('dna_variant',idx,entry_variants,market,reason)
 
     @_safe
     def target(self, raw_id, candidate, option):
@@ -121,7 +139,7 @@ class CycleAudit:
         candidate_v2.target(candidate,self.now,raw_id)
 
     @_safe
-    def finish(self, diag, pool, available, after_gate, after_pressure, selected, *, after_pilot=None, pilot_reasons=None, final_rejections=None):
+    def finish(self, diag, pool, available, after_gate, after_pressure, selected, *, after_pilot=None, pilot_reasons=None, final_rejections=None, native_active=()):
         if after_pilot is None:after_pilot=after_pressure
         pilot_reasons=pilot_reasons or {}
         pools = [set(map(id, x)) for x in (pool,available,after_gate,after_pressure,after_pilot,selected)]
@@ -139,6 +157,7 @@ class CycleAudit:
             elif ident in pools[0]: reason='ADMISSION_UNAVAILABLE'
             else: reason=str(o.get('reason') or 'NOT_ELIGIBLE')
             outcomes[reason] += 1
+            if self.market_cycle is not None:self._market('target',raw,c,o,reason,pools,final_rejections,native_active)
             if self.target_origins is not None and len(origin_reasons)<origin_diag.MAX_ROWS+1:origin_reasons.append(reason)
             if final_rejections is not None:
                 # Published option fields are observational only, appended AFTER
@@ -160,7 +179,7 @@ class CycleAudit:
             self.private.append(dict(version=VERSION,asof_ts=self.now,market=self.market,
                 raw_candidates=self.raw,targets=detail,route_results={sym:dict(d.get('entry_routes') or {}) for sym,d in diag.items()}))
             candidate_v2.finish(self.targets,detail,self.private,pools)
-        return dict(version=VERSION,asof_ts=self.now,status='INCOMPLETE' if self.errors else 'OBSERVED',
+        result = dict(version=VERSION,asof_ts=self.now,status='INCOMPLETE' if self.errors else 'OBSERVED',
             **dict(self.counts),route_status_counts=dict(route_counts),raw_dispositions=dict(self.raw_reasons),
             target_count=len(self.targets),target_outcomes=dict(outcomes),pool_count=len(pool),
             **({'alt_origin_audit':(dict(version=origin_diag.VERSION,status='INCOMPLETE',reason='PARENT_AUDIT_INCOMPLETE') if self.errors else
@@ -174,3 +193,9 @@ class CycleAudit:
             trade_count_missing_reasons=dict(self.trade_count_missing_reasons),
             executable_size_status='NOT_COLLECTED_AS_EXECUTABLE_SIZE',
             observer_errors=self.errors)
+        if self.market_diagnostics_requested:
+            report=self._market('report')
+            if report is None:report={'version':market_diag.CYCLE_VERSION,'status':'INCOMPLETE'}
+            if self.errors:report['status']='INCOMPLETE'
+            result['market_limit_funnel']=report
+        return result
