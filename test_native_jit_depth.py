@@ -454,6 +454,11 @@ class NativeDepthJITTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sc.run_scan(fetcher=native.FrozenFixtureTransport({}),now_ms=NOW+1,memory={},apply_locks=False,primary_profit=True,jit_depth_trial=True)
         self.assertEqual(calls,[])
+        import alfa_jit_live_adapter as live
+        self.assertFalse(live.FULL_NATIVE_PAIR_READY)
+        self.assertFalse(live._live_arm_allowed(object(),NOW))
+        with self.assertRaisesRegex(live.Hold,'UNSEALED_POLICY'):
+            with live.sealed_entrypoint(object()):pass
 
     def test_native_precursor_rank_late_only_no_second_request(self):
         import test_alfa_runtime as fx

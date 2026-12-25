@@ -310,15 +310,20 @@ def _native_funding_witness(candidate,receipt,depth_receipt,nominal_ms,actual_ms
     except (ValueError,TypeError,KeyError,AttributeError,OverflowError,ArithmeticError,InvalidOperation):return out
 
 _PRIMARY_FIXTURE_SCOPE=ContextVar('alfa_native_primary_fixture_stage',default=None)
+_PRIMARY_LIVE_SCOPE=ContextVar('alfa_native_primary_live_stage',default=None)
 
 
 def _staged_fixture_allowed(nominal_ms):
-    return _PRIMARY_FIXTURE_SCOPE.get()==nominal_ms and type(nominal_ms) is int and time.time_ns()//1000000==nominal_ms
+    if _PRIMARY_FIXTURE_SCOPE.get()!=nominal_ms or type(nominal_ms) is not int:return False
+    live=_PRIMARY_LIVE_SCOPE.get()
+    if live is None:return time.time_ns()//1000000==nominal_ms
+    from alfa_jit_live_adapter import _live_arm_allowed
+    return _live_arm_allowed(live,nominal_ms)
 
 
 class FixturePrimaryContinuation:
     """One suspended actual native primary body on an owned detached clone."""
-    def __init__(self,runner,book,state,checkpoint,context,preflow,fixture_transport,t0_deals):
+    def __init__(self,runner,book,state,checkpoint,context,preflow,fixture_transport,t0_deals,live_scope=None):
         self._runner=runner
         self._context=context
         self._book=book
@@ -327,6 +332,7 @@ class FixturePrimaryContinuation:
         self._preflow=deepcopy(preflow)
         self._fixture_transport=fixture_transport
         self._t0_deals=deepcopy(t0_deals)
+        self._live_scope=live_scope
         self._preview_done=False
         self._done=False
 
@@ -349,9 +355,16 @@ class FixturePrimaryContinuation:
         import mexc_profit_v168 as p
         import alfa_primary_alt_horizon as h
         nominal=self._checkpoint['nominal_ms']
+        live=self._live_scope
+        now=time.time_ns()//1000000
+        if live is None:
+            allowed=type(self._fixture_transport) is FrozenFixtureTransport and actual_ms==now
+        else:
+            from alfa_jit_live_adapter import _live_arm_allowed,_bind_live_receipts
+            allowed=(_live_arm_allowed(live,nominal) and 0<=now-actual_ms<=2000
+                and _bind_live_receipts(live,depth_receipts,funding_receipts,actual_ms)) if type(actual_ms) is int else False
         if (self._done or self._preview_done or _PRIMARY_FIXTURE_SCOPE.get()!=nominal
-            or type(self._fixture_transport) is not FrozenFixtureTransport
-            or type(actual_ms) is not int or actual_ms!=time.time_ns()//1000000
+            or not allowed or type(actual_ms) is not int
             or not nominal<actual_ms or actual_ms//60000!=nominal//60000
             or p.is_quiet_hours(nominal) or p.is_quiet_hours(actual_ms)):
             raise ValueError('Native detached t1 preview scope or clock unavailable')
@@ -464,7 +477,14 @@ class FixturePrimaryContinuation:
             report['stage_counts']={'preflow':len(candidates),'after_V171':len(accepted),'after_V176':len(after_flow),
                 'after_BTC':len(after_pressure),'after_pilot_weak':len(final)}
             report['native_postflow_ranked_count']=len(ranked)
+            keys=('symbol','signal_event_key','signal_id','side','entry','stop','tp','order_type','v167_route','model_schema')
+            report['native_postflow_ranked_sha256']=_book_digest([[c.get(k) for k in keys] for c in ranked])
             if not ranked:return report
+            if live is not None:
+                # Live-native source gates ran on the owned t0 management copy.
+                # Current evidence does not release the actual live portfolio
+                # and creation-clock path. Never call a fixture-only creator.
+                report.update(status='HOLD_LIVE_T1_NATIVE_PORTFOLIO_AND_CREATION_CLOCK');return report
             if ranked[0]['symbol'] not in priority:
                 report.update(status='HOLD_T1_FINAL_PRIORITY_CHANGED');return report
             # Even in a detached diagnostic clone, never approve two rows
@@ -498,6 +518,8 @@ class FixturePrimaryContinuation:
             return report
         alt=[c for c in eligible if c.get('primary_target_origin')=='ALTERNATIVE_BASE']
         if alt:
+            if live is not None:
+                report.update(status='HOLD_LIVE_T1_ALT_SIBLING_SCOPE');return report
             if len(eligible)!=1:
                 report.update(status='HOLD_T1_MULTI_ALT_SCOPE_UNVERIFIED');return report
             try:
@@ -512,6 +534,7 @@ class FixturePrimaryContinuation:
             return filters(eligible,b,eligible)
 
     def resume(self,flow):
+        if self._live_scope is not None:raise ValueError('Live t1 cannot resume a nominal t0 fixed fixture')
         return self._context.run(self._resume,flow)
 
     def _resume(self,flow):
@@ -539,7 +562,7 @@ class FixturePrimaryContinuation:
 
 
 @contextmanager
-def open_primary_fixture(sc,book,state,inputs,transfers=(),*,fixture_transport,allow_new=True,t0_deals=None):
+def open_primary_fixture(sc,book,state,inputs,transfers=(),*,fixture_transport,allow_new=True,t0_deals=None,_live_scope=None):
     """Actual native resumable primary stage, only at a known fixture clock.
 
     Caller must provide independently prepared control transfer inputs; this is
@@ -549,9 +572,13 @@ def open_primary_fixture(sc,book,state,inputs,transfers=(),*,fixture_transport,a
     import mexc_profit_v168 as p
     import alfa_decision_audit as da
     nominal=state.get('updated_ts')
-    if (type(fixture_transport) is not FrozenFixtureTransport or type(nominal) is not int
-        or nominal!=time.time_ns()//1000000 or (state.get('health') or {}).get('source')!='WORKER_OR_LOCAL'
-        or not p._primary_budget_enabled() or p.independent_shadow._FEED.get() is not None
+    if _live_scope is None:
+        transport_ok=(type(fixture_transport) is FrozenFixtureTransport and type(nominal) is int
+            and nominal==time.time_ns()//1000000 and (state.get('health') or {}).get('source')=='WORKER_OR_LOCAL')
+    else:
+        from alfa_jit_live_adapter import _live_arm_allowed
+        transport_ok=_live_arm_allowed(_live_scope,nominal) and fixture_transport is _live_scope.broker
+    if (not transport_ok or not p._primary_budget_enabled() or p.independent_shadow._FEED.get() is not None
         or p.candidate_v2.enabled() or p.market_receipts.current() is not None
         or da._PRIVATE.get() is not None or _PRIMARY_FIXTURE_SCOPE.get() is not None):
         raise ValueError('Native primary staging is restricted to a private-observers-OFF frozen fixture')
@@ -563,6 +590,7 @@ def open_primary_fixture(sc,book,state,inputs,transfers=(),*,fixture_transport,a
     # generator; other native controls must never inherit its scope.
     def driver():
         token=_PRIMARY_FIXTURE_SCOPE.set(nominal)
+        live_token=_PRIMARY_LIVE_SCOPE.set(_live_scope)
         try:
             with p.alt_horizon.cycle(nominal,x['instruments'],p._primary_budget_enabled()):
                 runner=p._update_core(sc,b,x,raw,transfer_copy,allow_new,(),{},staged_fixture=True)
@@ -572,11 +600,13 @@ def open_primary_fixture(sc,book,state,inputs,transfers=(),*,fixture_transport,a
                     except StopIteration as done:return done.value
                     raise RuntimeError('Native primary core yielded twice')
                 finally:runner.close()
-        finally:_PRIMARY_FIXTURE_SCOPE.reset(token)
+        finally:
+            _PRIMARY_LIVE_SCOPE.reset(live_token)
+            _PRIMARY_FIXTURE_SCOPE.reset(token)
     runner=driver()
     try:
         cp,preflow=context.run(next,runner)
-        session=FixturePrimaryContinuation(runner,b,x,cp,context,preflow,fixture_transport,t0_deals)
+        session=FixturePrimaryContinuation(runner,b,x,cp,context,preflow,fixture_transport,t0_deals,_live_scope)
         try:yield session
         finally:session.close()
     finally:context.run(runner.close)
@@ -598,11 +628,12 @@ class FixtureParallelContinuation:
     flow is available. A/B must still prove parity; no live clock proof.
     """
     def __init__(self,sc,root,state,inputs,deals,setup,plan,staged_control,transfers,
-                 primary,legacy_ledger,allow_new,allow_new_primary,control_closures):
+                 primary,legacy_ledger,allow_new,allow_new_primary,control_closures,live_scope=None):
         self.sc=sc;self.root=root;self.state=state;self.inputs=inputs;self.deals=deals
         self.setup=setup;self.plan=plan;self.control=staged_control;self.transfers=transfers;self.primary=primary
         self.legacy_ledger=legacy_ledger;self.allow_new=allow_new;self.allow_new_primary=allow_new_primary
         self.control_closures=control_closures;self.control_taken=False;self.primary_taken=False;self.done=False
+        self.live_scope=live_scope
 
     def checkpoint(self):
         return {'stage':'NATIVE_CONTROL_PRIMARY_PRE_FLOW_FIXED_FIXTURE',
@@ -645,6 +676,7 @@ class FixtureParallelContinuation:
         return book,summary
 
     def resume(self,flow):
+        if self.live_scope is not None:raise ValueError('Live t1 cannot replay nominal parallel lifecycle')
         import mexc_parallel_v164 as par
         if self.done:
             raise ValueError('Native parallel fixture already consumed')
@@ -662,7 +694,7 @@ class FixtureParallelContinuation:
 
 @contextmanager
 def open_parallel_fixture(sc,root,state,inputs,deals,*,fixture_transport,
-                          legacy_ledger=(),allow_new=True,allow_new_primary=None):
+                          legacy_ledger=(),allow_new=True,allow_new_primary=None,_live_scope=None):
     """Shared native control stage + primary pre-flow, only fixed fixture.
 
     Transfer source is the exact staged ST_M15_CONTROL book plus legacy ledger.
@@ -673,9 +705,13 @@ def open_parallel_fixture(sc,root,state,inputs,deals,*,fixture_transport,
     import mexc_profit_v168 as p
     import alfa_decision_audit as da
     now=state.get('updated_ts')
-    if (type(fixture_transport) is not FrozenFixtureTransport or type(now) is not int
-        or now!=time.time_ns()//1000000 or (state.get('health') or {}).get('source')!='WORKER_OR_LOCAL'
-        or not p._primary_budget_enabled() or p.independent_shadow._FEED.get() is not None
+    if _live_scope is None:
+        transport_ok=(type(fixture_transport) is FrozenFixtureTransport and type(now) is int
+            and now==time.time_ns()//1000000 and (state.get('health') or {}).get('source')=='WORKER_OR_LOCAL')
+    else:
+        from alfa_jit_live_adapter import _live_arm_allowed
+        transport_ok=_live_arm_allowed(_live_scope,now) and fixture_transport is _live_scope.broker
+    if (not transport_ok or not p._primary_budget_enabled() or p.independent_shadow._FEED.get() is not None
         or p.candidate_v2.enabled() or p.market_receipts.current() is not None or da._PRIVATE.get() is not None
         or _PARALLEL_FIXTURE_SCOPE.get() is not None):
         raise ValueError('Native parallel staging requires frozen private-observers-OFF fixture')
@@ -702,9 +738,9 @@ def open_parallel_fixture(sc,root,state,inputs,deals,*,fixture_transport,
     import os
     v168_on=primary_allow and os.getenv('BZU_V168_PAPER','true').lower() in ('true','1','yes')
     with open_primary_fixture(sc,books.get(p.PROFILE,{}),x,raw,transfers,
-                              fixture_transport=fixture_transport,allow_new=v168_on,t0_deals=partial) as primary:
+                              fixture_transport=fixture_transport,allow_new=v168_on,t0_deals=partial,_live_scope=_live_scope) as primary:
         session=FixtureParallelContinuation(sc,owned,x,raw,partial,setup,plan,staged_control,deepcopy(transfers),
-                    primary,legacy,allow_new,allow_new_primary,closures)
+                    primary,legacy,allow_new,allow_new_primary,closures,_live_scope)
         yield session
 
 

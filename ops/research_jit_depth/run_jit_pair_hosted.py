@@ -72,14 +72,15 @@ def main(argv=None):
         broker=Broker(plan.urls,optional_urls=plan.optional_urls)
         frame=adapter.capture_common_native_frame(plan,memory,policy,broker)
         require(adapter.digest(memory)==before and checkpoint_files(checkpoint)==initial,"CHECKPOINT_MUTATED")
-        # The real two-clock arm adapter must replace this explicit HOLD after
-        # independent proof; no live order or partial fake paired result.
-        raise Hold("LIVE_NATIVE_ARM_RELEASE_MISSING")
+        paired=adapter.run_native_pair(frame,memory,policy,plan,broker)
+        require(adapter.digest(memory)==before and checkpoint_files(checkpoint)==initial,"CHECKPOINT_MUTATED")
+        # Emit only safe aggregate result. No raw candidate/market/ledger data.
+        return {'status':paired['status'],'native_admission':None,'actual_performance':'NOT_EVALUATED'}
 
 
 if __name__=="__main__":
     try:
-        main()
+        print(json.dumps(main(),sort_keys=True,allow_nan=False))
     except Hold as e:
         print(json.dumps({"status":"HOLD","reason":str(e)}))
         raise SystemExit(2)

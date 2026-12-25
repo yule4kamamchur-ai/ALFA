@@ -171,3 +171,143 @@ def capture_common_native_frame(plan,memory,policy,broker):
         and set(raw["depth_roster"])==set(plan.symbols) and digest(raw["prior_ledger"])==plan.memory_digest
         and digest(memory)==plan.memory_digest,"NATIVE_COMMON_FRAME_INCOMPLETE")
     return frame
+
+
+_ARM_SCOPE=ContextVar("alfa_sealed_live_arm",default=None)
+
+
+@dataclass(frozen=True)
+class LiveArmScope:
+    policy:Policy
+    plan:CommonPlan
+    broker:object
+    arm:str
+    nominal_ms:int
+    frame_sha256:str
+
+
+def _live_arm_allowed(scope,nominal_ms):
+    from alfa_jit_live_transport import Broker
+    try:
+        now=time.time_ns()//1000000
+        return bool(FULL_NATIVE_PAIR_READY and type(scope) is LiveArmScope and _ARM_SCOPE.get() is scope
+            and _POLICY_SCOPE.get() is scope.policy and _verified(scope.policy)
+            and type(scope.broker) is Broker and not scope.broker.fixture_only
+            and not scope.broker.stop and scope.arm in ("A","B")
+            and type(nominal_ms) is int and nominal_ms==scope.nominal_ms
+            and nominal_ms<=now and now//60000==nominal_ms//60000)
+    except (ValueError,TypeError,AttributeError):return False
+
+
+def _bind_live_receipts(scope,depth_receipts,funding_receipts,decision_ms):
+    from alfa_jit_live_transport import _depth,_funding
+    if not _live_arm_allowed(scope,scope.nominal_ms):return False
+    try:
+        symbols=set(scope.plan.symbols);priority=set(scope.broker.priority[scope.arm])
+        if type(depth_receipts) is not dict or set(depth_receipts)!=symbols:return False
+        if type(funding_receipts) is not dict or set(funding_receipts)!=priority:return False
+        return (all(r==scope.broker.receipt(scope.arm,_depth(sym),decision_ms) for sym,r in depth_receipts.items())
+            and all(r==scope.broker.receipt(scope.arm,_funding(sym),decision_ms) for sym,r in funding_receipts.items()))
+    except (ValueError,TypeError,KeyError,AttributeError,RuntimeError):return False
+
+
+@contextmanager
+def open_native_live_arm(frame,memory,policy,plan,broker,arm):
+    """Actual native same-cycle ST control+primary preflow on owned ledger.
+
+    Unlike the fixed-clock fixture, management uses recorded common-frame t0
+    and the actual wall may advance within that same closed minute. No native
+    t0 ordinary resume may consume a newer Depth. The live t1 branch only
+    emits detached gate receipts until full lifecycle/admission release.
+    """
+    import mexc_multi_scanner as sc
+    import mexc_parallel_v164 as par
+    import mexc_storage_v1716 as archive
+    import alfa_jit_depth_native as native
+    from alfa_jit_live_transport import Broker
+    _require(FULL_NATIVE_PAIR_READY and _POLICY_SCOPE.get() is policy and _verified(policy),"UNSEALED_LIVE_ARM")
+    _require(type(frame) is native.NativePreDepthFrame and digest(memory)==policy.memory_digest
+        and type(broker) is Broker and not broker.fixture_only and arm in ("A","B"),"BAD_LIVE_ARM_SCOPE")
+    raw=frame.checkout();nominal=raw["source_clocks"]["captured_wall_ms"]
+    _require(digest(raw["prior_ledger"])==policy.memory_digest and nominal//60000==time.time_ns()//1000000//60000,"LIVE_ARM_BOUNDARY")
+    seed=deepcopy(raw["native_state_seed"]);seed["updated_ts"]=nominal
+    from datetime import datetime,timezone
+    seed["updated_kyiv"]=datetime.fromtimestamp(nominal/1000,tz=timezone.utc).astimezone(sc.KYIV_TZ).strftime("%d.%m.%Y %H:%M")
+    inputs=seed.pop("_v164_inputs");deals=seed.pop("_v164_flow")
+    owned=deepcopy(memory.get(par.KEY,{}));legacy=deepcopy(memory.get("opportunity_ledger",{}).get("resolved",[]))
+    scope=LiveArmScope(policy,plan,broker,arm,nominal,frame.sha256)
+    token=_ARM_SCOPE.set(scope);archive_token=archive._ACTIVE.set(True)
+    try:
+        with native.open_parallel_fixture(sc,owned,seed,inputs,deals,fixture_transport=broker,
+            legacy_ledger=legacy,allow_new=par.enabled(),allow_new_primary=True,_live_scope=scope) as staged:
+            yield staged,scope,deals
+    finally:
+        archive._ACTIVE.reset(archive_token)
+        _ARM_SCOPE.reset(token)
+
+
+def _collect_live_arm_depth(broker,arm,symbols,priority,nominal_ms):
+    from alfa_jit_live_transport import _depth,_funding
+    nonpriority=[sym for sym in symbols if sym not in priority]
+    def get(url):
+        _require(not broker.stop and time.time_ns()//1000000//60000==nominal_ms//60000,"LIVE_ARM_BOUNDARY_MOVED_BEFORE_GET")
+        return broker.fetch(arm,url)
+    if arm=="B":
+        for sym in nonpriority:get(_depth(sym))
+    for sym in priority:get(_funding(sym))
+    for sym in (symbols if arm=="A" else priority):get(_depth(sym))
+
+
+def _evaluate_native_live_arm(staged,scope,deals,broker):
+    import mexc_microstructure_v164 as micro
+    from alfa_jit_live_transport import _depth,_funding
+    _require(_live_arm_allowed(scope,scope.nominal_ms),"LIVE_ARM_CLOCK_MOVED")
+    decision=time.time_ns()//1000000
+    symbols=scope.plan.symbols;priority=broker.priority[scope.arm]
+    depths={sym:broker.receipt(scope.arm,_depth(sym),decision) for sym in symbols}
+    funds={sym:broker.receipt(scope.arm,_funding(sym),decision) for sym in priority}
+    flow={sym:{**deepcopy(deals[sym]),**micro.parse_depth(depths[sym]["payload"],depths[sym]["receive_ms"])} for sym in symbols}
+    cp=staged.checkpoint()
+    management=digest((staged.primary._book,staged.transfers,staged.control))
+    result=staged.primary.evaluate_priority_batch_v2(flow,decision,depth_receipts=depths,funding_receipts=funds)
+    # Do NOT call ordinary staged.resume(flow): it would apply later Depth to
+    # nominal t0 control/other profiles. Full parallel postflow proof pending.
+    return {"status":result["status"],"preflow_sha256":digest(cp["primary"]["eligible"]),
+        "managed_state_sha256":management,"native_gates":result,"complete_parallel_postflow":False,
+        "depth_count":len(depths),"funding_count":len(funds),"native_admission":None,
+        "actual_performance":"NOT_EVALUATED_FULL_NATIVE_RELEASE"}
+
+
+def run_native_pair(frame,memory,policy,plan,broker):
+    """Real read-only arm ordering and actual native preflow/gate evaluation.
+
+    The sealed release remains hard OFF until the remaining native live
+    portfolio/ALT/final creation and parallel-clock proof is established.
+    """
+    _require(FULL_NATIVE_PAIR_READY and _POLICY_SCOPE.get() is policy,"LIVE_NATIVE_PAIR_RELEASE_MISSING")
+    before=digest(memory);frame_hash=frame.sha256
+    # B's genuine native pre-flow rank is frozen before either arm's Depth.
+    with open_native_live_arm(frame,memory,policy,plan,broker,"B") as (stage_b,scope_b,deals_b):
+        priority=tuple(stage_b.checkpoint()["primary"]["priority_symbols"])
+        if not priority:return {"status":"NOT_EVALUATED_EMPTY","native_admission":None}
+        broker.declare_priority("A",priority);broker.declare_priority("B",priority)
+        _collect_live_arm_depth(broker,"A",plan.symbols,priority,scope_b.nominal_ms)
+        # A executes its native preflow after ordinary-roster Depth; B had
+        # already staged the same native management/evidence at common t0.
+        with open_native_live_arm(frame,memory,policy,plan,broker,"A") as (stage_a,scope_a,deals_a):
+            result_a=_evaluate_native_live_arm(stage_a,scope_a,deals_a,broker)
+        _collect_live_arm_depth(broker,"B",plan.symbols,priority,scope_b.nominal_ms)
+        result_b=_evaluate_native_live_arm(stage_b,scope_b,deals_b,broker)
+    _require(digest(memory)==before and frame.sha256==frame_hash,"LIVE_FRAME_MUTATED")
+    if result_a["preflow_sha256"]!=result_b["preflow_sha256"]:
+        status="NO_PAIR_NATIVE_PREFLOW"
+    elif result_a["managed_state_sha256"]!=result_b["managed_state_sha256"]:
+        status="NO_PAIR_NATIVE_MANAGEMENT_EVIDENCE"
+    else:
+        ga=result_a["native_gates"];gb=result_b["native_gates"]
+        if not ga.get("native_postflow_ranked_count") and not gb.get("native_postflow_ranked_count"):
+            status="NOT_EVALUATED_NO_FINAL_NATIVE_CANDIDATE"
+        elif ga.get("native_postflow_ranked_sha256")!=gb.get("native_postflow_ranked_sha256"):
+            status="NO_PAIR_NATIVE_FINAL_RANK"
+        else:status="HOLD_FULL_NATIVE_LIVE_ADMISSION_AND_PARALLEL"
+    return {"status":status,"A":result_a,"B":result_b,"native_admission":None,"actual_performance":"NOT_EVALUATED"}
