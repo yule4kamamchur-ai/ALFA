@@ -1562,6 +1562,31 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=N
     return record
 
 
+def _native_funded_admission_check(pick,book,cap,now,diag,final_rejections,*,decision_asof_ms=None):
+    """Exact native size/Category A/funded floor, with explicit detached t1 asof only."""
+    if decision_asof_ms is not None and (now!=decision_asof_ms or cap is not None):
+        raise ValueError('Detached native final check requires exact t1 clock and native budget')
+    actual=(size(pick,book,cap,primary_final=True) if decision_asof_ms is None else
+            size(pick,book,primary_final=True,decision_asof_ms=decision_asof_ms))
+    if actual is None:
+        if pick.get('alpha_execution_reason'):
+            diag[pick['symbol']]['entry_routes'][pick['v167_route']]=pick['alpha_execution_reason']
+        _record_final_rejection(final_rejections,pick,pick.get('alpha_execution_reason'))
+        return None
+    pick['sizing']=actual
+    cat_ok,cat_result=_cat_a_admit_check(book,pick,now,diag=diag)
+    candidate_v2.category(pick,cat_result)
+    if not cat_ok:
+        _record_final_rejection(final_rejections,pick,(cat_result or {}).get('primary_reason') or 'CAT_A_BLOCKED')
+        return None
+    final_reason=_primary_final_floor_reason(pick,actual.get('v168_net_tp_usd'))
+    if final_reason:
+        diag[pick['symbol']]['entry_routes'][pick['v167_route']]=final_reason
+        _record_final_rejection(final_rejections,pick,final_reason)
+        return None
+    return actual
+
+
 def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,final_rejections=None):
     if is_quiet_hours(now):return []
     selected=[]
@@ -1578,23 +1603,8 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
             replaceable=None
         else:
             if book.get(k+'_active'):continue
-            actual=size(pick,book,cap,primary_final=True)
-            if actual is None:
-                if pick.get('alpha_execution_reason'):
-                    diag[pick['symbol']]['entry_routes'][pick['v167_route']]=pick['alpha_execution_reason']
-                _record_final_rejection(final_rejections,pick,pick.get('alpha_execution_reason'))
-                continue
-            pick['sizing']=actual
-            cat_ok,cat_result=_cat_a_admit_check(book,pick,now,diag=diag)
-            candidate_v2.category(pick,cat_result)
-            if not cat_ok:
-                _record_final_rejection(final_rejections,pick,(cat_result or {}).get('primary_reason') or 'CAT_A_BLOCKED')
-                continue
-            final_reason=_primary_final_floor_reason(pick,actual.get('v168_net_tp_usd'))
-            if final_reason:
-                diag[pick['symbol']]['entry_routes'][pick['v167_route']]=final_reason
-                _record_final_rejection(final_rejections,pick,final_reason)
-                continue
+            actual=_native_funded_admission_check(pick,book,cap,now,diag,final_rejections)
+            if actual is None:continue
             meta=pick.get('v167_expected') or {}
             meta.update(net_tp_usd=actual['v168_net_tp_usd'],planned_loss_usd=actual['portfolio_reserved_risk_usd'])
             if not pick.get('v171_runner') and isinstance(meta.get('p_fill'),(float,int)) and isinstance(meta.get('expected_r'),(float,int)):
@@ -1793,6 +1803,7 @@ def _update_core(sc,book,state,inputs,transfers=(),allow_new=True,manual_request
     relative_prepared=[]
     alt_trend_frames={}
     evidence_history=history+probe_history
+    staged_v171=[] if staged_fixture else None
     dna_cache=dna.EvidenceCache(evidence_history,now) if dna.enabled() else None
     for sym,(base,raw,m1,m5,m15,h1,h4) in data.items():
         series=(m1,m5,m15,h1,h4)
@@ -1948,6 +1959,8 @@ def _update_core(sc,book,state,inputs,transfers=(),allow_new=True,manual_request
                         if route_diag.get(name) not in ('ELIGIBLE','V180_CHALLENGER_ELIGIBLE'):route_diag[name]=reason
                         continue
                     c['sizing']=actual;meta.update(net_tp_usd=actual['v168_net_tp_usd'],planned_loss_usd=actual['portfolio_reserved_risk_usd']);c['rank_score']=meta['v171_rank'];option.update(eligible=True,admission=meta['status'],decision_rank=list(quality_rank(c)))
+                    if staged_fixture:
+                        staged_v171.append((c,z,m5,m15,h1,htf_ctx,local,base.get('relative_alpha')))
                     pool.append(c);route_diag[name]='ELIGIBLE';d['expected']=meta;continue
                 forecast=potential.analogues(c,series,now)
                 option['horizons']=forecast
@@ -2045,7 +2058,8 @@ def _update_core(sc,book,state,inputs,transfers=(),allow_new=True,manual_request
                     'priority_symbols':priority,'final_eligible':None,'actual_decision_clock':'NOT_EVALUATED'}
         # The detached fixture continuation owns a private immutable copy of
         # the actual native preflow inputs. It is never a public receipt.
-        preflow=(book,eligible,diag,state.get('btc_macro'),alt_trend_frames,private_policy)
+        preflow=(book,eligible,diag,state.get('btc_macro'),alt_trend_frames,private_policy,
+                 evidence_history,[r for r in staged_v171 if any(r[0] is c for c in eligible)])
         flow=yield (checkpoint,preflow)
         flow_snaps={sym:flow_fresh((flow or {}).get(sym),now) for sym in data}
         gate.observe(book,flow_snaps,now)

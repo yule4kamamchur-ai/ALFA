@@ -262,14 +262,17 @@ class FixturePrimaryContinuation:
     def checkpoint(self):
         return deepcopy(self._checkpoint)
 
-    def preview_t1(self,flow,actual_ms):
-        """Run the shared native postflow path on a separate owned t1 clone.
+    def evaluate_priority_batch_v2(self,flow,actual_ms):
+        """Re-evaluate actual native V171, postflow and funded gates on a t1 clone.
 
         Cannot resume or create an order at t1: independent native funding,
         V171 ancestry and actual portfolio lifecycle remain unverified.
         The normal t0 continuation remains untouched.
         """
         return self._context.run(self._preview_t1,flow,actual_ms)
+
+    def preview_t1(self,flow,actual_ms):
+        return self.evaluate_priority_batch_v2(flow,actual_ms)
 
     def _preview_t1(self,flow,actual_ms):
         import mexc_profit_v168 as p
@@ -282,11 +285,12 @@ class FixturePrimaryContinuation:
             or p.is_quiet_hours(nominal) or p.is_quiet_hours(actual_ms)):
             raise ValueError('Native detached t1 preview scope or clock unavailable')
         self._preview_done=True
-        b,eligible,diag,macro,frames,policy=deepcopy(self._preflow)
+        b,eligible,diag,macro,frames,policy,evidence_history,ancestor_rows=deepcopy(self._preflow)
         report={'status':'HOLD_T1_NATIVE_FILTERS_ONLY','management_asof_ms':nominal,
             'decision_asof_ms':actual_ms,'native_admission':None,'native_final_eligible':None,
-            'stage_counts':None,'unverified':['actual_funding_boundary','actual_mark_and_cost_witness',
-                'native_V171_antecedent_at_t1','actual_portfolio_lifecycle','actual_final_creation_clock']}
+            'stage_counts':None,'V171_recheck':None,'native_funded_check':None,
+            'unverified':['actual_funding_boundary','actual_mark_and_cost_witness',
+                'fresh_V171_market_context_at_t1','actual_portfolio_lifecycle','actual_executable_volume','actual_final_creation_clock']}
         if policy is not None:raise ValueError('Native t1 preview cannot use private policy')
         if not eligible:
             report.update(status='NOT_EVALUATED_NO_PREFLOW_CANDIDATE')
@@ -316,16 +320,73 @@ class FixturePrimaryContinuation:
                 report.update(status='HOLD_T1_QUOTE_SIGNAL_CLOCK_UNKNOWN');return report
             if c.get('primary_target_frozen')!=[c.get(k) for k in h.FIELDS]:
                 report.update(status='HOLD_T1_FROZEN_TARGET_UNKNOWN');return report
-        def filters(candidates,owned):
+        # Every actual V171 pool member must have its exact native source
+        # antecedent, not only a caller-supplied gate verdict. Other paths are
+        # NOT_EVALUATED until their original estimator inputs can be replayed.
+        ancestors={id(row[0]):row for row in ancestor_rows}
+        if any(id(c) not in ancestors for c in eligible):
+            report.update(status='HOLD_T1_NATIVE_ANTECEDENT_UNKNOWN');return report
+        cache=p.dna.EvidenceCache(evidence_history,actual_ms)
+        def recheck_v171(candidates,owned,originals):
+            checks=[];approved=[]
+            for c,original in zip(candidates,originals):
+                _,z,m5,m15,h1,htf0,local0,relative=ancestors[id(original)]
+                htf=p.st.context(m15,h1,actual_ms)
+                local=p.early.local_context(m5,m15,h1,actual_ms)
+                if htf!=htf0 or local!=local0:
+                    report.update(status='HOLD_T1_NATIVE_CONTEXT_CHANGED');return None
+                ref=p.size(c,{'_v168_asof':actual_ms,'_v167_slots':[]},p.budget(owned),research=True)
+                if ref is None or ref!=z:
+                    report.update(status='HOLD_T1_REFERENCE_ECONOMICS_CHANGED');return None
+                meta=p.dna.admission(c,ref,evidence_history,actual_ms,htf,local,
+                    evidence_cache=cache,btc_pressure=(macro or {}).get('pressure'),rel_alpha=relative,btc_macro=macro)
+                previous=original.get('v167_expected') or {}
+                checks.append({'status':meta['status'],'eligible':meta['eligible'],
+                    'same_t0_status':meta['status']==previous.get('status'),
+                    'same_t0_rank':meta['v171_rank']==previous.get('v171_rank'),
+                    'same_t0_evidence':meta['v171_evidence']==previous.get('v171_evidence')})
+                # Changing rank/context is a new causal candidate, not a
+                # license to reorder the original late-request priority.
+                if not all(checks[-1][k] for k in ('same_t0_status','same_t0_rank','same_t0_evidence')):
+                    report.update(status='HOLD_T1_V171_EVIDENCE_OR_RANK_CHANGED',V171_recheck=checks);return None
+                if meta['eligible']:approved.append(c)
+            report['V171_recheck']=checks
+            return approved
+
+        def filters(candidates,owned,originals):
+            accepted=recheck_v171(candidates,owned,originals)
+            if accepted is None:return report
             snaps={sym:p.flow_fresh(snap,actual_ms) for sym,snap in flow.items()}
             p.gate.observe(owned,snaps,actual_ms)
             final,after_flow,after_pressure,_,reasons,pilot,weak=p._native_postflow_filters(
-                candidates,snaps,owned,actual_ms,diag,macro,frames,None)
-            report['stage_counts']={'preflow':len(candidates),'after_V176':len(after_flow),
+                accepted,snaps,owned,actual_ms,diag,macro,frames,None)
+            ranked=p.ranked_candidates(final)
+            report['stage_counts']={'preflow':len(candidates),'after_V171':len(accepted),'after_V176':len(after_flow),
                 'after_BTC':len(after_pressure),'after_pilot_weak':len(final)}
-            report['native_postflow_ranked_count']=len(p.ranked_candidates(final))
-            # A postflow survivor is NOT admission. No size/Category A or
-            # scanner insertion until native antecedent and funds are proven.
+            report['native_postflow_ranked_count']=len(ranked)
+            if not ranked:return report
+            if ranked[0]['symbol'] not in priority:
+                report.update(status='HOLD_T1_FINAL_PRIORITY_CHANGED');return report
+            # Even in a detached diagnostic clone, never approve two rows
+            # without sequential native portfolio reservation. Current
+            # source witnesses do not establish live funding/volume or
+            # actual lifecycle at t1. One *frozen-input* funded check is
+            # permitted; it is never a native admission/order receipt.
+            pick=ranked[0]
+            if pick.get('primary_target_origin')=='ALTERNATIVE_BASE':
+                report.update(status='HOLD_T1_ALT_FINAL_SCOPE_REBIND_REQUIRED');return report
+            try:
+                with open_t1_size_fixture(owned,pick,actual_ms,fixture_transport=self._fixture_transport) as (c1,b1,receipt):
+                    if not receipt['t1_sizing_clock_known']:
+                        report.update(status='HOLD_T1_PORTFOLIO_OR_QUOTE_CLOCK_UNKNOWN');return report
+                    rejection={}
+                    funded=p._native_funded_admission_check(c1,b1,None,actual_ms,diag,rejection,decision_asof_ms=actual_ms)
+                    fields=('contracts','portfolio_reserved_risk_usd','v168_net_tp_usd','v168_net_rr_usd','v168_leverage','v168_reserved_margin_usd')
+                    report['native_funded_check']={'status':'FROZEN_INPUTS_PASS_NOT_ADMISSION' if funded else 'FROZEN_INPUTS_REJECTED',
+                        'sizing':{k:funded.get(k) for k in fields} if funded else None,'rejection_reason':c1.get('alpha_execution_reason')}
+            except ValueError:
+                report.update(status='HOLD_T1_FUNDED_SCOPE_UNKNOWN')
+            if len(ranked)>1:report['unverified'].append('sequential_native_reservation')
             return report
         alt=[c for c in eligible if c.get('primary_target_origin')=='ALTERNATIVE_BASE']
         if alt:
@@ -334,13 +395,13 @@ class FixturePrimaryContinuation:
             try:
                 with open_t1_size_fixture(b,eligible[0],actual_ms,fixture_transport=self._fixture_transport) as (c1,b1,receipt):
                     report['t1_ALT_proof_sha256']=receipt['t1_ALT_proof_sha256']
-                    return filters([c1],b1)
+                    return filters([c1],b1,eligible)
             except ValueError:
                 report.update(status='HOLD_T1_ALT_PROOF_UNAVAILABLE');return report
         if any(c.get('primary_target_origin') not in ('NATIVE_BASE','NATIVE_DETECTOR') for c in eligible):
             report.update(status='HOLD_T1_TARGET_ORIGIN_UNKNOWN');return report
         with h.cycle(actual_ms,[],False):
-            return filters(eligible,b)
+            return filters(eligible,b,eligible)
 
     def resume(self,flow):
         return self._context.run(self._resume,flow)

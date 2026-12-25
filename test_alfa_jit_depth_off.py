@@ -126,8 +126,10 @@ class JITDepthOFF(unittest.TestCase):
                 with self.assertRaises(ValueError):fx.p.size(c1,b1,primary_final=True,decision_asof_ms=actual)
                 b1.pop('tamper_fixture')
                 with self.assertRaises(ValueError):fx.p.size(c1,b1,fx.p.budget(b1),primary_final=True,decision_asof_ms=actual)
-                z=fx.p.size(c1,b1,primary_final=True,decision_asof_ms=actual)
-                self.assertIsNotNone(z,c1.get('alpha_execution_reason'))
+                diag={c1['symbol']:{'entry_routes':{}}};rejects={}
+                with patch.dict('os.environ',{'ALFA_PAPER_CAT_A_GUARDS':'true','ALFA_CAT_A_MIN_NET_RR':'disabled','ALFA_CAT_A_RELATIVE_OPPOSED':'false'}):
+                    z=fx.p._native_funded_admission_check(c1,b1,None,actual,diag,rejects,decision_asof_ms=actual)
+                self.assertIsNotNone(z,(c1.get('alpha_execution_reason'),rejects))
                 for key in ('contracts','portfolio_reserved_risk_usd','v168_net_tp_usd','v168_net_rr_usd','v168_leverage'):
                     self.assertEqual(z[key],out['native_checks']['baseline']['sizing'][key])
                 self.assertEqual(z['primary_liquidation_proof']['verified_ts'],actual)

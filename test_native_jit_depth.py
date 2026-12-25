@@ -282,14 +282,21 @@ class NativeDepthJITTests(unittest.TestCase):
                             # Same existing native preflow candidate, exact original flow,
                             # distinct fixture wall clock. No new candidate/forced gate.
                             before_preview=deepcopy(continuation._preflow)
+                            # Isolate the t1 observer receipts from the t0 parity trace.
+                            before_dna=len(dna_rows);before_evidence=len(evidence)
                             with patch('time.time_ns',return_value=(now+100)*1000000):
-                                preview=continuation.preview_t1(flow,now+100)
+                                preview=continuation.evaluate_priority_batch_v2(flow,now+100)
                                 self.assertEqual(preview['status'],'HOLD_T1_NATIVE_FILTERS_ONLY')
                                 self.assertEqual(preview['stage_counts']['preflow'],1)
+                                self.assertEqual(preview['stage_counts']['after_V171'],1)
+                                self.assertEqual(preview['V171_recheck'],[{'status':'V1711_ASSET_DNA_PAPER','eligible':True,'same_t0_status':True,'same_t0_rank':True,'same_t0_evidence':True}])
                                 self.assertIsNone(preview['native_admission'])
                                 self.assertIsNone(preview['native_final_eligible'])
                                 self.assertIn('actual_funding_boundary',preview['unverified'])
                                 with self.assertRaises(ValueError):continuation.preview_t1(flow,now+100)
+                            self.assertEqual(len(dna_rows),before_dna+1)
+                            self.assertEqual(len(evidence),before_evidence+1)
+                            del dna_rows[before_dna:];del evidence[before_evidence:]
                             self.assertEqual(continuation._preflow,before_preview)
                             print('NATIVE_T1_POSTFLOW_PREVIEW',preview)
                             staged_book,out,staged_state=continuation.resume(flow)
