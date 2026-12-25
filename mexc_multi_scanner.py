@@ -235,12 +235,19 @@ _request_lock = Lock()
 _next_request = 0.0
 
 
-def _http_json(url: str, timeout: float = 7.0) -> dict[str, Any]:
+def _pace_request() -> None:
     global _next_request
     # MEXC kline limit: 20 / 2 s. Pace requests, including retries.
     with _request_lock:
         time.sleep(max(0., _next_request-time.monotonic()))
         _next_request=time.monotonic()+.14
+
+
+def _http_json(url: str, timeout: float = 7.0) -> dict[str, Any]:
+    import alfa_http_keepalive_v2 as _ka
+    if _ka.enabled() and _ka.is_depth(url):
+        return _ka.fetch_json_keepalive(url, timeout, pace_native=_pace_request)
+    _pace_request()
     req = urllib.request.Request(
         url,
         headers={"User-Agent": "BZU-MultiScanner/15.4", "Accept": "application/json"},
