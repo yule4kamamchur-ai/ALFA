@@ -1499,7 +1499,7 @@ def _observed_rejection_codes(candidate):
     return codes if isinstance(codes,(tuple,list)) else ()
 
 
-def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=None):
+def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=None,*,primary_depth_required=False,primary_depth_snapshot=None):
     """PAPER transaction: stage real scanner admission; commit cancellation
     only if an independently eligible MARKET actually opens. No global risk bypass.
     """
@@ -1531,11 +1531,17 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=N
     old_reasons=len(_observed_rejection_codes(staged))
     candidate_v2.recheck(staged)
     with pending_priority.diagnostics_scope(_primary_budget_enabled()):
-        sc._advance_single_slot(k,sc._slot_group(staged['cluster']),{'instruments':[staged]},trial,now_ms=now,budget=cap)
+        sc._advance_single_slot(k,sc._slot_group(staged['cluster']),{'instruments':[staged]},trial,now_ms=now,budget=cap,
+            **({'primary_depth_required':True,'primary_depth_snapshot':primary_depth_snapshot} if primary_depth_required else {}))
+    if primary_depth_required and isinstance(staged.get('primary_depth_admission'),dict):
+        pick['primary_depth_admission']=staged['primary_depth_admission']
     opened=trial.get(k+'_active')
     if not opened or opened.get('phase')!='OPEN' or opened.get('opened_ts')!=now:
         new=_observed_rejection_codes(staged)[old_reasons:]
-        _record_final_rejection(final_rejections,pick,new[-1] if new else 'NATIVE_ADMISSION_NOT_OBSERVED')
+        reason=new[-1] if new else 'NATIVE_ADMISSION_NOT_OBSERVED'
+        if primary_depth_required and isinstance(pick.get('primary_depth_admission'),dict) and pick['primary_depth_admission'].get('reason') and diag is not None:
+            diag.setdefault(pick['symbol'],{}).setdefault('entry_routes',{})[pick['v167_route']]=reason
+        _record_final_rejection(final_rejections,pick,reason)
         return None
     used,nom,margin=reservations(trial,now)
     if risk_slots(trial,now,cap)['unprotected_count']>MAX_UNPROTECTED or used>cap['risk_usd']+1e-6 or nom>cap['notional_usd']+1e-6 or margin>cap['deposit_usdt']+1e-6:
@@ -1551,9 +1557,20 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=N
     return record
 
 
-def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,final_rejections=None):
+def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,final_rejections=None,*,primary_depth_required=False,primary_depth_snapshots=None):
     if is_quiet_hours(now):return []
-    selected=[]
+    selected=[];depth_ordinal=0
+    if primary_depth_required:
+        # No candidate may inherit an earlier final check. Same native
+        # per-symbol observation is carried to the actual creation boundary.
+        for c in eligible:c.pop('primary_depth_admission',None)
+    def record_depth(pick):
+        nonlocal depth_ordinal
+        r=pick.get('primary_depth_admission')
+        if primary_depth_required and isinstance(r,dict):
+            depth_ordinal+=1;r['attempt_ordinal']=depth_ordinal
+    def snapshot(pick):
+        return primary_depth_snapshots.get(pick['symbol']) if isinstance(primary_depth_snapshots,dict) else None
     for pick in ranked_candidates(eligible):
         k=slot(pick['symbol'])
         cap=budget(book)
@@ -1561,7 +1578,9 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
         if not free:
             if replaceable is None or selected:break
             if not market_beats_pending(pick,replaceable):break
-            record=admit_market_replacement(sc,book,replaceable,pick,now,cap,diag,final_rejections)
+            record=admit_market_replacement(sc,book,replaceable,pick,now,cap,diag,final_rejections,
+                **({'primary_depth_required':True,'primary_depth_snapshot':snapshot(pick)} if primary_depth_required else {}))
+            record_depth(pick)
             if record is None:continue
             limit_cancellations[replaceable['symbol']]=record
             replaceable=None
@@ -1591,10 +1610,15 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
             old_reasons=len(_observed_rejection_codes(pick))
             candidate_v2.recheck(pick)
             with pending_priority.diagnostics_scope(_primary_budget_enabled()):
-                sc._advance_single_slot(k,sc._slot_group(pick['cluster']),{'instruments':[pick]},book,now_ms=now,budget=cap)
+                sc._advance_single_slot(k,sc._slot_group(pick['cluster']),{'instruments':[pick]},book,now_ms=now,budget=cap,
+                    **({'primary_depth_required':True,'primary_depth_snapshot':snapshot(pick)} if primary_depth_required else {}))
+            record_depth(pick)
             if not book.get(k+'_active'):
                 new=_observed_rejection_codes(pick)[old_reasons:]
-                _record_final_rejection(final_rejections,pick,new[-1] if new else 'NATIVE_ADMISSION_NOT_OBSERVED')
+                reason=new[-1] if new else 'NATIVE_ADMISSION_NOT_OBSERVED'
+                if primary_depth_required and isinstance(pick.get('primary_depth_admission'),dict) and pick['primary_depth_admission'].get('reason'):
+                    diag.setdefault(pick['symbol'],{}).setdefault('entry_routes',{})[pick['v167_route']]=reason
+                _record_final_rejection(final_rejections,pick,reason)
                 continue
             cap_night_limit(book[k+'_active'])
             candidate_v2.placed(pick,book[k+'_active'])
@@ -2008,7 +2032,9 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         except Exception:
             adaptive_report['status']='OBSERVER_ERROR'
     final_rejections={} if private_policy is None else None
-    selected=admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable,final_rejections)
+    native_depth_required=private_policy is None and _primary_budget_enabled()
+    selected=admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable,final_rejections,
+        **({'primary_depth_required':True,'primary_depth_snapshots':flow_snaps} if native_depth_required else {}))
     if adaptive_plan is not None:
         try:
             adaptive_report=adaptive.attach(adaptive_plan,selected,book)
@@ -2063,6 +2089,9 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
             'relative_opposed':cfg.enable_relative_opposed_guard,'counts':deepcopy(book.get('cat_a_counts',{}))}
         if _primary_budget_enabled():summary['cat_a_entry_audit'].update(max_net_rr=PRIMARY_MAX_NET_RR,min_gross_rr=PRIMARY_MIN_GROSS_RR)
     if measure_depth:summary['depth_target_freshness']=depth_target_counts
+    if native_depth_required:
+        from alfa_primary_depth_gate import report as final_depth_report
+        summary['primary_depth_final_gate']=final_depth_report(eligible,selected)
     summary['weak_route_paper_filter']=weak_report
     summary['decision_audit']=audit.finish(diag,pool,audit_available,audit_after_gate,audit_after_pressure,selected,after_pilot=eligible,pilot_reasons=pilot_reasons,final_rejections=final_rejections,native_active=active) or {'version':'ALFA_DECISION_COVERAGE_1','status':'INCOMPLETE'}
     # Continue measuring the unfiltered research challengers alongside the explicit PAPER pilot.
