@@ -1606,6 +1606,30 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
     return selected
 
 
+def cap_existing_primary_lifecycle(book,now):
+    """Shared existing native pre-advance policy; preserve original clock/TTL."""
+    # Carry legitimate OPENs and LIMITs into the next chronological scan.
+    # Never discard an admitted reservation merely because a second slot exists.
+    existing=positions(book)
+    # v17.6: an already resting LIMIT is only ever shortened to the lifetime cap (chronological fills are kept).
+    gate.cap_pending_expiry(existing,now)
+    for active in existing:
+        cap_night_limit(active)
+
+def advance_existing_primary_lifecycle(sc,book,data,now,selected_manual):
+    """Shared native advancement; no candidate/admission generation here."""
+    # Advance OPENs before PENDING_LIMIT, regardless of symbol order.
+    for sym in sorted(data,key=lambda sym:bool((book.get(slot(sym)+'_active') or {}).get('phase')=='PENDING_LIMIT')):
+        base=data[sym][0];k=slot(sym)
+        a=book.get(k+'_active')
+        if book.get(k+'_active'):
+            req_for_sym=selected_manual.get(sym)
+            with pending_priority.diagnostics_scope(_primary_budget_enabled()):
+                sc._advance_single_slot(k,sc._slot_group(base['cluster']),{'instruments':[deepcopy(base)]},book,now_ms=now,advance_only=True,manual_request=req_for_sym if (req_for_sym and req_for_sym.get('kind')!='CANCEL_PENDING') else None)
+            a=book.get(k+'_active')
+            if a:mark_risk_check(a,base,now)
+
+
 def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None):
     with alt_horizon.cycle(state['updated_ts'],state['instruments'],_primary_budget_enabled()):
         return _update(sc,book,state,inputs,transfers,allow_new,manual_requests,flow)
@@ -1637,27 +1661,12 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
             for k in ('funding_events','funding_data_status','funding_history_incomplete'):base.pop(k,None)
             base.update(fund)
         data[sym]=(base,raw.get('_alpha_candidates',[]),*[closed_prefix(prev.bars(sc,row.get('_potential_series',{}).get(tf,row.get(k,[]))),step,now) for k,step,tf in (('candles_1m',60000,'Min1'),('candles_5m',300000,'Min5'),('candles_15m',900000,'Min15'),('_trend_h1',3600000,'Min60'),('_trend_h4',14400000,'Hour4'))])
-    # Carry legitimate OPENs and LIMITs into the next chronological scan.
-    # Never discard an admitted reservation merely because a second slot exists.
-    existing=positions(book)
-    # v17.6: an already resting LIMIT is only ever shortened to the lifetime cap (chronological fills are kept).
-    gate.cap_pending_expiry(existing,now)
-    for active in existing:
-        cap_night_limit(active)
+    cap_existing_primary_lifecycle(book,now)
     # v17.6: fresh public order-flow snapshots (spread / book / trade imbalance), same freshness rule as the research flow.
     flow_snaps={sym:flow_fresh((flow or {}).get(sym),now) for sym in data}
     gate.observe(book,flow_snaps,now)
     selected_manual,manual_results=manual.prepare_requests(book,manual_requests,now,positions(book),rows(book,'_history')) if manual_requests else ({},{})
-    # Advance OPENs before PENDING_LIMIT, regardless of symbol order.
-    for sym in sorted(data,key=lambda sym:bool((book.get(slot(sym)+'_active') or {}).get('phase')=='PENDING_LIMIT')):
-        base=data[sym][0];k=slot(sym)
-        a=book.get(k+'_active')
-        if book.get(k+'_active'):
-            req_for_sym=selected_manual.get(sym)
-            with pending_priority.diagnostics_scope(_primary_budget_enabled()):
-                sc._advance_single_slot(k,sc._slot_group(base['cluster']),{'instruments':[deepcopy(base)]},book,now_ms=now,advance_only=True,manual_request=req_for_sym if (req_for_sym and req_for_sym.get('kind')!='CANCEL_PENDING') else None)
-            a=book.get(k+'_active')
-            if a:mark_risk_check(a,base,now)
+    advance_existing_primary_lifecycle(sc,book,data,now,selected_manual)
     # Chronological fills and expiry were resolved before these decisions.
     # Administrative cancellation is not a closed trade or a historical fill label.
     limit_cancellations={}
