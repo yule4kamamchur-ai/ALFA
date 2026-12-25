@@ -164,6 +164,108 @@ class NativeReplayReceiptTests(unittest.TestCase):
             self.assertEqual(result['reason'],reason)
             self.assertNotIn('ops',result)
 
+    def test_exact_market_funnel_aggregate_only_privacy_exception(self):
+        from alfa_market_diagnostics import MarketCycle
+        group=MarketCycle(self.now).report()['by_raw_and_target_order']['MARKET']
+        base={'last_summary':{'decision_audit':{'market_limit_funnel':{'by_raw_and_target_order':{'MARKET':group}}}}}
+        model=copy.deepcopy(base)
+        dst=model['last_summary']['decision_audit']['market_limit_funnel']['by_raw_and_target_order']['MARKET']
+        dst['raw_observations']=1;dst['raw_outcomes']['NATIVE_TEST']=1
+        opts=dict(source_frame_sha256='a'*64,nominal_asof=self.now)
+        delta=r.make_model_book_delta(base,model,'1'*40,'2'*40,**opts)
+        self.assertEqual(delta['status'],'READY_EXACT_MODEL_DELTA')
+        self.assertEqual(r.restore_model_book_delta(base,delta,'1'*40,'2'*40,**opts),model)
+        # Whole ancestor addition validates the same exact nested schema.
+        delta=r.make_model_book_delta({},model,'1'*40,'2'*40,**opts)
+        self.assertEqual(delta['status'],'READY_EXACT_MODEL_DELTA')
+        self.assertEqual(r.restore_model_book_delta({},delta,'1'*40,'2'*40,**opts),model)
+        for bad in ({'last_summary':{'MARKET':{'raw_observations':1}}},
+                    {'last_summary':{'market':{'raw_observations':1}}}):
+            result=r.make_model_book_delta({},bad,'1'*40,'2'*40,**opts)
+            self.assertEqual(result['reason'],'DELTA_RAW_SOURCE_SHAPE')
+            self.assertEqual(result['privacy_diagnostic']['kind'],'RAW_CONTAINER_VALUE')
+            self.assertEqual(set(result['privacy_diagnostic']),{'kind','path_class','structure_sha256'})
+            self.assertNotIn('MARKET',str(result['privacy_diagnostic']))
+        for bad_value in ({'raw':1},[1],-1,True,'secret'):
+            malformed=copy.deepcopy(model)
+            malformed['last_summary']['decision_audit']['market_limit_funnel']['by_raw_and_target_order']['MARKET']['raw_outcomes']['INVALID']=bad_value
+            result=r.make_model_book_delta(base,malformed,'1'*40,'2'*40,**opts)
+            self.assertEqual(result['privacy_diagnostic']['kind'],'DISPLAY_MARKET_COUNTER_SCHEMA')
+        malformed=copy.deepcopy(model)
+        malformed['last_summary']['decision_audit']['market_limit_funnel']['by_raw_and_target_order']['MARKET']['raw_outcomes']['arbitrary human text']=1
+        result=r.make_model_book_delta(base,malformed,'1'*40,'2'*40,**opts)
+        self.assertEqual(result['privacy_diagnostic']['kind'],'DISPLAY_MARKET_COUNTER_SCHEMA')
+
+    def test_compact_verified_native_receipt_rows_and_operation_overflow(self):
+        from alfa_native_dna_ab_receipts import NativeABReceipts
+        import test_native_dna_ab_receipts as rf
+        def rows(offset):
+            report=NativeABReceipts(rf.NOW,rf.SESSION,'a'*40)
+            for i in range(24):
+                n=i+offset;c=rf.candidate(event=6000000+n,entry=.3531+n*.000001)
+                c.update(v167_route=f'ROUTE_{n}',model_schema=f'SCHEMA_{n}',
+                    stop=.3459+n*.000001,tp=.3678+n*.000001,tick=.0001+n*.000001,
+                    entry_fee_rate=.0002+n*.000001,exit_fee_rate=.0003+n*.000001,
+                    entry_slip_rate=.0004+n*.000001,exit_slip_rate=.0005+n*.000001,
+                    funding_rate=.0001+n*.000001,spread_cost_rate=.0002+n*.000001)
+                c['sizing'].update(contracts=10+n,v168_net_tp_usd=13+n,v168_net_rr_usd=1.76+n*.001,
+                    portfolio_reserved_risk_usd=7.49-n*.001,v168_reserved_margin_usd=84+n)
+                c['primary_target_frozen']=[c[k] for k in ('symbol','signal_event_key','signal_id','side','entry','stop','tp','order_type')]
+                selected=i>=22
+                report.record(c,{},f'REASON_{n}',rf.pools(c,selected),{},[rf.active(c)] if selected else [])
+            return report.report()['records']
+        arows,brows=rows(0),rows(30)
+        self.assertEqual(len(arows),24);self.assertEqual(len(brows),24)
+        self.assertTrue(all(r._native_receipt_row(row) for row in arows+brows))
+        def book(rows):return {'last_summary':{'decision_audit':{'native_dna_ab_receipts':{'records':rows}}}}
+        a,b=book(arows),book(brows);opts=dict(source_frame_sha256='a'*64,nominal_asof=self.now)
+        with patch.object(r,'_compact_proven_row',return_value=False):
+            failure=r.make_model_book_delta(a,b,'1'*40,'2'*40,**opts)
+        self.assertEqual(failure['reason'],'DELTA_OP_CAP')
+        d=failure['operation_diagnostic']
+        self.assertGreaterEqual(d['observed_operations'],257)
+        self.assertEqual(d['histogram'],{'DISPLAY_NATIVE_RECEIPTS':d['observed_operations']})
+        self.assertEqual(d['cap_class'],'DISPLAY_NATIVE_RECEIPTS')
+        self.assertNotIn('6000000',str(d))
+        measure={}
+        compact=r.make_model_book_delta(a,b,'1'*40,'2'*40,operation_measure=measure,**opts)
+        self.assertEqual(compact['status'],'READY_EXACT_MODEL_DELTA')
+        self.assertEqual(compact['op_count'],24)
+        self.assertEqual(measure['compacted_display_rows'],24)
+        self.assertFalse(measure['prefix_only'])
+        self.assertEqual(r.restore_model_book_delta(a,compact,'1'*40,'2'*40,**opts),b)
+        # Compact row cannot be forged by tampering either producer digest or
+        # exact positive shape; even recomputed outer model/delta hashes fail.
+        corrupt=copy.deepcopy(compact);corrupt['ops'][0]['value']['baseline']['extra_source']={'o':1,'h':2,'l':1,'c':2}
+        raw=copy.deepcopy(b);raw['last_summary']['decision_audit']['native_dna_ab_receipts']['records'][0]=corrupt['ops'][0]['value']
+        corrupt['model_book_sha256']=r._ordered_hash(raw)
+        corrupt['delta_sha256']=r._ordered_hash({k:v for k,v in corrupt.items() if k!='delta_sha256'})
+        self.assertIsNone(r.restore_model_book_delta(a,corrupt,'1'*40,'2'*40,**opts))
+        stale=copy.deepcopy(brows[0]);stale['entry']+=.0001
+        self.assertFalse(r._native_receipt_row(stale))
+        from alfa_native_dna_ab_receipts import _hash as observation_hash
+        for field,bad in (('entry','NUMERIC_SECRET'),('symbol','arbitrary symbol'),('side',True),('tick',0),('signal_known_ts',rf.NOW+1)):
+            invalid=copy.deepcopy(brows[0]);invalid[field]=bad
+            invalid['observation_sha256']=observation_hash({k:v for k,v in invalid.items() if k!='observation_sha256'})
+            self.assertFalse(r._native_receipt_row(invalid))
+        invalid=copy.deepcopy(brows[0]);invalid['baseline']['sizing']['contracts']='NOT_NUMERIC'
+        invalid['observation_sha256']=observation_hash({k:v for k,v in invalid.items() if k!='observation_sha256'})
+        self.assertFalse(r._native_receipt_row(invalid))
+
+    def test_exact_market_counter_compaction_only(self):
+        from alfa_market_diagnostics import MarketCycle
+        groups=MarketCycle(self.now).report()['by_raw_and_target_order']
+        a={'last_summary':{'decision_audit':{'market_limit_funnel':{'by_raw_and_target_order':groups}}}}
+        b=copy.deepcopy(a)
+        for group in b['last_summary']['decision_audit']['market_limit_funnel']['by_raw_and_target_order'].values():
+            for i in range(64):group['raw_outcomes'][f'REASON_{i}']=i
+            for i in range(64):group['outcomes'][f'REASON_{i}']=i
+        opts=dict(source_frame_sha256='a'*64,nominal_asof=self.now);measure={}
+        delta=r.make_model_book_delta(a,b,'1'*40,'2'*40,operation_measure=measure,**opts)
+        self.assertEqual(delta['status'],'READY_EXACT_MODEL_DELTA')
+        self.assertEqual(delta['op_count'],3);self.assertEqual(measure['compacted_display_rows'],3)
+        self.assertEqual(r.restore_model_book_delta(a,delta,'1'*40,'2'*40,**opts),b)
+
     def test_nested_native_alt_proof_raw_source_privacy(self):
         opts=dict(source_frame_sha256='a'*64,nominal_asof=self.now)
         slot=p.slot('LINK_USDT')+'_active'
@@ -231,7 +333,9 @@ class NativeReplayReceiptTests(unittest.TestCase):
         d={'event_sha256':ev,'actual_paper_placement':{**place,'status':'EXACT_ACTUAL_PAPER_PLACEMENT'},
             'hypothetical_b_placement':{**place,'status':'DETACHED_MODEL_PLACEMENT'},
             'paired_complete':False,'terminal_status':'NOT_EVALUATED'}
-        previous={'decisions':[{'event_sha256':ev,'decision':d}],'terminals':[]}
+        meta=dict(asof_ts=end-1,frame_sha256='a'*64,prior_book_sha256='b'*64,baseline_receipt_sha256='c'*64,
+            code_build_sha='d'*40,prior_runtime_sha='e'*40)
+        previous=source.append_decisions(None,dict(status='OBSERVED_NATIVE_PAIRED_DECISIONS',asof_ts=end-1,records=[d]),meta)
         updates,unknown=replay._terminal_updates(previous,[],prior_a,after_a,prior_b,after_b,end)
         self.assertEqual(unknown,0)
         self.assertEqual([u['outcome']['status'] for u in updates],

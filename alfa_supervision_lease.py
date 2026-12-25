@@ -54,14 +54,17 @@ class Lease:
     issued_ms: int = 0
     expires_ms: int = 0
     last_transition_id: str | None = None
+    owner_high_water: int = 0  # durable run-ID fence even after release
 
     def validate(self):
         _need(type(self.generation) is int and self.generation >= 0 and
               isinstance(self.runtime_sha,str) and HEX40.fullmatch(self.runtime_sha), "INVALID_LEASE")
+        _need(type(self.owner_high_water) is int and self.owner_high_water>=0,'INVALID_OWNER_HIGH_WATER')
         if self.owner is None:
             _need(self.nonce is None and self.issued_ms == self.expires_ms == 0, "INVALID_FREE_LEASE")
         else:
             self.owner.validate()
+            _need(self.owner.run_id==self.owner_high_water,'INVALID_OWNER_HIGH_WATER')
             _need(isinstance(self.nonce,str) and HEX32.fullmatch(self.nonce) and
                   _ts(self.issued_ms) and _ts(self.expires_ms) and
                   0 < self.expires_ms-self.issued_ms <= MAX_LEASE_MS, "INVALID_OWNED_LEASE")
@@ -138,6 +141,7 @@ class Fence:
         _need(_ts(now) and type(begin_mono) is int and begin_mono>=0,"INVALID_CLOCK")
         heads=backend.read();heads.validate()
         old=heads.lease
+        _need(owner.run_id>old.owner_high_water,'OWNER_RUN_ALREADY_SEEN')
         if old.owner is not None:
             _need(now >= old.expires_ms, "OWNER_ACTIVE_SKIP")
             # Query exactly the previous run *attempt*, not a newer rerun or
@@ -152,7 +156,7 @@ class Fence:
         remaining=local_deadline-monotonic_ms()
         _need(0 < remaining <= ttl_ms,"LEASE_ACQUIRE_TIMEOUT")
         new=Lease(old.generation+1,heads.runtime_sha,owner,nonce_factory(),
-                  now2,now2+remaining,old.last_transition_id)
+                  now2,now2+remaining,old.last_transition_id,owner.run_id)
         new.validate()
         try:
             acquired=backend.cas(heads,new,heads.runtime_sha)
@@ -235,7 +239,8 @@ class Fence:
             # this is not an ambiguous CAS and does not kill the local owner.
             _need(not cadence.due(self.monotonic()+reserve_ms),"FULL_SCAN_DUE_CONTINUE")
             try:
-                new=Lease(current.lease.generation+1,current.runtime_sha,last_transition_id=current.lease.last_transition_id)
+                new=Lease(current.lease.generation+1,current.runtime_sha,last_transition_id=current.lease.last_transition_id,
+                          owner_high_water=current.lease.owner_high_water)
                 actual=self.backend.cas(current,new,current.runtime_sha)
                 _need(isinstance(actual,Heads),"RELEASE_CAS_LOST")
                 actual.validate()

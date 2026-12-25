@@ -1066,6 +1066,8 @@ def _advance_single_slot(
     candidate_order=None,
     advance_only=False,
     manual_request=None,
+    primary_depth_required=False,
+    primary_depth_snapshot=None,
 ) -> dict[str, Any]:
     """Advance one paper slot, then admit a new candidate within shared budget."""
     v167=bool(memory.get("_v167_slots"))
@@ -1267,11 +1269,27 @@ def _advance_single_slot(
                 if pending:
                     from mexc_pending_priority import capture_placement_snapshot as _snap_lim
                     _snap_lim(active, pick, by_sym.get(pick["symbol"]), now_ms)
+                # Actual creation boundary, AFTER native second sizing and
+                # local preparation, BEFORE any persistent active/reservation
+                # or consumed-signal mutation. Existing active lifecycle is
+                # completely outside this check.
+                if primary_depth_required:
+                    from alfa_primary_depth_gate import check as _depth_check
+                    witness=_depth_check(pick,primary_depth_snapshot,now_ms,time.time_ns()//1000000)
+                    pick["primary_depth_admission"]=witness
+                    if witness["status"]!="PASS":
+                        pick.update(status="WATCH",status_ua="DEPTH НЕСВІЖИЙ АБО НЕПІДТВЕРДЖЕНИЙ",
+                                    alpha_execution_reason=witness["reason"])
+                        pick.setdefault("rejection_codes",[]).append(witness["reason"])
+                        active=None
+                    else:
+                        active["primary_depth_admission"]=witness
                 # New trades use the restored v17.1.2 lifecycle; no later policy seed.
-                if pick.get("signal_id"):
-                    memory.setdefault("consumed_signals",{})[pick["signal_id"]]=now_ms
-                if pick.get("signal_event_key"):
-                    memory.setdefault("consumed_signals",{})[pick["signal_event_key"]]=now_ms
+                if active is not None:
+                    if pick.get("signal_id"):
+                        memory.setdefault("consumed_signals",{})[pick["signal_id"]]=now_ms
+                    if pick.get("signal_event_key"):
+                        memory.setdefault("consumed_signals",{})[pick["signal_event_key"]]=now_ms
 
     if closed_this_cycle and not v167:
         for row in state.get("instruments",[]):

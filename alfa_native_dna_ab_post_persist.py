@@ -43,28 +43,113 @@ def _allowed_env(frame):
     if not re.fullmatch('[a-f0-9]{40}',frame.get('code_build_sha','')):raise ValueError('BUILD_IDENTITY')
     return {**{k:v for k,v in cfg.items() if v is not None},'GITHUB_SHA':frame['code_build_sha'],source.FLAG:'false'}
 
+def _proof_digest(x):
+    try:return source.digest(x)
+    except (TypeError,ValueError,OverflowError):return None
+
+class _DepthWallReplay:
+    """Use the actual ordinary final wall receipt, never detached wall/nominal.
+
+    A exact ordered source proof is mandatory. B may consume one only when
+    the entire prior native state and all upstream native DNA outputs match
+    A; a changed candidate/ordinal/source/time path is UNKNOWN, not a modeled
+    admission/rejection, and the model cannot continue as if it were known.
+    """
+    def __init__(self,report,alternative,prior_book,baseline_prior,baseline_screens,screens):
+        import alfa_primary_depth_gate as g
+        self.module=g;self.original=g.check;self.alternative=alternative
+        self.prior_same=(not alternative or source.digest(prior_book)==source.digest(baseline_prior))
+        self.baseline_screens=baseline_screens;self.screens=screens
+        self.records=[];self.failed=None;self.calls=0
+        self.report=report
+        if (type(report) is not dict or report.get('version')!=g.VERSION
+            or report.get('threshold_ms')!=g.MAX_AGE_MS or report.get('source_kind')!=g.SOURCE
+            or report.get('status')!='OBSERVED' or report.get('omitted')!=0
+            or report.get('unknown_identity')!=0 or report.get('selected_without_pass')!=0
+            or type(report.get('attempts')) is not int or not 0<=report['attempts']<=g.MAX_RECORDS
+            or type(report.get('records')) is not list or len(report['records'])!=report['attempts']
+            or type(report.get('counts')) is not dict or set(report['counts'])!={'PASS','STALE','UNKNOWN'}
+            or not all(type(n) is int and n>=0 for n in report['counts'].values())
+            or sum(report['counts'].values())!=report['attempts']):
+            raise ValueError('NATIVE_A_DEPTH_RECEIPT_INCOMPLETE')
+        expected_keys={'version','variant_sha256','source_kind','status','reason','source_ts','receive_ts',
+                       'checked_ms','age_ms','snapshot_sha256','nominal_ms','attempt_ordinal','selected'}
+        if any(type(r) is not dict or set(r)!=expected_keys or type(r.get('attempt_ordinal')) is not int
+                or type(r.get('selected')) is not bool or r.get('status') not in ('PASS','STALE','UNKNOWN')
+                or not re.fullmatch('[a-f0-9]{64}',r.get('variant_sha256') or '') for r in report['records']):
+            raise ValueError('NATIVE_A_DEPTH_RECEIPT_INCOMPLETE')
+        self.records=sorted(report['records'],key=lambda r:r['attempt_ordinal'])
+        if ([r['attempt_ordinal'] for r in self.records]!=list(range(1,len(self.records)+1))
+            or any(sum(r['status']==k for r in self.records)!=n for k,n in report['counts'].items())
+            or any(r['selected'] and r['status']!='PASS' for r in self.records)):
+            raise ValueError('NATIVE_A_DEPTH_ATTEMPT_ORDER')
+    def _same_upstream(self):
+        # Every displaced call in actual native prep must have the same
+        # input/output/post-state digest. No reuse on a B-only candidate or
+        # on a changed branch order, even if one later variant hash matches.
+        if not self.prior_same or type(self.baseline_screens) is not list or len(self.baseline_screens)!=len(self.screens):return False
+        keys=('depth_input_sha256','depth_output_sha256','depth_after_sha256','event_sha256')
+        return all(all(a.get(k) is not None and a.get(k)==b.get(k) for k in keys)
+                   for a,b in zip(self.baseline_screens,self.screens))
+    def _unknown(self,c,snapshot,nominal,reason):
+        self.failed=self.failed or reason
+        return self.original(c,snapshot,nominal,None) # detached fail-closed; never used as observed proof
+    def check(self,c,snapshot,nominal,actual_ms):
+        i=self.calls;self.calls+=1
+        if self.alternative and not self._same_upstream():
+            return self._unknown(c,snapshot,nominal,'NATIVE_B_DEPTH_TIMING_UNKNOWN')
+        if i>=len(self.records):
+            return self._unknown(c,snapshot,nominal,'NATIVE_B_DEPTH_TIMING_UNKNOWN' if self.alternative else 'NATIVE_A_DEPTH_ATTEMPT_ORDER')
+        r=self.records[i]
+        if self.module.variant_id(c)!=r['variant_sha256'] or nominal!=r['nominal_ms']:
+            return self._unknown(c,snapshot,nominal,'NATIVE_B_DEPTH_TIMING_UNKNOWN' if self.alternative else 'NATIVE_A_DEPTH_ATTEMPT_ORDER')
+        # A missing snapshot returns UNKNOWN before clock is read in native
+        # helper; otherwise require an observed actual checked_ms, not nominal.
+        checked=r['checked_ms']
+        if type(checked) is not int and snapshot is not None:
+            return self._unknown(c,snapshot,nominal,'NATIVE_B_DEPTH_TIMING_UNKNOWN' if self.alternative else 'NATIVE_A_DEPTH_WALL_UNKNOWN')
+        proof=self.original(c,snapshot,nominal,checked)
+        expected={k:v for k,v in r.items() if k not in ('attempt_ordinal','selected')}
+        if source.digest(proof)!=source.digest(expected):
+            return self._unknown(c,snapshot,nominal,'NATIVE_B_DEPTH_TIMING_UNKNOWN' if self.alternative else 'NATIVE_A_DEPTH_PROOF_MISMATCH')
+        return proof
+    def finish(self,summary):
+        if self.failed:raise ValueError(self.failed)
+        current=summary.get('primary_depth_final_gate')
+        if self.alternative and self.calls==0:
+            if type(current) is not dict or current.get('status')!='OBSERVED' or current.get('attempts')!=0:raise ValueError('NATIVE_B_DEPTH_TIMING_UNKNOWN')
+            return
+        if self.calls!=len(self.records) or _proof_digest(current)!=_proof_digest(self.report):
+            raise ValueError('NATIVE_B_DEPTH_TIMING_UNKNOWN' if self.alternative else 'NATIVE_A_DEPTH_PROOF_MISMATCH')
+
 @archival_cycle
-def _arm(frame,prior_book,alternative=False):
+def _arm(frame,prior_book,alternative=False,actual_depth_report=None,baseline_prior=None,baseline_screens=None):
     """Native decision on independently owned copies, no persist/actual orders."""
     now=frame['asof_ts'];b=deepcopy(prior_book);screens=[]
     original=p.dna.displaced
     def displaced(c,series,zones,when,**kwargs):
         if kwargs or when!=now:raise ValueError('UNEXPECTED_REPLAY_SCOPE')
         r={}
+        before_sha=_proof_digest(c)
         if alternative:
             result=native.native_reachability_displaced(original,c,series,zones,when,r)
         else:
             result=original(c,series,zones,when)
             r['status']='NATIVE_UNCHANGED_BASELINE'
+        r['depth_input_sha256']=before_sha
+        r['depth_output_sha256']=_proof_digest(result)
+        r['depth_after_sha256']=_proof_digest(c)
         r['event_sha256']=_event_hash((prior_book.get(p.paper_session.KEY) or {}).get('id'),c)
         r['native_level_count']=len(result[0]);r['native_reason']=str(result[1])[:220]
         screens.append(r)
         return result
     env=_allowed_env(frame)
+    wall=_DepthWallReplay(actual_depth_report,alternative,prior_book,baseline_prior,baseline_screens,screens)
     with patch.dict(os.environ,env,clear=True),patch('socket.socket',side_effect=_blocked_network),            patch('time.time',return_value=now/1000),patch('time.time_ns',return_value=now*1000000),            audit.capture_private() as trace,receipts.capture() as scope:
-        with patch.object(p.dna,'displaced',side_effect=displaced):
+        with patch.object(p.dna,'displaced',side_effect=displaced),patch.object(wall.module,'check',side_effect=wall.check):
             summary=p.update(sc,b,deepcopy(frame['state']),deepcopy(frame['inputs']),
                 deepcopy(frame['transfers']),allow_new=frame['allow_new'],flow=deepcopy(frame['flow']))
+        wall.finish(summary)
         if not (scope.get('finished') is True and scope.get('failed') is False and len(trace)==2
                 and trace[0].get('version')==audit.VERSION and trace[1].get('version')==receipts.VERSION
                 and trace[1].get('status')=='OBSERVED'):
@@ -73,7 +158,9 @@ def _arm(frame,prior_book,alternative=False):
         actual=native.capture_native_placements(prior_book,b,now)
     if summary.get('mode')!='PAPER_SEPARATE_ACCOUNT' or actual.get('status')!='OBSERVED_NATIVE_PLACEMENTS':
         raise ValueError('NATIVE_ARM_NOT_OBSERVED')
-    return dict(book=b,summary=summary,trace=trace[0],gate_rows=rows,placements=actual,screens=screens)
+    return dict(book=b,summary=summary,trace=trace[0],gate_rows=rows,placements=actual,screens=screens,
+        depth_status=('B_NO_FINAL_ATTEMPT' if alternative and wall.calls==0 else 'B_EXACT_A_WALL_MATCH' if alternative else 'EXACT_ACTUAL_WALL_PROOF'),
+        depth_attempts=wall.calls)
 
 def _event_hash(session,identity):
     return public_ab._event(identity,session)
@@ -156,10 +243,12 @@ def _terminal_updates(previous,new_rows,prior_a,after_a,prior_b,after_b,now):
     # Recover only exact order identity; never infer a fill from price touch.
     existing=(previous or {}).get('terminals') or []
     seen={(r.get('event_sha256'),r.get('arm')) for r in existing if isinstance(r,dict)}
-    old=(previous or {}).get('decisions') or []
+    old=source.active_epoch_rows(previous)
+    all_old={r['event_sha256'] for r in (previous or {}).get('decisions') or []}
+    all_old.update(((previous or {}).get('model_epoch_transition') or {}).get('inherited_event_sha256') or [])
     decisions={r['event_sha256']:r['decision'] for r in old}
     for r in new_rows:
-        decisions.setdefault(r['event_sha256'],r)
+        if r['event_sha256'] not in all_old:decisions.setdefault(r['event_sha256'],r)
     updates=[];unknown=0
     for ev,d in decisions.items():
         for arm,key,prior,after in (('A','actual_paper_placement',prior_a,after_a),
@@ -193,11 +282,14 @@ def _terminal_updates(previous,new_rows,prior_a,after_a,prior_b,after_b,now):
             updates.append(dict(event_sha256=ev,arm=arm,observed_asof_ts=now,outcome=out))
     return updates,unknown
 
-def evaluate(frame,prior_book,actual_book,actual_baseline,meta=None,previous=None,previous_asof=None):
+def evaluate(frame,prior_book,actual_book,actual_baseline,meta=None,previous=None,previous_asof=None,actual_depth_report=None):
+    transition=None
     try:
         now=frame['asof_ts'];session=(prior_book.get(p.paper_session.KEY) or {}).get('id')
         if not isinstance(session,str) or not session:return _hold('SESSION_UNKNOWN')
-        a=_arm(frame,prior_book,False)
+        a=_arm(frame,prior_book,False,actual_depth_report)
+        depth_digest=source.digest(actual_depth_report)
+        if isinstance(meta,dict):meta={**meta,'actual_depth_report_sha256':depth_digest}
         live_digest=source.digest(actual_baseline)
         replay_receipt=a['summary'].get('decision_audit',{}).get('native_dna_ab_receipts')
         if source.digest(replay_receipt)!=live_digest:return _hold('BASELINE_RECEIPT_PARITY_MISMATCH')
@@ -205,8 +297,21 @@ def evaluate(frame,prior_book,actual_book,actual_baseline,meta=None,previous=Non
             actual=native.capture_native_placements(prior_book,actual_book,now)
         if actual.get('status')!='OBSERVED_NATIVE_PLACEMENTS' or actual!=a['placements']:
             return _hold('BASELINE_NATIVE_PLACEMENT_PARITY_MISMATCH')
-        model_prior,genesis=_model_prior(frame,prior_book,previous,previous_asof)
-        b=_arm(frame,model_prior,True)
+        failed_epoch=(isinstance(previous,dict) and previous.get('model_epoch_started') is True
+            and previous.get('model_failure')=='DELTA_RAW_SOURCE_SHAPE' and previous.get('model_delta') is None)
+        cap_diagnostic=(failed_epoch and (previous.get('continuity_privacy_diagnostic') or {}).get('reason')=='DELTA_OP_CAP'
+            and previous.get('continuity_cap_diagnostic') is None)
+        diagnostic_only=(failed_epoch and (previous.get('continuity_privacy_diagnostic') is None or cap_diagnostic))
+        if not diagnostic_only and isinstance(meta,dict):
+            inherited=p.positions(prior_book)
+            inherited_ids=[_event_hash(session,native._id(x)) for x in inherited]
+            if all(inherited_ids):
+                transition=source.prospective_epoch_transition(previous,meta,len(inherited),
+                    source.digest([native._id(x) for x in inherited]),sorted(set(inherited_ids)))
+        if diagnostic_only:model_prior,genesis=prior_book,False
+        elif transition is not None:model_prior,genesis=prior_book,True
+        else:model_prior,genesis=_model_prior(frame,prior_book,previous,previous_asof)
+        b=_arm(frame,model_prior,True,actual_depth_report,prior_book,a['screens'])
         ga,ua=_gate_groups(a,session);gb,ub=_gate_groups(b,session)
         pa,pb=_placements_map(a,session),_placements_map(b,session)
         rows=[];unknown=0
@@ -250,13 +355,31 @@ def evaluate(frame,prior_book,actual_book,actual_baseline,meta=None,previous=Non
             # native trading state, not a reconstructed risk proxy.
             if source.digest({k:v for k,v in a['book'].items() if k!='last_summary'})!=source.digest({k:v for k,v in actual_book.items() if k!='last_summary'}):
                 return _hold('BASELINE_TRADING_BOOK_PARITY_MISMATCH')
+            operations={}
             delta=native.make_model_book_delta(actual_book,b['book'],frame['code_build_sha'],frame['prior_runtime_sha'],
-                source_frame_sha256=meta['frame_sha256'],nominal_asof=now)
+                source_frame_sha256=meta['frame_sha256'],nominal_asof=now,operation_measure=operations)
+            if diagnostic_only:
+                # One fresh detached decision-only check; NEVER resume, reseed,
+                # publish B delta, or enroll new events in the failed epoch.
+                diagnostic=dict(version='DNA_DELTA_CAP_DIAG_V1' if cap_diagnostic else 'DNA_DELTA_PRIVACY_DIAG_V1',
+                    status=delta.get('status'),reason=delta.get('reason'),
+                    privacy_diagnostic=delta.get('privacy_diagnostic'),asof_ts=now,
+                    frame_sha256=meta['frame_sha256'],code_build_sha=frame['code_build_sha'],
+                    prior_runtime_sha=frame['prior_runtime_sha'],historic_continuity_restored=False)
+                if cap_diagnostic:
+                    diagnostic['operation_diagnostic']=delta.get('operation_diagnostic') or operations or None
+                return dict(version=VERSION,status='HOLD',reason='ORIGINAL_B_CONTINUITY_UNRECOVERABLE',asof_ts=now,
+                    **{'continuity_cap_diagnostic' if cap_diagnostic else 'continuity_privacy_diagnostic':diagnostic})
+            if transition is not None and delta.get('status')!='READY_EXACT_MODEL_DELTA':
+                return _hold('PROSPECTIVE_EPOCH_DELTA_UNKNOWN',prospective_epoch_attempt={
+                    'version':source.EPOCH_VERSION,'status':'HOLD','reason':'PROSPECTIVE_EPOCH_DELTA_UNKNOWN',
+                    'source':{k:meta.get(k) for k in source.EPOCH_SOURCE_KEYS},'old_head_sha256':transition['old_head_sha256']})
             # Terminal paired evidence is only eligible while exact B
             # continuation is sealed. No fake result from a broken delta.
             if delta.get('status')=='READY_EXACT_MODEL_DELTA':
                 with patch.dict(os.environ,_allowed_env(frame),clear=True):
-                    terminal_updates,terminal_unknown=_terminal_updates(previous,rows,prior_book,actual_book,model_prior,b['book'],now)
+                    terminal_previous={**previous,'model_epoch_transition':transition} if transition is not None else previous
+                    terminal_updates,terminal_unknown=_terminal_updates(terminal_previous,rows,prior_book,actual_book,model_prior,b['book'],now)
         return dict(version=VERSION,status='OBSERVED_NATIVE_PAIRED_DECISIONS',asof_ts=now,
             model_epoch_started=True,model_genesis=genesis,model_delta=delta,
             model_continuity_status=delta.get('status',UNKNOWN) if isinstance(delta,dict) else UNKNOWN,
@@ -266,10 +389,17 @@ def evaluate(frame,prior_book,actual_book,actual_baseline,meta=None,previous=Non
             recorded_decisions=len(rows),unknown_paired_decisions=unknown,omitted=max(0,len(both)-MAX_EVENTS),
             screen_calls=len(b['screens']),paired_complete=0,pair_report_threshold=30,
             terminal_status='TERMINAL_UPDATES_OBSERVED' if terminal_updates else 'PENDING_OR_UNKNOWN',terminal_updates=terminal_updates,
-            terminal_unknown=terminal_unknown,actual_realised_from_counterfactual=False,records=rows)
+            terminal_unknown=terminal_unknown,actual_realised_from_counterfactual=False,records=rows,
+            depth_a_status=a['depth_status'],depth_b_status=b['depth_status'],depth_a_attempts=a['depth_attempts'],
+            depth_b_attempts=b['depth_attempts'],actual_depth_report_sha256=depth_digest,
+            **({'model_epoch_transition':transition} if transition is not None else {}))
     except Exception as exc:
         # Only fixed known codes, never print native exceptions or raw book.
-        allowed={'CONFIG_SCOPE','CONFIG_TYPE','NOT_ORDINARY_PRIMARY','BUILD_IDENTITY','UNEXPECTED_REPLAY_SCOPE','NATIVE_GATE_RECEIPT_INCOMPLETE','PRIVATE_CANDIDATE_V2_HOLD','NATIVE_ARM_NOT_OBSERVED','PLACEMENT_UNKNOWN','PLACEMENT_IDENTITY_UNKNOWN','MODEL_ARCHIVE_FLUSH_UNSUPPORTED','MODEL_CONTINUITY_MISSING','MODEL_BUILD_CHANGED','MODEL_PRIOR_SOURCE_GAP','MODEL_PRIOR_DIGEST_MISMATCH','MODEL_CONTINUITY_HOLD'}
+        if transition is not None:
+            reason='PROSPECTIVE_EPOCH_DEPTH_UNKNOWN' if str(exc)=='NATIVE_B_DEPTH_TIMING_UNKNOWN' else 'PROSPECTIVE_EPOCH_NATIVE_INCOMPLETE'
+            return _hold(reason,prospective_epoch_attempt={'version':source.EPOCH_VERSION,'status':'HOLD','reason':reason,
+                'source':{k:meta.get(k) for k in source.EPOCH_SOURCE_KEYS},'old_head_sha256':transition['old_head_sha256']})
+        allowed={'CONFIG_SCOPE','CONFIG_TYPE','NOT_ORDINARY_PRIMARY','BUILD_IDENTITY','UNEXPECTED_REPLAY_SCOPE','NATIVE_GATE_RECEIPT_INCOMPLETE','PRIVATE_CANDIDATE_V2_HOLD','NATIVE_ARM_NOT_OBSERVED','PLACEMENT_UNKNOWN','PLACEMENT_IDENTITY_UNKNOWN','MODEL_ARCHIVE_FLUSH_UNSUPPORTED','MODEL_CONTINUITY_MISSING','MODEL_BUILD_CHANGED','MODEL_PRIOR_SOURCE_GAP','MODEL_PRIOR_DIGEST_MISMATCH','MODEL_CONTINUITY_HOLD','NATIVE_A_DEPTH_RECEIPT_INCOMPLETE','NATIVE_A_DEPTH_ATTEMPT_ORDER','NATIVE_A_DEPTH_WALL_UNKNOWN','NATIVE_A_DEPTH_PROOF_MISMATCH','NATIVE_B_DEPTH_TIMING_UNKNOWN'}
         return _hold(str(exc) if str(exc) in allowed else 'DETACHED_NATIVE_REPLAY_INCOMPLETE')
 
 def _read_json(path,cap=MAX_GIT_BYTES):
@@ -302,7 +432,7 @@ def main():
         prior_book=_book(prior/'multi_scanner_memory.json')
         actual=_book(stage/'multi_scanner_memory.json')
         frame,reason=source.load_exact(root,meta,prior_book,da.get('native_dna_ab_receipts'))
-        result=_hold(reason) if frame is None else evaluate(frame,prior_book,actual,da['native_dna_ab_receipts'],meta,previous_state.get(source.RUNTIME_KEY),previous_state.get('updated_ts'))
+        result=_hold(reason) if frame is None else evaluate(frame,prior_book,actual,da['native_dna_ab_receipts'],meta,previous_state.get(source.RUNTIME_KEY),previous_state.get('updated_ts'),state['main_summary'].get('primary_depth_final_gate'))
         result['source_prior_runtime_sha']=meta['prior_runtime_sha'];result['source_frame_sha256']=meta['frame_sha256']
     except Exception:
         result=_hold('EXACT_STORED_SOURCE_UNAVAILABLE')
