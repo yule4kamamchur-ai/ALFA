@@ -98,7 +98,8 @@ class MarketBreakRetest(unittest.TestCase):
             state['instruments']=[row]
             state['health']['source']='GITHUB_ACTIONS';state['health']['microstructure_schedule']='DEPTH_LAST'
             def run(enabled,missing=False,moderate=False,stale=False,duplicate=False):
-                os.environ['ALFA_MARKET_BREAK_RETEST_ENABLED']='true' if enabled else 'false'
+                if enabled is None:os.environ.pop('ALFA_MARKET_BREAK_RETEST_ENABLED',None)
+                else:os.environ['ALFA_MARKET_BREAK_RETEST_ENABLED']='true' if enabled else 'false'
                 x=copy.deepcopy(state);book={}
                 if missing:x['instruments'][0].pop('liquidation_mark')
                 if moderate:
@@ -120,16 +121,45 @@ class MarketBreakRetest(unittest.TestCase):
                     mm[-2]=b(T,100.25,100.30,99.99,100.05)
                     mm[-1]=b(T+60000,100.05,100.35,100.0,100.25)
                     x['instruments'][0]['_potential_series'].update(Min1=bars(mm),Min5=bars(ff))
-                result=p.update(sc,book,x,copy.deepcopy(inputs),allow_new=True,flow=local_flow)
-                return result,book
-            on,book=run(True)
-            off,old=run(False)
-            bad,badbook=run(True,True)
-            moderate,moderate_book=run(True,False,True)
-            stale,stale_book=run(True,False,True,True)
-            dup,dup_book=run(True,False,False,False,True)
+                # Observe actual enrollment inputs without replacing the native
+                # writers; the fixture must exercise a genuine selected MARKET.
+                enrollment={'probes':[],'pair_selected':[],'pair_candidates':[]}
+                def ident(c):
+                    return (c.get('signal_id'),c.get('order_type'),c.get('entry'),
+                            c.get('stop'),c.get('tp'),(c.get('v178_context') or {}).get('entry_model'))
+                start=p.probe_start;register=p.paired.register_candidates
+                def probe_spy(b,c,t):
+                    enrollment['probes'].append(ident(c))
+                    return start(b,c,t)
+                def pair_spy(b,selected,candidates,t):
+                    candidates=list(candidates)
+                    enrollment['pair_selected'].extend(map(ident,selected))
+                    enrollment['pair_candidates'].extend(map(ident,candidates))
+                    return register(b,selected,iter(candidates),t)
+                with patch.object(p,'probe_start',side_effect=probe_spy),patch.object(p.paired,'register_candidates',side_effect=pair_spy):
+                    result=p.update(sc,book,x,copy.deepcopy(inputs),allow_new=True,flow=local_flow)
+                return result,book,enrollment
+            on,book,on_enroll=run(True)
+            off,old,off_enroll=run(False)
+            default,default_book,default_enroll=run(None)
+            bad,badbook,bad_enroll=run(True,True)
+            moderate,moderate_book,moderate_enroll=run(True,False,True)
+            moderate_off,moderate_old,moderate_off_enroll=run(False,False,True)
+            stale,stale_book,stale_enroll=run(True,False,True,True)
+            dup,dup_book,dup_enroll=run(True,False,False,False,True)
         audit=lambda r:r['decision_audit']['market_limit_funnel']['native_market_break_retest']
         self.assertEqual(audit(off)['raw'],0)
+        self.assertEqual(default,off)
+        self.assertEqual(default_book,old)
+        self.assertEqual(default_enroll,off_enroll)
+        # Neither rejected nor admitted new model may consume legacy
+        # hypothetical quota or be registered as a paired old-policy cohort.
+        self.assertTrue(off_enroll['probes'] or off_enroll['pair_candidates'])
+        self.assertEqual(on_enroll,off_enroll)
+        self.assertEqual(moderate_enroll,moderate_off_enroll)
+        for observed in (on_enroll,bad_enroll,moderate_enroll,stale_enroll,dup_enroll):
+            for rows in observed.values():
+                self.assertFalse(any(row[-1]==early.BREAK_RETEST for row in rows),observed)
         self.assertEqual((audit(on)['raw'],audit(on)['targets']),(1,1))
         self.assertEqual(audit(on)['funded_preview'],{'FUNDED_PREVIEW_PASS':1})
         self.assertEqual(audit(on)['outcomes'],{'V171_NONPREF_MARKET_NEEDS_PROOF':1})

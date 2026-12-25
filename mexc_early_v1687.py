@@ -50,8 +50,8 @@ def trigger(rows,side,step,tick,kind,atr_fn):
 
 
 def market_break_retest_enabled():
-    """Ordinary primary integration only; immediate rollback without touching gates."""
-    return os.getenv('ALFA_MARKET_BREAK_RETEST_ENABLED','true').strip().lower() in ('1','true','yes')
+    """Explicit opt-in only; rollback without touching native gates."""
+    return os.getenv('ALFA_MARKET_BREAK_RETEST_ENABLED','false').strip().lower() in ('1','true','yes')
 
 
 def is_break_retest_candidate(c):

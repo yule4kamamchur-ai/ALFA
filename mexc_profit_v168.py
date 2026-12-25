@@ -1808,7 +1808,9 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         seen=set()
         htf_ctx = st.context(m15, h1, now) if confluence.enabled() or dna.enabled() or paired.enabled() else None
         if audit.base_context_cycle is not None:audit.base_context(sym,htf_ctx,local,series,state.get('btc_macro'))
-        raw_dir_pool = [{'side': r.get('side'), 'v167_route': route(r)} for r in candidates + alternatives + new + smc_new + early_new + rebuilt if route(r) and route(r) not in RESEARCH_ROUTES and r.get('side') in (1, -1) and r.get('status') in ('READY', 'WATCH')]
+        # New MARKET nomination must not act as legacy confluence evidence.
+        # Its own native DNA admission does not consult the confluence map.
+        raw_dir_pool = [{'side': r.get('side'), 'v167_route': route(r)} for r in candidates + alternatives + new + smc_new + early_new + rebuilt if not early.is_break_retest_candidate(r) and route(r) and route(r) not in RESEARCH_ROUTES and r.get('side') in (1, -1) and r.get('status') in ('READY', 'WATCH')]
         agree_map, oppose_map = confluence.direction_map(raw_dir_pool) if confluence.enabled() else ({1: set(), -1: set()}, {1: set(), -1: set()})
         for rawc in candidates+alternatives+new+smc_new+early_new+rebuilt:
             name=route(rawc)
@@ -2059,11 +2061,17 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     for sym,record in limit_cancellations.items():
         diag.setdefault(sym,{})['limit_cancelled']={k:record[k] for k in ('reason','ts','entry','replacement_symbol','distance_r','distance_atr') if k in record}
 
+    # Only the verified new-market model is excluded from fresh legacy
+    # hypothetical enrollment. Keep actual native orders/history and the
+    # ordinary legacy probe/pair policy unchanged; filter before quota rank.
+    def legacy_enrollment(c):
+        return (c.get('v178_context') or {}).get('entry_model') != early.BREAK_RETEST
+    legacy_watch_pool=[c for c in watch_pool if legacy_enrollment(c)]
     # Fair bounded probe allocation: one per policy per symbol and no duplicate episode.
-    for c in quota.fair_candidates(watch_pool,RESEARCH_ROUTES):
+    for c in quota.fair_candidates(legacy_watch_pool,RESEARCH_ROUTES):
         if all(c is not pick for pick in selected):probe_start(book,c,now)
     if allow_new and not quiet_hours and paired.enabled():
-        paired.register_candidates(book,selected,quota.fair_candidates(watch_pool,RESEARCH_ROUTES),now)
+        paired.register_candidates(book,[c for c in selected if legacy_enrollment(c)],quota.fair_candidates(legacy_watch_pool,RESEARCH_ROUTES),now)
     book['last_run_ts']=now;book['cycles']=book.get('cycles',0)+1
     cancelled=book.get('v1712_restore_cancelled',[])
     if len(cancelled)>240:
