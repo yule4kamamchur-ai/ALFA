@@ -242,3 +242,196 @@ def terminal_receipt(admission,book,asof):
                 'terminal_ts':closed,'strict_observed_m1':h['quality']=='OBSERVED_M1'}
     except (AttributeError,KeyError,TypeError,ValueError,OverflowError,ArithmeticError):
         return unknown
+
+
+# ---------------------------------------------------------------- bounded B continuation
+DELTA_VERSION='ALFA_DNA_NATIVE_MODEL_BOOK_DELTA_V1'
+DELTA_MAX_OPS=256
+DELTA_MAX_BYTES=65536
+DELTA_MAX_VALUE_BYTES=16384
+DELTA_MAX_DEPTH=24
+_DELTA_FORBIDDEN=frozenset(('authorization','api_key','api_secret','private_key','password','access_token','secret','token','pem',
+    'candles_1m','candles_5m','candles_15m','_trend_h1','_trend_h4','_potential_series','raw_bars',
+    'raw_market','prepared_input','market_receipts','execution_payload'))
+
+
+def _json_bytes(v):
+    return json.dumps(v,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode()
+
+
+def _ordered_hash(v):
+    return hashlib.sha256(_json_bytes(v)).hexdigest()
+
+
+def _normalized_book(v):
+    # Follow the native runtime's JSON boundary (tuples become lists).
+    if type(v) is not dict:raise ValueError('BOOK_SHAPE')
+    result=json.loads(_json_bytes(v))
+    if type(result) is not dict:raise ValueError('BOOK_SHAPE')
+    return result
+
+
+def _sha40(v):
+    return type(v) is str and len(v)==40 and all(x in '0123456789abcdef' for x in v)
+
+
+def _check_key(k):
+    normalized=k.lower().replace('_','').replace('-','') if type(k) is str else ''
+    if (type(k) is not str or not k or len(k)>220 or k.lower() in _DELTA_FORBIDDEN
+        or normalized in ('apikey','apisecret','privatekey','password','accesstoken','authorization','secret','token','pem')
+        or normalized.startswith('candles')):
+        raise ValueError('DELTA_FORBIDDEN_PATH')
+
+
+def _check_path(path):
+    if type(path) is not list or not path or len(path)>DELTA_MAX_DEPTH:
+        raise ValueError('DELTA_PATH')
+    for k in path:
+        if type(k) is int:
+            if k<0:raise ValueError('DELTA_PATH')
+        else:_check_key(k)
+
+
+def _check_value(value):
+    if len(_json_bytes(value))>DELTA_MAX_VALUE_BYTES:
+        raise ValueError('DELTA_VALUE_CAP')
+    def walk(v,depth):
+        if depth>DELTA_MAX_DEPTH:raise ValueError('DELTA_VALUE_DEPTH')
+        if type(v) is dict:
+            for k,x in v.items():
+                _check_key(k);walk(x,depth+1)
+        elif type(v) is list:
+            for x in v:walk(x,depth+1)
+        elif v is not None and type(v) not in (str,bool,int,float):
+            raise ValueError('DELTA_VALUE_SHAPE')
+    walk(value,0)
+
+
+def _same(a,b):
+    # JSON exact, incl. integer vs float and signed zero.
+    if type(a) is not type(b):return False
+    if type(a) is float:return _json_bytes(a)==_json_bytes(b)
+    if type(a) in (dict,list):return a==b and _json_bytes(a)==_json_bytes(b)
+    return a==b
+
+
+def make_model_book_delta(baseline_after,model_after,build_sha,anchor_runtime_sha,*,source_frame_sha256,nominal_asof):
+    """Bounded deterministic continuation; never a standalone order model.
+
+    Call after both actual native detached updates on the same sealed source.
+    Store the result only outside the primary book. No frame/book dump,
+    truncated operation list, root replacement, or assumed next-state hash.
+    """
+    unknown=dict(version=DELTA_VERSION,status=UNKNOWN,reason='DELTA_SOURCE_OR_CAP_UNKNOWN')
+    if not (_sha40(build_sha) and _sha40(anchor_runtime_sha) and type(source_frame_sha256) is str and len(source_frame_sha256)==64
+            and all(c in '0123456789abcdef' for c in source_frame_sha256) and type(nominal_asof) is int and nominal_asof>0):return unknown
+    try:
+        a=_normalized_book(baseline_after);b=_normalized_book(model_after)
+        ops=[]
+        def emit(op,path,**fields):
+            if op!='dict_order' or path:_check_path(path)
+            if len(ops)>=DELTA_MAX_OPS:raise ValueError('DELTA_OP_CAP')
+            for v in fields.values():_check_value(v)
+            if op=='dict_order':
+                for k in fields['keys']:_check_key(k)
+            ops.append(dict(op=op,path=list(path),**fields))
+        def diff(x,y,path):
+            if _same(x,y):return
+            if len(path)>DELTA_MAX_DEPTH:raise ValueError('DELTA_PATH_DEPTH')
+            if type(x) is dict and type(y) is dict:
+                for k in x:
+                    if k not in y:emit('delete',path+[k])
+                for k in y:
+                    if k not in x:emit('set',path+[k],value=y[k])
+                    else:diff(x[k],y[k],path+[k])
+                projected=[k for k in x if k in y]+[k for k in y if k not in x]
+                if projected!=list(y):emit('dict_order',path,keys=list(y))
+            elif type(x) is list and type(y) is list:
+                if len(x)==len(y):
+                    for i,(u,v) in enumerate(zip(x,y)):diff(u,v,path+[i])
+                else:
+                    left=0;limit=min(len(x),len(y))
+                    while left<limit and _same(x[left],y[left]):left+=1
+                    right=0
+                    while right<limit-left and _same(x[len(x)-1-right],y[len(y)-1-right]):right+=1
+                    emit('splice',path,index=left,remove=len(x)-left-right,
+                         values=y[left:len(y)-right if right else len(y)])
+            else:
+                emit('set',path,value=y)
+        diff(a,b,[])
+        body=dict(version=DELTA_VERSION,status='READY_EXACT_MODEL_DELTA',
+                  build_sha=build_sha,anchor_runtime_sha=anchor_runtime_sha,source_frame_sha256=source_frame_sha256,nominal_asof=nominal_asof,
+                  baseline_book_sha256=_ordered_hash(a),model_book_sha256=_ordered_hash(b),
+                  op_count=len(ops),ops=ops)
+        result={**body,'delta_sha256':_ordered_hash(body)}
+        if len(_json_bytes(result))>DELTA_MAX_BYTES:raise ValueError('DELTA_BYTE_CAP')
+        # Never publish a delta which cannot reproduce the complete exact B.
+        check=restore_model_book_delta(a,result,build_sha,anchor_runtime_sha,source_frame_sha256=source_frame_sha256,nominal_asof=nominal_asof)
+        if check is None or _ordered_hash(check)!=body['model_book_sha256']:
+            raise ValueError('DELTA_RESTORE_MISMATCH')
+        return result
+    except (AttributeError,KeyError,TypeError,ValueError,OverflowError,ArithmeticError):
+        return unknown
+
+
+def restore_model_book_delta(baseline_prior,record,build_sha,anchor_runtime_sha,*,source_frame_sha256,nominal_asof):
+    """Return an owned exact B book, or None. No fallback to baseline."""
+    try:
+        keys={'version','status','build_sha','anchor_runtime_sha','source_frame_sha256','nominal_asof','baseline_book_sha256','model_book_sha256','op_count','ops','delta_sha256'}
+        if (type(record) is not dict or set(record)!=keys or record['version']!=DELTA_VERSION
+            or record['status']!='READY_EXACT_MODEL_DELTA' or not _sha40(build_sha) or not _sha40(anchor_runtime_sha)
+            or record['build_sha']!=build_sha or record['anchor_runtime_sha']!=anchor_runtime_sha
+            or type(source_frame_sha256) is not str or len(source_frame_sha256)!=64 or not all(c in '0123456789abcdef' for c in source_frame_sha256)
+            or type(nominal_asof) is not int or nominal_asof<=0 or record['source_frame_sha256']!=source_frame_sha256 or record['nominal_asof']!=nominal_asof
+            or len(_json_bytes(record))>DELTA_MAX_BYTES or type(record['ops']) is not list
+            or type(record['op_count']) is not int or record['op_count']!=len(record['ops']) or record['op_count']>DELTA_MAX_OPS):
+            return None
+        body={k:v for k,v in record.items() if k!='delta_sha256'}
+        if _ordered_hash(body)!=record['delta_sha256']:return None
+        model=_normalized_book(baseline_prior)
+        if _ordered_hash(model)!=record['baseline_book_sha256']:return None
+        def child(parent,key):
+            if type(parent) is dict and type(key) is str and key in parent:return parent[key]
+            if type(parent) is list and type(key) is int and 0<=key<len(parent):return parent[key]
+            raise ValueError('DELTA_PATH_UNKNOWN')
+        for op in record['ops']:
+            if type(op) is not dict:raise ValueError('DELTA_OP')
+            path=op.get('path');kind=op.get('op')
+            if kind!='dict_order' or path!=[]:_check_path(path)
+            if kind=='dict_order':
+                if set(op)!={'op','path','keys'} or type(op['keys']) is not list:raise ValueError('DELTA_DICT_ORDER')
+                node=model
+                for k in path:node=child(node,k)
+                keys=op['keys'];_check_value(keys)
+                for k in keys:_check_key(k)
+                if type(node) is not dict or any(type(k) is not str for k in keys) or len(keys)!=len(node) or set(keys)!=set(node):raise ValueError('DELTA_DICT_ORDER')
+                if len(set(keys))!=len(keys):raise ValueError('DELTA_DICT_ORDER')
+                # Order-only operation; no root value replacement or new keys.
+                ordered={k:node[k] for k in keys};node.clear();node.update(ordered)
+            elif kind=='splice':
+                if set(op)!={'op','path','index','remove','values'}:raise ValueError('DELTA_OP')
+                node=model
+                for k in path:node=child(node,k)
+                i,n,v=op['index'],op['remove'],op['values']
+                if (type(node) is not list or type(i) is not int or type(n) is not int or i<0 or n<0
+                    or i>len(node) or i+n>len(node) or type(v) is not list):raise ValueError('DELTA_SPLICE')
+                _check_value(v);node[i:i+n]=deepcopy(v)
+            elif kind=='set':
+                if set(op)!={'op','path','value'}:raise ValueError('DELTA_OP')
+                node=model
+                for k in path[:-1]:node=child(node,k)
+                key=path[-1];v=op['value'];_check_value(v)
+                if type(node) is dict and type(key) is str:node[key]=deepcopy(v)
+                elif type(node) is list and type(key) is int and key<len(node):node[key]=deepcopy(v)
+                else:raise ValueError('DELTA_SET')
+            elif kind=='delete':
+                if set(op)!={'op','path'}:raise ValueError('DELTA_OP')
+                node=model
+                for k in path[:-1]:node=child(node,k)
+                key=path[-1]
+                if type(node) is not dict or type(key) is not str or key not in node:raise ValueError('DELTA_DELETE')
+                del node[key]
+            else:raise ValueError('DELTA_OP')
+        return model if _ordered_hash(model)==record['model_book_sha256'] else None
+    except (AttributeError,KeyError,TypeError,ValueError,OverflowError,ArithmeticError):
+        return None

@@ -114,6 +114,43 @@ class NativeReplayReceiptTests(unittest.TestCase):
         witness['identity']['signal_event_key']='OTHER'
         self.assertEqual(r.placement_ttl_status(receipt,witness),'UNKNOWN')
 
+    def test_bounded_delta_exact_native_book_and_no_baseline_mutation(self):
+        prior,a=self.native_admission()
+        model=copy.deepcopy(self.book)
+        saved=copy.deepcopy(prior)
+        kwargs=dict(source_frame_sha256='a'*64,nominal_asof=self.now)
+        delta=r.make_model_book_delta(prior,model,'1'*40,'2'*40,**kwargs)
+        self.assertEqual(delta['status'],'READY_EXACT_MODEL_DELTA')
+        rebuilt=r.restore_model_book_delta(prior,delta,'1'*40,'2'*40,**kwargs)
+        self.assertEqual(rebuilt,model)
+        self.assertEqual(prior,saved)
+        self.assertEqual(r.capture_native_placements(prior,rebuilt,self.now)['placements'][0],a)
+        wrong=copy.deepcopy(prior);wrong['extra']='changed'
+        self.assertIsNone(r.restore_model_book_delta(wrong,delta,'1'*40,'2'*40,**kwargs))
+        self.assertIsNone(r.restore_model_book_delta(prior,delta,'1'*40,'3'*40,**kwargs))
+        self.assertIsNone(r.restore_model_book_delta(prior,delta,'1'*40,'2'*40,source_frame_sha256='b'*64,nominal_asof=self.now))
+        tampered=copy.deepcopy(delta);tampered['model_book_sha256']='0'*64
+        self.assertIsNone(r.restore_model_book_delta(prior,tampered,'1'*40,'2'*40,**kwargs))
+
+    def test_delta_splice_exact_and_no_large_raw_or_secret_state(self):
+        opts=dict(source_frame_sha256='a'*64,nominal_asof=self.now)
+        a={'history':[{'x':1},{'x':2},{'x':3}],'slots':{'x':1},'type':1}
+        b={'history':[{'x':1},{'x':4},{'x':5},{'x':3}],'slots':{'y':2},'type':1.0}
+        d=r.make_model_book_delta(a,b,'1'*40,'2'*40,**opts)
+        self.assertEqual(d['status'],'READY_EXACT_MODEL_DELTA')
+        self.assertTrue(any(o['op']=='splice' for o in d['ops']))
+        self.assertEqual(r.restore_model_book_delta(a,d,'1'*40,'2'*40,**opts),b)
+        order_a={'zed':{'a':1,'b':2},'first':3};order_b={'first':3,'zed':{'b':2,'a':1}}
+        q=r.make_model_book_delta(order_a,order_b,'1'*40,'2'*40,**opts)
+        self.assertEqual(q['status'],'READY_EXACT_MODEL_DELTA')
+        self.assertTrue(any(op['op']=='dict_order' and op['path']==[] for op in q['ops']))
+        replay=r.restore_model_book_delta(order_a,q,'1'*40,'2'*40,**opts)
+        self.assertEqual(r._json_bytes(replay),r._json_bytes(order_b))
+        self.assertIsNone(r.restore_model_book_delta(order_b,q,'1'*40,'2'*40,**opts))
+        for bad in ({'candles_1m':[1]}, {'x':{'apiKey':'not-a-real-key'}}, {'x':'x'*20000},
+                    {str(i):i for i in range(r.DELTA_MAX_OPS+1)}):
+            self.assertEqual(r.make_model_book_delta({},bad,'1'*40,'2'*40,**opts)['status'],'UNKNOWN')
+
 
 if __name__=='__main__':
     unittest.main()
