@@ -1103,7 +1103,12 @@ def _advance_single_slot(
                 if (result["reason"] == "LIMIT_EXPIRED" and
                         active.get("alfa_night_expiry_ts") == result["closed_ts"]):
                     result = {**result, "reason": "LIMIT_QUIET_HOURS", "quality": "ADMIN_CANCEL"}
-                memory.setdefault(f"{slot_key}_unfilled",[]).append({**target10_audit.receipt(active,now_ms),"signal_id":active.get("signal_id"),"reason":result["reason"],"quality":result["quality"],"ts":result["closed_ts"],**({k:active.get(k) for k in ("symbol","side","family","entry","risk","placed_ts","model_schema","alpha_exit_policy","signal_event_key","v167_route","order_type","v168_tp_band","v168_barrier_class","v1684_policy")} if v167 else {})})
+                from mexc_pending_priority import record_eval_event as _ev_lim, diagnostic_fields as _diag_lim, diagnostics_enabled as _lim_on
+                limit_diag={}
+                if _lim_on():
+                    _ev_lim(active,'CANCEL:'+result['reason'],now_ms,now_ms)
+                    limit_diag=_diag_lim(active,result['closed_ts'],result['reason'])
+                memory.setdefault(f"{slot_key}_unfilled",[]).append({**limit_diag,**target10_audit.receipt(active,now_ms),"signal_id":active.get("signal_id"),"reason":result["reason"],"quality":result["quality"],"ts":result["closed_ts"],**({k:active.get(k) for k in ("symbol","side","family","entry","risk","placed_ts","model_schema","alpha_exit_policy","signal_event_key","v167_route","order_type","v168_tp_band","v168_barrier_class","v1684_policy")} if v167 else {})})
             else:
                 entry=float(active["entry"]); risk=float(active["risk"]); side=int(active["side"]); exit_price=result["exit"]
                 if active.get("tp1_hit") and active.get("tp1_fill_price") is not None:
@@ -1259,6 +1264,9 @@ def _advance_single_slot(
                     "peak_r": 0.0,
                     "be_armed": False,
                 }
+                if pending:
+                    from mexc_pending_priority import capture_placement_snapshot as _snap_lim
+                    _snap_lim(active, pick, by_sym.get(pick["symbol"]), now_ms)
                 # New trades use the restored v17.1.2 lifecycle; no later policy seed.
                 if pick.get("signal_id"):
                     memory.setdefault("consumed_signals",{})[pick["signal_id"]]=now_ms
