@@ -12,6 +12,7 @@ import alfa_target_origin_diagnostics as origin_diag
 import alfa_primary_alt_horizon as horizon_diag
 import alfa_market_diagnostics as market_diag
 import alfa_base_context_diag as base_diag
+import alfa_native_dna_ab_receipts as native_ab
 
 _PRIVATE = ContextVar('alfa_private_decision_trace', default=None)
 VERSION = 'ALFA_DECISION_COVERAGE_1'
@@ -43,7 +44,7 @@ def _safe(fn):
     return wrapped
 
 class CycleAudit:
-    def __init__(self, now, *, origin_diagnostics=False, market_diagnostics=False, base_context_diagnostics=False):
+    def __init__(self, now, *, origin_diagnostics=False, market_diagnostics=False, base_context_diagnostics=False, native_ab_session=None, native_ab_build=None):
         self.now = now
         self.private = _PRIVATE.get()
         self.counts = Counter({k:0 for k in ('symbols','fresh_quotes','missing_fresh_quotes','trade_count_observed','trade_count_missing','executable_size_unavailable','closed_m1_observed','closed_m1_missing','raw_candidates')})
@@ -55,6 +56,11 @@ class CycleAudit:
         self.raw = []
         self.market = {}
         self.errors = 0
+        self.native_ab_cycle = None
+        self.native_ab_requested = native_ab_session is not None
+        if self.native_ab_requested:
+            try:self.native_ab_cycle=native_ab.NativeABReceipts(now,native_ab_session,native_ab_build)
+            except Exception:pass
         self.base_context_cycle = None
         if base_context_diagnostics is True and base_diag.enabled():
             try:self.base_context_cycle=base_diag.BaseContextDiagObserver(now)
@@ -171,6 +177,7 @@ class CycleAudit:
             elif ident in pools[0]: reason='ADMISSION_UNAVAILABLE'
             else: reason=str(o.get('reason') or 'NOT_ELIGIBLE')
             outcomes[reason] += 1
+            if self.native_ab_cycle is not None:self.native_ab_cycle.record(c,o,reason,pools,final_rejections,native_active)
             if self.base_context_cycle is not None:self.base_context_cycle.outcome(c,reason)
             if self.market_cycle is not None:self._market('target',raw,c,o,reason,pools,final_rejections,native_active)
             if self.target_origins is not None and len(origin_reasons)<origin_diag.MAX_ROWS+1:origin_reasons.append(reason)
@@ -216,4 +223,9 @@ class CycleAudit:
         if self.base_context_cycle is not None:
             try:result['base_context_diag']=self.base_context_cycle.report()
             except Exception:result['base_context_diag']={'version':base_diag.VERSION,'status':'INCOMPLETE'}
+        if self.native_ab_cycle is not None:
+            try:result['native_dna_ab_receipts']=self.native_ab_cycle.report()
+            except Exception:result['native_dna_ab_receipts']={'version':native_ab.VERSION,'status':'INCOMPLETE','paired_status':'NOT_EVALUATED'}
+        elif self.native_ab_requested:
+            result['native_dna_ab_receipts']={'version':native_ab.VERSION,'status':'INCOMPLETE','reason':'OBSERVER_INIT_ERROR','paired_status':'NOT_EVALUATED'}
         return result
