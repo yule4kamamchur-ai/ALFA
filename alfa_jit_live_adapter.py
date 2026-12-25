@@ -13,7 +13,13 @@ import hashlib,json,math,re,time,os
 VERSION="ALFA_JIT_NATIVE_PAIRED_LIVE_1"
 MODE="DETACHED_NATIVE_NO_PERSIST"
 FULL_NATIVE_PAIR_READY=False
-PB_NATIVE_PAIR_READY=False  # separate exact one-shot release; never ordinary PAPER
+PB_NATIVE_PAIR_READY=True  # proof branch only; exact read-only grant still mandatory
+READ_ONLY_PROOF_REF='research/jit-native-pb-pair-proof-20261225'
+READ_ONLY_MAIN_SHA='33b32535bbed1ff0c5dd2ba3096e0ef0f874ae16'
+_READ_ONLY_GRANT=ContextVar('alfa_one_shot_detached_measurement',default=None)
+_READ_ONLY_AUTH=object()
+_USED_PROOF_RUNS=set()
+_CONSUMED_PROOF_RUNS=set()
 _AUTH=object()
 _POLICY_SCOPE=ContextVar("alfa_sealed_live_policy",default=None)
 _COMMON_SCOPE=ContextVar("alfa_sealed_live_common",default=None)
@@ -148,15 +154,77 @@ def _verified(policy):
     return type(policy) is Policy and policy.authority is _AUTH and policy.mode==MODE
 
 
+@dataclass(frozen=True)
+class _ReadOnlyProof:
+    policy:Policy
+    run_id:str
+    authority:object
+
+
+def authorize_one_shot_read_only(policy):
+    """Only a reviewed owner-repo opened-PR attempt1 may make public GETs."""
+    from pathlib import Path
+    _require(_verified(policy) and os.getenv('GITHUB_ACTIONS')=='true'
+        and os.getenv('GITHUB_EVENT_NAME')=='pull_request'
+        and os.getenv('GITHUB_RUN_ATTEMPT')=='1'
+        and os.getenv('GITHUB_REPOSITORY')=='yule4kamamchur-ai/ALFA'
+        and os.getenv('GITHUB_ACTOR')=='yule4kamamchur-ai'
+        and os.getenv('GITHUB_HEAD_REF')==READ_ONLY_PROOF_REF
+        and os.getenv('GITHUB_BASE_REF')=='main',"READ_ONLY_PROOF_HOST_SCOPE")
+    run=os.getenv('GITHUB_RUN_ID','')
+    _require(run.isdigit() and run not in _USED_PROOF_RUNS,"READ_ONLY_PROOF_ALREADY_USED")
+    try:
+        event=json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
+        pr=event['pull_request']
+        _require(event.get('action')=='opened' and (event.get('sender') or {}).get('login')=='yule4kamamchur-ai'
+            and pr['head']['ref']==READ_ONLY_PROOF_REF
+            and pr['head']['sha']==policy.code_head and pr['head']['repo']['full_name']=='yule4kamamchur-ai/ALFA'
+            and pr['base']['repo']['full_name']=='yule4kamamchur-ai/ALFA' and pr['base']['ref']=='main',
+            "READ_ONLY_PROOF_EVENT_SCOPE")
+    except (OSError,KeyError,TypeError,ValueError):raise Hold('READ_ONLY_PROOF_EVENT_UNKNOWN')
+    _USED_PROOF_RUNS.add(run)
+    return _ReadOnlyProof(policy,run,_READ_ONLY_AUTH)
+
+
+def _verify_current_proof_anchor(policy):
+    # Exact public Git refs only, no market or private data. A new runtime
+    # generation/main invalidates the owner's current flat proof condition.
+    import subprocess
+    _require(_read_only_pair_allowed(policy),"READ_ONLY_PROOF_ANCHOR_SCOPE")
+    try:
+        raw=subprocess.check_output(['git','ls-remote','https://github.com/yule4kamamchur-ai/ALFA.git',
+            'refs/heads/main','refs/heads/alfa-runtime'],text=True,timeout=3,stderr=subprocess.DEVNULL,
+            env={**{k:v for k,v in os.environ.items() if not k.startswith('GIT_')},'GIT_TERMINAL_PROMPT':'0','GIT_CONFIG_NOSYSTEM':'1','GIT_CONFIG_GLOBAL':os.devnull})
+        lines=raw.splitlines()
+        _require(len(lines)==2,'READ_ONLY_PROOF_ANCHOR_UNKNOWN')
+        rows=dict((ref,sha) for sha,ref in (line.split() for line in lines))
+    except (OSError,ValueError,subprocess.SubprocessError):raise Hold('READ_ONLY_PROOF_ANCHOR_UNKNOWN') from None
+    _require(rows=={'refs/heads/main':READ_ONLY_MAIN_SHA,'refs/heads/alfa-runtime':policy.checkpoint_head},
+        'READ_ONLY_PROOF_ANCHOR_MOVED')
+
+
+def _read_only_pair_allowed(policy):
+    grant=_READ_ONLY_GRANT.get()
+    return bool(type(grant) is _ReadOnlyProof and grant.authority is _READ_ONLY_AUTH
+        and grant.policy is policy and grant.run_id in _USED_PROOF_RUNS
+        and _POLICY_SCOPE.get() is policy)
+
+
 @contextmanager
-def sealed_entrypoint(policy):
-    # Only the reviewed one-shot hosted entrypoint calls this. Until native
-    # end-to-end release exists it cannot start any market acquisition.
-    _require(_verified(policy) and _POLICY_SCOPE.get() is None,"UNSEALED_POLICY")
-    _require(FULL_NATIVE_PAIR_READY,"LIVE_NATIVE_PAIR_RELEASE_MISSING")
-    token=_POLICY_SCOPE.set(policy)
+def sealed_entrypoint(policy,*,one_shot=None):
+    # No production activation. Only the audited branch's one opened-PR
+    # run may measure actual public market data; every book is detached.
+    _require(_verified(policy) and _POLICY_SCOPE.get() is None
+        and _READ_ONLY_GRANT.get() is None,"UNSEALED_POLICY")
+    _require(type(one_shot) is _ReadOnlyProof and one_shot.authority is _READ_ONLY_AUTH
+        and one_shot.policy is policy and one_shot.run_id in _USED_PROOF_RUNS
+        and one_shot.run_id not in _CONSUMED_PROOF_RUNS,
+        "LIVE_NATIVE_PAIR_RELEASE_MISSING")
+    _CONSUMED_PROOF_RUNS.add(one_shot.run_id)
+    token=_POLICY_SCOPE.set(policy);grant_token=_READ_ONLY_GRANT.set(one_shot)
     try:yield
-    finally:_POLICY_SCOPE.reset(token)
+    finally:
+        _READ_ONLY_GRANT.reset(grant_token);_POLICY_SCOPE.reset(token)
 
 
 def plan_common_frame(memory,public_state,policy):
@@ -174,7 +242,7 @@ def _live_common_allowed(scope,fetcher,memory):
     from alfa_jit_live_transport import Broker,BoundFetcher
     try:
         return bool(type(scope) is CommonScope and _COMMON_SCOPE.get() is scope
-            and _POLICY_SCOPE.get() is scope.policy and _verified(scope.policy)
+            and _POLICY_SCOPE.get() is scope.policy and _verified(scope.policy) and _read_only_pair_allowed(scope.policy)
             and type(scope.broker) is Broker and not scope.broker.fixture_only
             and type(fetcher) is BoundFetcher and fetcher is scope.fetcher
             and fetcher.broker is scope.broker and fetcher.arm=="COMMON"
@@ -188,7 +256,7 @@ def capture_common_native_frame(plan,memory,policy,broker):
     """One actual native pre-Depth common call under sealed scope only."""
     from alfa_jit_live_transport import Broker
     import mexc_multi_scanner as sc
-    _require(_POLICY_SCOPE.get() is policy and _verified(policy) and FULL_NATIVE_PAIR_READY,"UNSEALED_LIVE_COMMON")
+    _require(_POLICY_SCOPE.get() is policy and _verified(policy) and _read_only_pair_allowed(policy),"UNSEALED_LIVE_COMMON")
     _require(type(plan) is CommonPlan and type(broker) is Broker and not broker.fixture_only
         and broker.common==frozenset(plan.urls) and broker.optional==frozenset(plan.optional_urls)
         and not broker.priority and not broker.ledger and not broker.stop,"WRONG_COMMON_TRANSPORT")
@@ -231,7 +299,7 @@ def _live_arm_allowed(scope,nominal_ms):
     from alfa_jit_live_transport import Broker
     try:
         now=time.time_ns()//1000000
-        return bool(FULL_NATIVE_PAIR_READY and type(scope) is LiveArmScope and _ARM_SCOPE.get() is scope
+        return bool(type(scope) is LiveArmScope and _read_only_pair_allowed(scope.policy) and _ARM_SCOPE.get() is scope
             and _POLICY_SCOPE.get() is scope.policy and _verified(scope.policy)
             and type(scope.broker) is Broker and not scope.broker.fixture_only
             and not scope.broker.stop and scope.arm in ("A","B")
@@ -268,7 +336,7 @@ def open_native_live_arm(frame,memory,policy,plan,broker,arm):
     import mexc_storage_v1716 as archive
     import alfa_jit_depth_native as native
     from alfa_jit_live_transport import Broker
-    _require(FULL_NATIVE_PAIR_READY and _POLICY_SCOPE.get() is policy and _verified(policy),"UNSEALED_LIVE_ARM")
+    _require(_read_only_pair_allowed(policy) and _POLICY_SCOPE.get() is policy and _verified(policy),"UNSEALED_LIVE_ARM")
     _require(type(frame) is native.NativePreDepthFrame and digest(memory)==policy.memory_digest
         and type(broker) is Broker and not broker.fixture_only and arm in ("A","B"),"BAD_LIVE_ARM_SCOPE")
     raw=frame.checkout();nominal=raw["source_clocks"]["captured_wall_ms"]
@@ -402,7 +470,7 @@ def run_ordinary_native_A(frame,memory,policy,plan,broker,nominal):
     import mexc_microstructure_v164 as micro
     import mexc_storage_v1716 as archive
     from alfa_jit_live_transport import _depth,_funding
-    _require(FULL_NATIVE_PAIR_READY and _POLICY_SCOPE.get() is policy and _verified(policy),"UNSEALED_ORDINARY_A")
+    _require(_read_only_pair_allowed(policy) and _POLICY_SCOPE.get() is policy and _verified(policy),"UNSEALED_ORDINARY_A")
     raw=frame.checkout();seed=deepcopy(raw['native_state_seed'])
     decision=time.time_ns()//1000000
     _require(nominal//60000==decision//60000 and digest(memory)==policy.memory_digest,"ORDINARY_A_BOUNDARY")
@@ -495,7 +563,7 @@ def run_native_pair(frame,memory,policy,plan,broker,*,pb_priority=False):
     The sealed release remains hard OFF until the remaining native live
     portfolio/ALT/final creation and parallel-clock proof is established.
     """
-    _require(FULL_NATIVE_PAIR_READY and _POLICY_SCOPE.get() is policy,"LIVE_NATIVE_PAIR_RELEASE_MISSING")
+    _require(_read_only_pair_allowed(policy) and _POLICY_SCOPE.get() is policy,"LIVE_NATIVE_PAIR_RELEASE_MISSING")
     _require(type(pb_priority) is bool and (not pb_priority or PB_NATIVE_PAIR_READY),'PB_LIVE_SOURCE_RELEASE_MISSING')
     before=digest(memory);frame_hash=frame.sha256
     # B's genuine native pre-flow rank is frozen before either arm's Depth.
@@ -507,8 +575,10 @@ def run_native_pair(frame,memory,policy,plan,broker,*,pb_priority=False):
         # A executes its native preflow after ordinary-roster Depth; B had
         # already staged the same native management/evidence at common t0.
         result_a=run_ordinary_native_A(frame,memory,policy,plan,broker,scope_b.nominal_ms)
+        _verify_current_proof_anchor(policy)
         _collect_live_arm_depth(broker,"B",plan.symbols,priority,scope_b.nominal_ms,pb_priority=pb_priority)
         if pb_priority:
+            _verify_current_proof_anchor(policy)
             from alfa_jit_live_transport import capture_pb_priority_arm
             with capture_pb_priority_arm(scope_b,stage_b,broker,priority) as captured:
                 result_b=_evaluate_native_live_arm(stage_b,scope_b,deals_b,broker,pb_capture=captured)
