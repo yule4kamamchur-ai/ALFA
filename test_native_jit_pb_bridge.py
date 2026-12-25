@@ -183,7 +183,7 @@ class BoundedPBAcquisitionTests(unittest.TestCase):
             (2,nominal+200,4,nominal+225,83))
         self.assertEqual(stream.buffer_bytes,0)
         with patch('alfa_jit_live_transport._wall',return_value=actual+1):
-            with self.assertRaisesRegex(ValueError,'VERSION_GAP_OR_CLOCK'):
+            with self.assertRaisesRegex(ValueError,'SYSTEM_CLOCK_REGRESSION'):
                 stream._consume(pb_frame(sym,5,nominal+190),nominal+195)
         self.assertTrue(stream.source._book.dead)
 
