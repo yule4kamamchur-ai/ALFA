@@ -1,5 +1,6 @@
 import copy
 import unittest
+from unittest.mock import patch
 from types import SimpleNamespace
 
 import alfa_v171_source_gate_off_ab as check
@@ -127,8 +128,10 @@ class SourceGateAudit(unittest.TestCase):
         self.assertEqual(out['status'],'MATCH_NO_INPUT_DEFECT')
         p=out['market_proof_a']
         self.assertEqual(p['causal_shadow_market_observations'],18)
-        self.assertEqual(p['unique_shadow_market_events'],9)
+        self.assertEqual(p['native_shadow_market_dedup_keys'],9)
         self.assertEqual(p['duplicate_shadow_market_observations'],9)
+        self.assertEqual(p['verified_shadow_event_keys'],9)
+        self.assertEqual(p['shadow_trade_id_fallback_keys'],0)
         self.assertEqual(p['same_side_class_weight'],9.)
         self.assertFalse(p['shadow_proven'])
         self.assertEqual(out['market_proof_a'],out['market_proof_b'])
@@ -137,6 +140,23 @@ class SourceGateAudit(unittest.TestCase):
         for slot,step in ((4,300000),(5,900000),(6,3600000)):
             aa[slot]=aa[slot]+[SimpleNamespace(ts=NOW+step,open=1.,high=100.,low=.5,close=99.)]
         self.assertEqual(check.compare(*aa,**k),out)
+
+    def test_native_legacy_key_is_not_true_event_and_input_cap(self):
+        c=candidate()
+        old=shadow(c,1)
+        del old['signal_event_key']
+        old['trade_id']='legacy-native-fixture'
+        a,k=self.fixture(c=c,history=[old,shadow(c,2)])
+        out=check.compare(*a,**k)
+        self.assertEqual(out['status'],'MATCH_NO_INPUT_DEFECT')
+        p=out['market_proof_a']
+        self.assertEqual(p['native_shadow_market_dedup_keys'],2)
+        self.assertEqual(p['verified_shadow_event_keys'],1)
+        self.assertEqual(p['shadow_trade_id_fallback_keys'],1)
+        with patch.object(check,'MAX_HISTORY_ROWS',1):
+            self.assertEqual(check.compare(*a,**k)['reason'],'SOURCE_INPUT_CAP')
+        with patch.object(check,'MAX_HASH_BYTES',16):
+            self.assertEqual(check.compare(*a,**k)['reason'],'SOURCE_INPUT_CAP')
 
     def test_moderate_market_exception_kept(self):
         c=candidate()

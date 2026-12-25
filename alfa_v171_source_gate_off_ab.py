@@ -17,6 +17,9 @@ import mexc_supertrend_v166 as st
 from mexc_direction import signal_event_key
 
 VERSION = 'ALFA_V171_SOURCE_GATE_OFF_AB_V1'
+MAX_HISTORY_ROWS = 8192
+MAX_SERIES_ROWS = 2048
+MAX_HASH_BYTES = 16 * 1024 * 1024
 GATES = ('V171_MEMORY_RETEST_NEEDS_TREND', 'V1711_FLAT_WITHOUT_BREAK',
          'V171_NONPREF_MARKET_NEEDS_PROOF')
 
@@ -26,8 +29,24 @@ def enabled():
 
 
 def _hash(value):
-    return hashlib.sha256(json.dumps(value, ensure_ascii=False,
-                         separators=(',', ':'), allow_nan=False).encode()).hexdigest()
+    # Bounded streaming serialization; exact ordered compact JSON hash.
+    digest = hashlib.sha256()
+    byte_count = 0
+    encoder = json.JSONEncoder(ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+    for piece in encoder.iterencode(value):
+        chunk = piece.encode()
+        byte_count += len(chunk)
+        if byte_count > MAX_HASH_BYTES:
+            raise ValueError('SOURCE_INPUT_CAP')
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _input_bounds(history, five, fifteen, hour):
+    if (not isinstance(history, (list, tuple)) or len(history) > MAX_HISTORY_ROWS or
+            any(not isinstance(rows, (list, tuple)) or len(rows) > MAX_SERIES_ROWS
+                for rows in (five, fifteen, hour))):
+        raise ValueError('SOURCE_INPUT_CAP')
 
 
 def _is_sha(value):
@@ -147,9 +166,15 @@ def _nonpref_diagnostic(c, history, asof, meta, btc_pressure, rel_alpha, btc_mac
     return {'predicate': predicate, 'route_exact_proven': exact_proven,
             'shadow_proven': shadow_proven, 'moderate_market_exception': moderate,
             'causal_shadow_market_observations': causal_observations,
-            'unique_shadow_market_events': len(sh_mkt),
+            'native_shadow_market_dedup_keys': len(sh_mkt),
             'duplicate_shadow_market_observations': causal_observations-len(sh_mkt),
-            'same_side_class_unique_shadow_events': len(matched),
+            'verified_shadow_event_keys': sum(dna._native_recovery_event(x[4]) is not None
+                                              for x in sh_mkt.values()),
+            'shadow_trade_id_fallback_keys': sum(not x[4].get('signal_event_key')
+                                                 for x in sh_mkt.values()),
+            'same_side_class_native_dedup_keys': len(matched),
+            'same_side_class_verified_event_keys': sum(dna._native_recovery_event(x[4]) is not None
+                                                        for x in matched),
             'same_side_class_weight': sum(x[2] for x in matched)}
 
 
@@ -165,6 +190,7 @@ def source_receipt(c, z, history, asof, five, fifteen, hour, observed_htf,
     Its digest must be independently bound to the original verified frame;
     a digest generated after the fact is NOT live provenance.
     """
+    _input_bounds(history, five, fifteen, hour)
     if not _is_sha(source_frame_sha256):
         raise ValueError('SOURCE_FRAME_UNKNOWN')
     return {
@@ -194,6 +220,7 @@ def compare(c, z, history, asof, five, fifteen, hour, observed_htf,
     Neither arm can claim final gate admission, fills or P&L.
     """
     try:
+        _input_bounds(history, five, fifteen, hour)
         if (type(asof) is not int or asof <= 0 or
                 type(validated_challenger) is not bool or validated_challenger or
                 not _is_sha(expected_receipt_sha256) or
@@ -214,7 +241,10 @@ def compare(c, z, history, asof, five, fifteen, hour, observed_htf,
         m = _closed(fifteen, 900000, asof, st.WARMUP)
         h = _closed(hour, 3600000, asof, 9)
         if f is None or m is None or h is None:
-            return _unknown('CLOSED_SOURCE_INCOMPLETE_OR_STALE')
+            out = _unknown('CLOSED_SOURCE_INCOMPLETE_OR_STALE')
+            out['unknown_timeframes'] = [label for label, rows in (
+                ('M5', f), ('M15', m), ('H1', h)) if rows is None]
+            return out
         native_htf = st.context(m, h, asof)
         native_local = early.local_context(f, m, h, asof)
         if (not native_htf or native_htf.get('recent_session_gap') or
@@ -256,6 +286,11 @@ def compare(c, z, history, asof, five, fifteen, hour, observed_htf,
             'version': VERSION, 'status': 'MATCH_NO_INPUT_DEFECT' if context_same and
                  cache_same and result_same else 'SOURCE_OR_CACHE_DISCREPANCY',
             'source_frame_sha256': verified_source_frame_sha256,
+            'decision_asof': asof,
+            'signal_age_ms': asof-c['signal_known_ts'],
+            'closed_source_age_ms': {'M5':asof-f[-1].ts-300000,
+                                     'M15':asof-m[-1].ts-900000,
+                                     'H1':asof-h[-1].ts-3600000},
             'candidate_sha256': receipt['candidate_sha256'],
             'event_sha256': receipt['event_sha256'],
             'original_gate': a.get('status'), 'recomputed_gate': b.get('status'),
@@ -267,5 +302,8 @@ def compare(c, z, history, asof, five, fifteen, hour, observed_htf,
             'geometry_unchanged': True, 'reference_sizing_unchanged': True,
             'execution_evaluated': False, 'terminal_evaluated': False,
         }
-    except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
+    except ValueError as error:
+        return _unknown('SOURCE_INPUT_CAP' if str(error) == 'SOURCE_INPUT_CAP'
+                        else 'SOURCE_CONTRACT_INVALID')
+    except (KeyError, TypeError, OverflowError, AttributeError, RecursionError):
         return _unknown('SOURCE_CONTRACT_INVALID')
