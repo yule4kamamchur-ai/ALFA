@@ -1615,7 +1615,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     if private_policy is None:independent_shadow.observe_feed(sc,book,state,inputs,flow)
     elif manual_requests:raise ValueError('Manual requests forbidden in independent Shadow')
     now=int(state['updated_ts']);book.setdefault('started_ts',now)
-    audit=CycleAudit(now,origin_diagnostics=_primary_budget_enabled())
+    audit=CycleAudit(now,origin_diagnostics=_primary_budget_enabled(),market_diagnostics=_primary_budget_enabled())
     depth_target_counts={'threshold_ms':2000,'targets':0,'fresh':0,'stale':0,'unknown':0,'max_age_ms':None,'by_symbol':{}}
     measure_depth=_primary_budget_enabled() and (state.get('health') or {}).get('source')=='GITHUB_ACTIONS' and (state.get('health') or {}).get('microstructure_schedule')=='DEPTH_LAST'
     if book.get('last_run_ts',-1)>=now:raise ValueError('Non-monotonic v16.8 time')
@@ -1786,7 +1786,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
             route_diag=d['research24'] if name in RESEARCH_ROUTES else d['entry_routes']
             rejections=[] if name in RESEARCH_ROUTES else d['rejections']
             key=(name,rawc.get('signal_id'),rawc.get('order_type'),rawc.get('entry'),rawc.get('stop'),rawc.get('tp'))
-            audit_id=audit.candidate(sym,name,rawc)
+            audit_id=audit.candidate(sym,name,rawc,primary_route=name not in RESEARCH_ROUTES)
             if private_policy is None:alt_receipts.raw_signal(audit_id,rawc,sym)
             if key in seen:
                 audit.raw_result(audit_id,'DUPLICATE');continue
@@ -1814,7 +1814,8 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                     if dna_source_ref is not None:
                         funded_pre_cap.record_funding(dna_source_ref['raw_id'],c,book,candidate_book,cap,replaceable,now,prepared_candidate_sha256=dna_source_ref['prepared_candidate_sha256'])
                 entry_variants,why=dna.displaced(c,series,smc_zones,now)
-                market=dna.market_variant(c,series,now)
+                market,mkt_why=dna.market_variant_reason(c,series,now)
+                if audit.market_cycle is not None:audit.dna_variant(audit_id,entry_variants,market,mkt_why)
                 if market is not None:entry_variants.append(market)
                 if not entry_variants:
                     audit.raw_result(audit_id,why)
@@ -2057,7 +2058,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         if _primary_budget_enabled():summary['cat_a_entry_audit'].update(max_net_rr=PRIMARY_MAX_NET_RR,min_gross_rr=PRIMARY_MIN_GROSS_RR)
     if measure_depth:summary['depth_target_freshness']=depth_target_counts
     summary['weak_route_paper_filter']=weak_report
-    summary['decision_audit']=audit.finish(diag,pool,audit_available,audit_after_gate,audit_after_pressure,selected,after_pilot=eligible,pilot_reasons=pilot_reasons,final_rejections=final_rejections) or {'version':'ALFA_DECISION_COVERAGE_1','status':'INCOMPLETE'}
+    summary['decision_audit']=audit.finish(diag,pool,audit_available,audit_after_gate,audit_after_pressure,selected,after_pilot=eligible,pilot_reasons=pilot_reasons,final_rejections=final_rejections,native_active=active) or {'version':'ALFA_DECISION_COVERAGE_1','status':'INCOMPLETE'}
     # Continue measuring the unfiltered research challengers alongside the explicit PAPER pilot.
     try:
         summary['relative_research']=relative_research.summarize(relative_prepared,selected,active,{sym:row[0] for sym,row in data.items()},now)
