@@ -395,6 +395,8 @@ class NativeDepthJITTests(unittest.TestCase):
         helper.native_target(c);helper.put(c,'PENDING_LIMIT')
         prior={par.KEY:{'books':{p.PROFILE:helper.book}}}
         snapshot=deepcopy(prior);captured={};calls=[]
+        symbols,planned=sc.native_common_request_plan(prior,now)
+        self.assertEqual(set(symbols),set(p.universe.ACTIVE_SYMBOLS))
         def fetch(url):
             calls.append(url);row=fx.fixture(url)
             if '/depth/' in url:row.update(success=True,code=0);row['data']['version']=1
@@ -407,6 +409,8 @@ class NativeDepthJITTests(unittest.TestCase):
             frame=sc.run_scan(fetcher=common,now_ms=now,memory=prior,apply_locks=False,primary_profit=True,jit_predepth_export=True)
         self.assertEqual(prior,snapshot)
         self.assertEqual(Counter(common.calls),Counter(u for u in calls if '/depth/' not in u))
+        optional={sc.MEXC_BASE+'/api/v1/contract/detail/country'}
+        self.assertEqual(set(common.calls)-optional,set(planned)-optional)
         self.assertFalse(any('/depth/' in u for u in common.calls))
         f=frame.checkout();self.assertEqual(f['prior_ledger'],snapshot)
         self.assertEqual(f['source_clocks']['nominal_decision_ms'],None)
@@ -445,6 +449,8 @@ class NativeDepthJITTests(unittest.TestCase):
                 sc.run_scan(fetcher=unsafe,now_ms=NOW,memory={},apply_locks=False,primary_profit=True,jit_depth_trial=True)
             with self.assertRaises(ValueError):
                 sc.run_scan(fetcher=unsafe,now_ms=NOW,memory={},apply_locks=False,primary_profit=True,jit_predepth_export=True)
+            with self.assertRaises(ValueError):
+                sc.run_scan(fetcher=unsafe,memory={},apply_locks=False,primary_profit=True,jit_predepth_export=True,_jit_live_common=object())
             with self.assertRaises(ValueError):
                 sc.run_scan(fetcher=native.FrozenFixtureTransport({}),now_ms=NOW+1,memory={},apply_locks=False,primary_profit=True,jit_depth_trial=True)
         self.assertEqual(calls,[])
