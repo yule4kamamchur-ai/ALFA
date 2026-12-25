@@ -259,7 +259,7 @@ class OwnerLoop:
 
     def _remaining(self):
         f=self.controller.fence
-        return min(f.local_deadline_ms-f.monotonic(),f.heads.lease.expires_ms-f.clock())
+        return min(f.local_deadline-f.monotonic(),f.heads.lease.expires_ms-f.clock())
 
     def advance(self,*,fixture_events=None,pb_source=None,pb_receipts=None,full_market=None):
         c=self.controller;f=c.fence
@@ -309,7 +309,7 @@ class OwnerLoop:
             if status.startswith('WAIT'):
                 now=self.controller.fence.monotonic()
                 wake=last['wake'].deadline_mono_ms
-                renewal=self.controller.fence.local_deadline_ms-self.renew_margin
+                renewal=self.controller.fence.local_deadline-self.renew_margin
                 # No busy-spin: wake at actual next action or renewal/stop.
                 until=min(wake,self.hard_stop-self.controller.reserve,renewal if renewal>now else wake)
                 if until>now:time.sleep((until-now)/1000)

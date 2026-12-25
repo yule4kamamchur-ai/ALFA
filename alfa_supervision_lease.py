@@ -247,7 +247,7 @@ class Fence:
                 now=self.clock();mono=self.monotonic()
                 _need(_ts(issued) and issued>old.issued_ms and now>=issued and mono>=begin,'RENEW_CLOCK_UNVERIFIED')
                 deadline=begin+ttl_ms;expires=issued+ttl_ms
-                _need(deadline>self.local_deadline_ms and expires>old.expires_ms and
+                _need(deadline>self.local_deadline and expires>old.expires_ms and
                     mono+reserve_ms<deadline and now+reserve_ms<expires,'RENEW_NO_EXTENSION')
                 new=replace(old,generation=old.generation+1,issued_ms=issued,expires_ms=expires)
                 actual=self.backend.cas(current,new,current.runtime_sha)
@@ -258,9 +258,9 @@ class Fence:
                 # A lost/delayed acknowledgement cannot revive the old local
                 # owner. Future takeover still observes this durable extension.
                 ack_mono=self.monotonic();ack_wall=self.clock()
-                _need(ack_mono>=mono and ack_wall>=now and ack_mono+reserve_ms<min(deadline,self.local_deadline_ms)
+                _need(ack_mono>=mono and ack_wall>=now and ack_mono+reserve_ms<min(deadline,self.local_deadline)
                     and ack_wall+reserve_ms<min(expires,old.expires_ms),'RENEW_ACK_AFTER_OLD_DEADLINE')
-                self.heads=actual;self.local_deadline_ms=deadline
+                self.heads=actual;self.local_deadline=deadline
                 return actual
             except Exception:
                 self.dead=True
