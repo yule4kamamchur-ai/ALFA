@@ -140,8 +140,8 @@ def provider_runtime_head():
     # One bounded, anonymous provider metadata read AFTER successful push.
     # Never called by the detached child; no writer token or retry.
     ref='refs/heads/alfa-runtime'
-    r=subprocess.run(['/usr/bin/git','ls-remote','--exit-code','--refs','https://github.com/'+REPO+'.git',ref],
-        env=_git_env(),capture_output=True,timeout=3,check=True)
+    r=subprocess.run(['/usr/bin/git','-c','credential.helper=','-c','http.extraHeader=','ls-remote','--exit-code','--refs','https://github.com/'+REPO+'.git',ref],
+        cwd=str(root()),env=_git_env(),capture_output=True,timeout=3,check=True)
     rows=r.stdout.decode('ascii').splitlines()
     need(len(rows)==1,'SHARED_OFF_PROVIDER_REF_UNKNOWN')
     parts=rows[0].split()
@@ -149,13 +149,18 @@ def provider_runtime_head():
     return parts[0]
 
 
+def object_hash(kind,data):
+    return hashlib.sha1(kind.encode('ascii')+b' '+str(len(data)).encode('ascii')+b'\0'+data).hexdigest()
+
+
 def git_json(commit,name,cap):
     need(sha(commit) and name in ('multi_scanner_state.json','multi_scanner_memory.json','multi_scanner_events.json'),'SHARED_OFF_GIT_PATH')
     ref=commit+':state/'+name
     size=int(git('cat-file','-s',ref))
     need(0<size<=cap,'SHARED_OFF_GIT_CAP')
-    data=git('show',ref,cap=cap)
-    need(len(data)==size,'SHARED_OFF_GIT_BLOB')
+    blob=git('rev-parse',ref).decode('ascii').strip()
+    data=git('cat-file','blob',ref,cap=cap)
+    need(sha(blob) and len(data)==size and object_hash('blob',data)==blob,'SHARED_OFF_GIT_BLOB')
     return json.loads(data)
 
 def _held(state):
@@ -227,7 +232,9 @@ def consume_after_push():
     actual=git('rev-parse','HEAD').decode().strip()
     prior=scope['permit']['prior_runtime_sha']
     need(sha(actual) and actual!=prior,'SHARED_OFF_PROVIDER_COMMIT_PARENT')
-    header=git('cat-file','commit',actual,cap=16384).split(b'\n\n',1)[0].splitlines()
+    raw_commit=git('cat-file','commit',actual,cap=16384)
+    need(object_hash('commit',raw_commit)==actual,'SHARED_OFF_PROVIDER_COMMIT_HASH')
+    header=raw_commit.split(b'\n\n',1)[0].splitlines()
     parents=[x[7:].decode('ascii') for x in header if x.startswith(b'parent ')]
     trees=[x[5:].decode('ascii') for x in header if x.startswith(b'tree ')]
     need(parents==[prior] and len(trees)==1 and sha(trees[0]),'SHARED_OFF_PROVIDER_COMMIT_PARENT')

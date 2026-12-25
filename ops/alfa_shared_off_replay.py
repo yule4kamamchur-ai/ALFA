@@ -20,7 +20,8 @@ COUNTERS=frozenset(('actual_h1_missing_observations','actual_m15_missing_observa
     'known_unique_events_lower_bound','sampled_unique_events','source_compared_unique_events','unknown_sample_events',
     'identity_unknown_observations','capture_unknown_observations','proposal_matches','proposal_unknown','proposal_candidates',
     'conditional_structural_only','full_native_finance_unknown','conditional_funded_preview_count','conditional_funded_count','conditional_funded_rejected_count',
-    'known_source_evaluations','unknown_source_evaluations',
+    'known_source_evaluations','unknown_source_evaluations','native_targets','native_reference_size_pass','native_reference_size_rejected',
+    'native_v171_gate_pass','native_v171_gate_rejected','native_final_pool','native_alt_horizon_unknown','native_economic_rejection','native_structure_rejection','native_other_unknown',
     'conditional_cat_a_pass_count','conditional_floor_pass_count','final_depth_unknown_count'))
 MAX_COUNT=1000000
 

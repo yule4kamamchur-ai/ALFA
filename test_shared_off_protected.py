@@ -1,5 +1,6 @@
 """Scoped one-shot custody and explicit provider result guard; all local fixtures."""
 import copy,json,os,subprocess,tempfile,time,unittest
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 import alfa_shared_off_scope as shared
