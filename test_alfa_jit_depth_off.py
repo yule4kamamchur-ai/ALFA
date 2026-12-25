@@ -126,10 +126,21 @@ class JITDepthOFF(unittest.TestCase):
                 with self.assertRaises(ValueError):fx.p.size(c1,b1,primary_final=True,decision_asof_ms=actual)
                 b1.pop('tamper_fixture')
                 with self.assertRaises(ValueError):fx.p.size(c1,b1,fx.p.budget(b1),primary_final=True,decision_asof_ms=actual)
-                diag={c1['symbol']:{'entry_routes':{}}};rejects={}
                 with patch.dict('os.environ',{'ALFA_PAPER_CAT_A_GUARDS':'true','ALFA_CAT_A_MIN_NET_RR':'disabled','ALFA_CAT_A_RELATIVE_OPPOSED':'false'}):
-                    z=fx.p._native_funded_admission_check(c1,b1,None,actual,diag,rejects,decision_asof_ms=actual)
-                self.assertIsNotNone(z,(c1.get('alpha_execution_reason'),rejects))
+                    checked=native.evaluate_native_creation_boundary_fixture(c1,b1,actual,late)
+                z=checked['funded']
+                self.assertIsNotNone(z,c1.get('alpha_execution_reason'))
+                self.assertEqual(checked['status'],'HOLD_T1_NATIVE_CREATION_BOUNDARY')
+                self.assertIsNone(checked['native_admission'])
+                self.assertEqual(checked['native_result'],'DETACHED_T1_HOLD')
+                boundary=checked['boundary']
+                self.assertEqual(boundary['status'],'HOLD_T1_CREATION_INSUFFICIENT_KNOWN_TOP_VOLUME')
+                self.assertTrue(boundary['native_second_size_matches'])
+                self.assertEqual(boundary['depth_age_ms']['source_to_decision_ms'],250)
+                self.assertEqual(boundary['known_top_contracts'],11.)
+                self.assertGreater(boundary['planned_contracts'],boundary['known_top_contracts'])
+                self.assertFalse(fx.p.positions(b1))
+                print('NATIVE_T1_CREATION_BOUNDARY',boundary)
                 for key in ('contracts','portfolio_reserved_risk_usd','v168_net_tp_usd','v168_net_rr_usd','v168_leverage'):
                     self.assertEqual(z[key],out['native_checks']['baseline']['sizing'][key])
                 self.assertEqual(z['primary_liquidation_proof']['verified_ts'],actual)

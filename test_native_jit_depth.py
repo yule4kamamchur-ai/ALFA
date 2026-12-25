@@ -289,7 +289,7 @@ class NativeDepthJITTests(unittest.TestCase):
                                 self.assertEqual(preview['status'],'HOLD_T1_NATIVE_FILTERS_ONLY')
                                 self.assertEqual(preview['stage_counts']['preflow'],1)
                                 self.assertEqual(preview['stage_counts']['after_V171'],1)
-                                self.assertEqual(preview['V171_recheck'],[{'status':'V1711_ASSET_DNA_PAPER','eligible':True,'same_t0_status':True,'same_t0_rank':True,'same_t0_evidence':True}])
+                                self.assertEqual(preview['V171_recheck'],[{'status':'V1711_ASSET_DNA_PAPER','eligible':True,'same_t0_status':True,'same_t0_rank':True,'same_t0_evidence':True,'same_t0_native_metadata':True}])
                                 self.assertIsNone(preview['native_admission'])
                                 self.assertIsNone(preview['native_final_eligible'])
                                 self.assertIn('actual_funding_boundary',preview['unverified'])

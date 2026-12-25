@@ -967,7 +967,13 @@ def _reserved(memory):
     return risk,notional
 
 
-def _cap_sizing(pick,memory,budget):
+def _cap_sizing(pick,memory,budget,*,decision_asof_ms=None):
+    if decision_asof_ms is not None:
+        from alfa_jit_depth_native import _t1_creation_size_allowed
+        if not _t1_creation_size_allowed(memory,pick,budget,decision_asof_ms):
+            raise ValueError('Actual native re-size requires detached creation scope')
+        from mexc_profit_v168 import size
+        return size(pick,memory,primary_final=True,decision_asof_ms=decision_asof_ms)
     if pick.get("v168"):
         from mexc_profit_v168 import size
         return size(pick,memory,budget,primary_final=True)
@@ -1066,8 +1072,15 @@ def _advance_single_slot(
     candidate_order=None,
     advance_only=False,
     manual_request=None,
+    detached_t1=False,
 ) -> dict[str, Any]:
     """Advance one paper slot, then admit a new candidate within shared budget."""
+    if detached_t1 is not False:
+        from alfa_jit_depth_native import _t1_creation_entry_allowed
+        if (detached_t1 is not True or admission_observer is not None or candidate_order is not None
+            or advance_only or manual_request is not None or not split_metal
+            or not _t1_creation_entry_allowed(memory,state,budget,now_ms,slot_key,group_name)):
+            raise ValueError('Actual t1 creation requires a detached empty native slot')
     v167=bool(memory.get("_v167_slots"))
     from mexc_profit_v167 import SCHEMAS
     from mexc_profit_v168 import SCHEMAS as V168_SCHEMAS
@@ -1180,7 +1193,8 @@ def _advance_single_slot(
         eligible=[]
         ordered = candidate_order(candidates, group_name) if candidate_order is not None else sorted(candidates,key=lambda r:(r.get("rank_score",r["score"]),r.get("rr") or 0),reverse=True)
         for candidate in ordered:
-            size=_cap_sizing(candidate,memory,budget)
+            size=(_cap_sizing(candidate,memory,budget,decision_asof_ms=now_ms) if detached_t1 else
+                  _cap_sizing(candidate,memory,budget))
             if budget is not None and size is None:
                 candidate.update(status="WATCH",status_ua="ЛІМІТ ПОРТФЕЛЯ",reason_ua=candidate.get("reason_ua","")+" · вичерпано спільний бюджет ризику/маржі")
                 reason=candidate.get("alpha_execution_reason")
@@ -1194,6 +1208,13 @@ def _advance_single_slot(
             pick=eligible[0]
             risk = abs(float(pick["entry"]) - float(pick["stop"]))
             if risk > 0:
+                if detached_t1:
+                    from alfa_jit_depth_native import _t1_creation_boundary
+                    # After the native second sizing and before ANY native
+                    # observer/creation side effect. Current fixture scope
+                    # never grants actual admission from incomplete evidence.
+                    if not _t1_creation_boundary(memory,pick,now_ms):
+                        return {'occupied':False,'active':None,'status':'DETACHED_T1_HOLD'}
                 if admission_observer is not None:
                     try:
                         admission_observer(pick, memory, budget, group_name, now_ms, split_metal)
@@ -1212,6 +1233,8 @@ def _advance_single_slot(
                     }
                 target10_observation=target10_audit.observe(pick,memory,budget)
                 adaptive_cohort=target10_adaptive.capture(pick,memory,budget,now_ms)
+                if detached_t1 and not _t1_creation_boundary(memory,pick,now_ms):
+                    return {'occupied':False,'active':None,'status':'DETACHED_T1_HOLD'}
                 active = {
                     **({target10_adaptive.COHORT:adaptive_cohort} if adaptive_cohort is not None else {}),
                     **({target10_audit.OBS:target10_observation} if target10_observation is not None else {}),
