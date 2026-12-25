@@ -3,6 +3,9 @@ on:
   workflow_dispatch:
   pull_request:
   push:
+    # Draft-only one-run verification; remove before release.
+    branches-ignore:
+      - 'research/dna-v2-one-successor-owner-off-20261225'
     paths:
       - '**.py'
       - 'dashboard/**'
@@ -21,4 +24,4 @@ jobs:
         with:
           python-version: '3.12'
       - name: Verify local ALFA entry point and persistence on generated fixtures
-        run: python3 -m unittest -v test_alfa_runtime test_alfa_primary_leverage test_alfa_primary_alt_horizon test_alfa_mexc_depth_layout test_alfa_target10_adaptive test_alfa_target10_shadow test_alfa_shadow_transport test_alfa_weak_route_paper test_alfa_alt_trend_pilot test_alfa_paper_entry_guards_cat_a test_alfa_persist_receipt test_alfa_detached_receipt test_candidate_receipts_v2 test_limit_diagnostics test_smc_two_step_limit_fix test_limit_entry_research test_market_sh_dedup test_market_diagnostics test_market_cycle_funnel test_market_v171_research test_market_row_seed_parity test_alt_horizon_source_merge test_base_context_diag test_limit_expiry_boundary test_dna_limit_reachability test_native_dna_ab_receipts test_dna_native_replay_receipts test_native_dna_ab_source_replay test_native_dna_ab_v2_scope test_primary_final_depth
+        run: python3 -m unittest -v test_alfa_runtime test_alfa_primary_leverage test_alfa_primary_alt_horizon test_alfa_mexc_depth_layout test_alfa_target10_adaptive test_alfa_target10_shadow test_alfa_shadow_transport test_alfa_weak_route_paper test_alfa_alt_trend_pilot test_alfa_paper_entry_guards_cat_a test_alfa_persist_receipt test_alfa_detached_receipt test_candidate_receipts_v2 test_limit_diagnostics test_smc_two_step_limit_fix test_limit_entry_research test_market_sh_dedup test_market_diagnostics test_market_cycle_funnel test_market_v171_research test_market_row_seed_parity test_alt_horizon_source_merge test_base_context_diag test_limit_expiry_boundary test_dna_limit_reachability test_native_dna_ab_receipts test_dna_native_replay_receipts test_native_dna_ab_source_replay test_native_dna_ab_v2_scope test_alfa_v2_one_successor test_primary_final_depth

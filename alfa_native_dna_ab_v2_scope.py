@@ -89,6 +89,9 @@ def owner_launch_context(previous,env=None,now_ms=None):
     The original input/nonce is never persisted or printed.
     """
     if env is None:env=os.environ
+    if env.get('ALFA_NATIVE_DNA_V2_SUCCESSOR_REQUESTED')=='true':
+        from ops.alfa_v2_one_successor import owner_context
+        return owner_context(previous,env,time.time_ns()//1_000_000 if now_ms is None else now_ms)
     if env.get(REQUEST_FLAG)!='true':return None
     now_ms=time.time_ns()//1_000_000 if now_ms is None else now_ms
     try:
@@ -127,17 +130,57 @@ def owner_launch_context(previous,env=None,now_ms=None):
         reason=str(exc)
         return dict(mode='REFUSED',reason=reason if reason in ('V2_PERMIT_ALREADY_USED','V2_OWNER_PROVENANCE',
             'V2_PERMIT_SCOPE','V2_HISTORY_SCOPE_MISMATCH','V2_EVENT_UNAVAILABLE','V2_EVENT_UNKNOWN') else 'V2_PERMIT_UNAVAILABLE')
+def _successor_receipt_valid(p):
+    from ops import alfa_v2_one_successor as v2
+    from ops import alfa_v2_ordinary_proof as op
+    lineage=p.get('lineage');prior=p.get('prior_denied_scope_proof')
+    if (p.get('protocol')!=v2.PROTOCOL or prior!=op.DENIED_PROOF or
+        p.get('prior_denied_scope_proof_sha256')!=op.digest(prior) or
+        not _sha(p.get('anchor_runtime_sha'),40) or not _sha(p.get('actual_parent_sha'),40) or
+        not _sha(p.get('anchor_proof_sha256')) or not _sha(p.get('actual_prior_proof_sha256')) or
+        not _sha(p.get('protected_primary_sha256')) or type(p.get('anchor_run_number')) is not int or
+        p['anchor_run_number']+1!=p.get('run_number') or type(p.get('actual_prior_run_id')) is not int or
+        p['actual_prior_run_id']<=0 or type(p.get('actual_prior_run_number')) is not int or
+        type(p.get('successor_count')) is not int or p['successor_count'] not in (0,1) or
+        type(p.get('preflight_verified_ms')) is not int or
+        not p['issued_ms']<=p['preflight_verified_ms']<=p['authorized_ms'] or
+        type(lineage) is not dict or lineage.get('no_intervening_v2') is not True or
+        lineage.get('first_run_number')!=v2.OLD_REFUSAL_NO+1 or lineage.get('last_run_number')!=p['anchor_run_number'] or
+        lineage.get('verified_count')!=p['anchor_run_number']-v2.OLD_REFUSAL_NO or
+        not 0<lineage['verified_count']<=v2.MAX_RUNS or not _sha(lineage.get('lineage_sha256'))):
+        return False
+    denied=lineage.get('prior_denied')
+    if (type(denied) is not dict or set(denied)!={'prior_denied_scope_sha256','provider_receipt_sha256','artifact_id','artifact_sha256'} or
+        denied['prior_denied_scope_sha256']!=p['prior_denied_scope_proof_sha256'] or
+        not _sha(denied.get('provider_receipt_sha256')) or not _sha(denied.get('artifact_sha256')) or
+        type(denied.get('artifact_id')) is not int or denied['artifact_id']<=0):
+        return False
+    for key in ('anchor_artifact','actual_prior_artifact'):
+        a=p.get(key)
+        if (type(a) is not dict or set(a)!={'artifact_id','artifact_sha256','content_sha256'} or
+            type(a.get('artifact_id')) is not int or a['artifact_id']<=0 or
+            not _sha(a.get('artifact_sha256')) or not _sha(a.get('content_sha256'))):return False
+    if p['successor_count']==0:
+        return (p['prior_runtime_sha']==p['anchor_runtime_sha'] and p['actual_prior_run_number']==p['anchor_run_number'] and
+            p['anchor_proof_sha256']==p['actual_prior_proof_sha256'] and p['anchor_artifact']==p['actual_prior_artifact'])
+    return (p['prior_runtime_sha']!=p['anchor_runtime_sha'] and p['actual_parent_sha']==p['anchor_runtime_sha'] and
+        p['actual_prior_run_number']==p['run_number']+1 and p['anchor_artifact']!=p['actual_prior_artifact'])
 def _permit_receipt_valid(p,old):
-    return (_verified(p,'scope_sha256') and set(p)=={'version','purpose','owner_actor_id','repository_id','workflow_ref','run_id','run_number','run_attempt',
-        'code_build_sha','prior_runtime_sha','issued_ms','authorized_ms','expires_ms','permit_sha256','old_proof','history_sha256','scope_sha256'} and
-        p['version']==VERSION and p['purpose']==PURPOSE and p['owner_actor_id']==OWNER_ID and p['repository_id']==REPO_ID and
-        p['workflow_ref']==WORKFLOW and type(p['run_attempt']) is int and p['run_attempt']==1 and
-        type(p['run_number']) is int and p['run_number']>0 and
+    if not _verified(p,'scope_sha256'):return False
+    base_keys={'version','purpose','owner_actor_id','repository_id','workflow_ref','run_id','run_number','run_attempt',
+        'code_build_sha','prior_runtime_sha','issued_ms','authorized_ms','expires_ms','permit_sha256','old_proof','history_sha256','scope_sha256'}
+    extra={'protocol','preflight_verified_ms','anchor_runtime_sha','anchor_run_number','anchor_proof_sha256','anchor_artifact',
+        'actual_prior_proof_sha256','actual_prior_artifact','actual_prior_run_id','actual_prior_run_number',
+        'actual_parent_sha','successor_count','protected_primary_sha256','prior_denied_scope_proof_sha256','prior_denied_scope_proof','lineage'}
+    common=(set(p) in (base_keys,base_keys|extra) and p['version']==VERSION and p['purpose']==PURPOSE and
+        p['owner_actor_id']==OWNER_ID and p['repository_id']==REPO_ID and p['workflow_ref']==WORKFLOW and
+        type(p['run_attempt']) is int and p['run_attempt']==1 and type(p['run_number']) is int and p['run_number']>0 and
         type(p['run_id']) is str and re.fullmatch(r'[1-9][0-9]{0,19}',p['run_id']) is not None and
         _sha(p['permit_sha256']) and _sha(p['code_build_sha'],40) and _sha(p['prior_runtime_sha'],40) and
         p['old_proof']==OLD_PROOF and p['history_sha256']==s.digest(old) and
         type(p['issued_ms']) is int and type(p['authorized_ms']) is int and type(p['expires_ms']) is int and
         0<p['issued_ms']<=p['authorized_ms']<=p['expires_ms'] and p['expires_ms']-p['issued_ms']<=MAX_PERMIT_INTERVAL_MS)
+    return common and (set(p)==base_keys or _successor_receipt_valid(p))
 def _initial_source_valid(p,ident):
     try:
         return (_source(ident)==ident and p['code_build_sha']==ident['code_build_sha'] and
