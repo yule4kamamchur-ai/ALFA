@@ -6,7 +6,7 @@ Supports:
 """
 from __future__ import annotations
 import math
-from mexc_pending_priority import record_eval_event as _ev_lim, record_pending_observation as _obs_lim, record_pending_quote as _quote_lim
+from mexc_pending_priority import record_eval_event as _ev_lim, record_pending_observation as _obs_lim, record_pending_quote as _quote_lim, primary_expiry_quote_fill as _late_limit_fill
 from mexc_geometry import POLICY, compute_net_be_price, compute_tp1_price, stale_tighten_stop, structural_trail
 from mexc_opportunity import cost_r
 
@@ -161,6 +161,9 @@ def advance(active, item, now, *, round_price, legacy_cursor=0):
         end = ts + step
         if end <= cursor or end > now:
             continue
+        if pending and (ts >= expires or end > expires) and _late_limit_fill(active,item,now,start,cursor,expires,side):
+            # The expiry-crossing OHLC cannot establish a pre-expiry price.
+            break
         if ts > cursor:
             quality = 'DATA_GAP'
             active['data_gap'] = True
@@ -387,9 +390,16 @@ def advance(active, item, now, *, round_price, legacy_cursor=0):
     if pending:
         _quote_lim(active,item,now)
         if now >= expires:
-            _ev_lim(active,'ADVANCE_EXPIRED',expires,now)
-            return finish('LIMIT_EXPIRED', entry, expires)
-        if quote_ok and quote_ts >= cursor and quote_ts > start:
+            if _late_limit_fill(active,item,now,start,cursor,expires,side):
+                _ev_lim(active,'FILL_QUOTE',quote_ts,now)
+                fill(quote_ts)
+                cursor = max(cursor, quote_ts)
+                if side * (quote - stop) <= 0:
+                    return finish('STOP', quote, quote_ts)
+            else:
+                _ev_lim(active,'ADVANCE_EXPIRED',expires,now)
+                return finish('LIMIT_EXPIRED', entry, expires)
+        elif quote_ok and quote_ts >= cursor and quote_ts > start:
             fill_quote = float(item.get('ask' if side == 1 else 'bid') or quote)
             if side * (fill_quote - entry) <= (-tick if active.get("alpha_limit_strict") else 0):
                 _ev_lim(active,'FILL_QUOTE',quote_ts,now)

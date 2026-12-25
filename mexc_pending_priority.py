@@ -69,6 +69,57 @@ def diagnostics_scope(enabled):
     finally:_LIMIT_DIAG_SCOPE.reset(token)
 
 def diagnostics_enabled():return _LIMIT_DIAG_SCOPE.get() is True
+
+
+def primary_expiry_quote_fill(active,item,now,start,cursor,expires,side):
+    """A still-pending primary LIMIT may use an actually observed pre-TTL quote
+    delivered to a delayed scan. No future/straddling OHLC or generic quote.
+    Ordinary pre-expiry execution and non-primary books are unchanged.
+    """
+    try:
+        z=active.get('sizing') or {}
+        receipt=z.get('primary_leverage_witness_sha256')
+        if (z.get('primary_leverage_policy')!='ALFA_PRIMARY_ADAPTIVE_LEVERAGE_1_10_V2' or
+                not isinstance(receipt,str) or len(receipt)!=64 or any(ch not in '0123456789abcdef' for ch in receipt) or
+                active.get('source')=='SHADOW' or active.get('phase')!='PENDING_LIMIT' or active.get('opened_ts') is not None or
+                active.get('alpha_profile')!='V168_PROFIT_5_7' or active.get('order_type')!='LIMIT' or
+                active.get('v178_pair') or active.get('data_gap') or active.get('alpha_limit_strict') is not True or
+                active.get('quality') not in ('OBSERVED_M1','PARTIAL_ENTRY_BAR') or
+                not active.get('symbol') or item.get('symbol')!=active.get('symbol') or
+                'candles_1m' not in item or item.get('quote_valid') is not True or
+                item.get('trend_tick_valid') is not True or type(active.get('side')) is not int or side not in (-1,1)):
+            return False
+        qt=item.get('quote_ts')
+        if (not all(type(t) is int for t in (now,start,cursor,expires,qt,active.get('placed_ts'),
+                active.get('expires_ts'),active.get('processed_until_ts'))) or
+                start!=active['placed_ts'] or expires!=active['expires_ts'] or
+                not start<=cursor<=qt<expires<=now or qt<=start or now-qt>60000 or
+                cursor<qt//60000*60000):
+            return False
+        import hashlib,json
+        w=z.get('primary_leverage_witness')
+        if (type(w) is not dict or w.get('policy')!=z['primary_leverage_policy'] or
+                w.get('verified_ts')!=start or
+                hashlib.sha256(json.dumps(w,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()!=receipt):
+            return False
+        c=w.get('candidate')
+        if (type(c) is not dict or any(c.get(k)!=active.get(k) for k in ('symbol','side','order_type','signal_id','signal_event_key','entry','tp')) or
+                c.get('stop')!=active.get('initial_stop') or not active.get('signal_id') or not active.get('signal_event_key')):
+            return False
+        from decimal import Decimal
+        entry,tick,live_tick,bid,ask=(active.get('entry'),active.get('tick'),item.get('tick'),item.get('bid'),item.get('ask'))
+        if (not all(type(v) in (int,float) and 0<v<math.inf for v in (entry,tick,live_tick,bid,ask)) or
+                tick!=live_tick or bid>ask):return False
+        n,d=Decimal(str(tick)).as_integer_ratio()
+        def index(value):
+            nn,dd=Decimal(str(value)).as_integer_ratio()
+            return divmod(nn*d,dd*n)
+        ei,er=index(entry);bi,br=index(bid);ai,ar=index(ask)
+        if er or br or ar:return False
+        return side*((ai if side==1 else bi)-ei)<=-1
+    except (KeyError,TypeError,ValueError,OverflowError,ArithmeticError):
+        return False
+
 APPROACH_TICKS = (1, 3, 5, 10)
 MAX_EVAL_EVENTS = 12
 
