@@ -22,6 +22,10 @@ on:
         type: string
         default: ''
         description: Explicit owner-bound new V2 scope; exact anchor or one verified direct successor; empty is OFF
+      shared_off_permit:
+        type: string
+        default: ''
+        description: One protected owner-bound shared OFF source proof; empty is OFF
       persist:
         type: boolean
         default: false
@@ -43,7 +47,8 @@ jobs:
       inputs.dna_v2_prospective_permit == '' &&
       (!inputs.candidate_only_v2 || (!inputs.reset_session_v2 && inputs.persist && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && github.run_attempt == 1)) &&
       (!inputs.reset_session_v2 || (inputs.persist && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && github.run_attempt == 1)) &&
-      (inputs.dna_v2_successor_permit == '' || (inputs.dna_v2_prospective_permit == '' && inputs.persist && !inputs.reset_session_v2 && !inputs.candidate_only_v2 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && github.run_attempt == 1))
+      (inputs.dna_v2_successor_permit == '' || (inputs.dna_v2_prospective_permit == '' && inputs.persist && !inputs.reset_session_v2 && !inputs.candidate_only_v2 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && github.run_attempt == 1)) &&
+      (inputs.shared_off_permit == '' || (inputs.dna_v2_successor_permit == '' && inputs.dna_v2_prospective_permit == '' && !inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && github.run_attempt == 1))
     environment: shadow-log-solo-delivery
     outputs:
       receipt_digest: ${{ steps.target10_persist_receipt.outputs.receipt_digest }}
@@ -90,6 +95,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ALFA_BOOTSTRAP: ${{ inputs.bootstrap }}
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash ops/alfa_private_git.sh restore
+      - name: Prepare explicit one-shot OFF source permit (no market access)
+        if: ${{ success() && inputs.shared_off_permit != '' && inputs.dna_v2_successor_permit == '' && inputs.dna_v2_prospective_permit == '' && inputs.persist && !inputs.bootstrap && !inputs.reset_session_v2 && !inputs.candidate_only_v2 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && github.run_attempt == 1 }}
+        continue-on-error: true
+        env:
+          ALFA_RESET_PRIOR_RUNTIME_SHA: ${{ steps.restore.outputs.runtime_sha }}
+        run: env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u GITHUB_ENV -u GITHUB_OUTPUT python3 -B alfa_shared_off_scope.py prepare
       - name: Verify explicit owner V2 successor permit against restored public prior
         id: v2_successor_preflight
         if: ${{ success() && inputs.dna_v2_successor_permit != '' && inputs.dna_v2_prospective_permit == '' && inputs.persist && !inputs.bootstrap && !inputs.reset_session_v2 && !inputs.candidate_only_v2 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && github.run_attempt == 1 }}
@@ -199,6 +210,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ALFA_PERSIST: 'true'
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash ops/alfa_private_git.sh persist
+      - name: Bounded one-shot shared OFF evidence after ordinary provider push (always cleanup)
+        if: ${{ always() && inputs.shared_off_permit != '' }}
+        continue-on-error: true
+        env:
+          ALFA_RESET_PRIOR_RUNTIME_SHA: ${{ steps.restore.outputs.runtime_sha }}
+          ACTUAL_PUBLIC_PERSIST_OUTCOME: ${{ steps.paper_persist.outcome }}
+        run: env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u GITHUB_ENV -u GITHUB_OUTPUT python3 -B alfa_shared_off_scope.py after-push
       - name: Persist private A/B/C checkpoint after public persist
         if: ${{ success() && !inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && !(github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS')) && steps.shadow_prepare.outcome == 'success' && steps.paper_persist.outcome == 'success' }}
         continue-on-error: true

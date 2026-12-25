@@ -319,4 +319,453 @@ class MissingSourceProvenance(unittest.TestCase):
             self.assertEqual(r['by_reason']['UNSUPPORTED_PRODUCER'],1)
             self.assertEqual(r['known_unique_variants'],1)
 
+
+class H1OpposingZoneDetachedProof(unittest.TestCase):
+    """Synthetic, native-producer OFF fixtures only. No actual PAPER outcomes."""
+    def fixture(self):
+        import alfa_h1_opposing_zone_alt_off as off
+        import alfa_market_receipt_provenance as market
+        import alfa_target_origin_diagnostics as origins
+        from types import SimpleNamespace
+        start=3600000*500000
+        hr=[]
+        for i in range(40):
+            o,hi,lo,cl=103.,103.6,102.5,103.3
+            if i==19:o,hi,lo,cl=102.3,103.,102.,102.7
+            elif i==20:o,hi,lo,cl=103.,103.1,99.7,100.
+            elif i>20:o,hi,lo,cl=100.,100.5,99.5,100.1
+            hr.append(SimpleNamespace(ts=start+i*h.H1,open=o,high=hi,low=lo,close=cl,volume=100.))
+        signal=start+40*h.H1+1;now=signal+200;ready=signal+100
+        m=[[start+25*h.H1+i*h.M15,70.5+i*.5,70.8+i*.5,70.2+i*.5,70.5+i*.5] for i in range(60)]
+        # An exact causal native H1 bearish OB, not a manually constructed zone.
+        zones=off._native_zones(hr,now,.1)
+        hits=[z for z in zones if z['kind']=='ORDER_BLOCK' and z['side']==-1 and z['known']==hr[20].ts+h.H1 and z['low']==102.]
+        self.assertEqual(len(hits),1)
+        zone=deepcopy(hits[0])
+        c=dict(symbol='LTC_USDT',signal_event_key='LTC_USDT:1:EVENT:42',signal_id='synthetic-h1-zone',side=1,
+               entry=100.,stop=99.,tp=102.,order_type='MARKET',tick=.1,target_kind='V1684_CONFIRMED_ZONE',
+               v168_tp_band='BASE',primary_target_origin='ALTERNATIVE_BASE',signal_known_ts=signal,
+               v167_route='ST_M15_CONTROL',model_schema='MEXC_V1711_ALT_ST_M15_CONTROL_BASE')
+        c[h.READY]=ready;c['primary_target_frozen']=[c[k] for k in h.FIELDS]
+        records={};ids=[]
+        for b in hr[5:]:
+            rid='fixture-h1:'+str(b.ts);ids.append(rid)
+            records[rid]=dict(symbol=c['symbol'],tf='Min60',open_ms=b.ts,
+                              bar_sha256=market.sha(market.bar_tuple(b)),known=[signal+10,10])
+        source=dict(source_kind='OPPOSING_ZONE',symbol=c['symbol'],step=h.H1,native_level=102.,
+                    confirmed_ms=zone['known'],input_decode_receipt_clock=[signal+5,5],
+                    input_known_clock=[signal+10,10],observed_clock=[now+1,20],input_receipt_ids=ids,
+                    side=-1,zone=zone)
+        source['source_id']=market.sha(source)
+        receipt=dict(status='OBSERVED_SOURCE_FIELDS_ONLY',variant_id=market.sha(list(origins.snapshot(c)[5])),
+            event_id=c['signal_event_key'],signal_id=c['signal_id'],origin=c['primary_target_origin'],
+            target_kind=c['target_kind'],frozen=c['primary_target_frozen'],native_rounded_tp=c['tp'],
+            target_assembly=[now+2,30],raw_signal=dict(event_id=c['signal_event_key'],signal_known_ts=signal,
+            actual_raw_observed=[now,15]),target_source=source)
+        receipt['source_receipt_sha256']=market.sha(receipt)
+        return c,m,hr,now,receipt,dict(records=records)
+
+    def rehash(self,receipt):
+        import alfa_market_receipt_provenance as market
+        s=receipt['target_source'];s['source_id']=market.sha({k:v for k,v in s.items() if k!='source_id'})
+        receipt['source_receipt_sha256']=market.sha({k:v for k,v in receipt.items() if k!='source_receipt_sha256'})
+
+    def test_same_frozen_target_A_unknown_B_causal_native_H1_zone(self):
+        import alfa_h1_opposing_zone_alt_off as off
+        import mexc_profit_v168 as p
+        c,m,hr,now,r,b=self.fixture();before=deepcopy((c,r,b))
+        q=off.compare_off(c,m,hr,now,target_receipt=r,bar_receipts=b)
+        self.assertEqual(q['mode'],'OFF_ONLY')
+        self.assertEqual(q['baseline']['reason'],'NOT_ATTEMPTED_SOURCE_MISSING')
+        self.assertEqual(q['alternative']['status'],'CONDITIONAL_H1_ZONE_PRICE_PATH_ONLY',q)
+        self.assertTrue(any(x[3]=='TP' for x in q['alternative']['paths']))
+        self.assertEqual((q['financial_status'],q['execution_status'],q['activation_allowed']),
+                         ('NOT_EVALUATED','NOT_EVALUATED',False))
+        self.assertEqual((c,r,b),before)
+        self.assertNotIn(h.PROOF,c);self.assertNotIn(h.DIGEST,c)
+        # OFF receipt never grants current PAPER's native gate.
+        self.assertEqual(p._primary_target_origin_reason(c,required=True),'ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN')
+
+    def test_no_convenient_zone_without_original_representative_receipt(self):
+        import alfa_h1_opposing_zone_alt_off as off
+        c,m,hr,now,r,b=self.fixture()
+        q=off.compare_off(c,m,hr,now,bar_receipts=b)
+        self.assertEqual(q['alternative']['reason'],'ORIGINAL_TARGET_RECEIPT_UNKNOWN')
+        for edit in ('bad_digest','changed_level','changed_zone','wrong_tf','wrong_identity','wrong_time','missing_bar','bad_hash'):
+            with self.subTest(edit=edit):
+                rr,bb=deepcopy((r,b));s=rr['target_source']
+                if edit=='bad_digest':rr['source_receipt_sha256']='bad'
+                elif edit=='changed_level':s['native_level']+=.1
+                elif edit=='changed_zone':s['zone']['high']+=.1
+                elif edit=='wrong_tf':s['step']=h.M15
+                elif edit=='wrong_identity':rr['event_id']='other'
+                elif edit=='wrong_time':s['input_known_clock']=[now+10,25]
+                elif edit=='missing_bar':bb['records'].pop(s['input_receipt_ids'][0])
+                elif edit=='bad_hash':bb['records'][s['input_receipt_ids'][0]]['bar_sha256']='bad'
+                if edit!='bad_digest':self.rehash(rr)
+                q=off.compare_off(c,m,hr,now,target_receipt=rr,bar_receipts=bb)
+                self.assertEqual(q['alternative']['status'],'UNKNOWN',q)
+
+    def test_future_prefix_invariance_and_no_proof_after_signal(self):
+        import alfa_h1_opposing_zone_alt_off as off
+        from types import SimpleNamespace
+        c,m,hr,now,r,b=self.fixture()
+        q=off.compare_off(c,m,hr,now,target_receipt=r,bar_receipts=b)
+        future=SimpleNamespace(ts=hr[-1].ts+h.H1,open=100.,high=150.,low=90.,close=140.,volume=100.)
+        # Future frame cannot change either arm or the exact source receipt.
+        self.assertEqual(q,off.compare_off(c,m+[[m[-1][0]+h.M15,100.,150.,90.,140.]],hr+[future],now,target_receipt=r,bar_receipts=b))
+        after=deepcopy(r);after['target_source']['confirmed_ms']=c['signal_known_ts']
+        after['target_source']['zone']['known']=c['signal_known_ts'];self.rehash(after)
+        self.assertEqual(off.compare_off(c,m,hr,now,target_receipt=after,bar_receipts=b)['alternative']['status'],'UNKNOWN')
+        # A gap or absence of original H1 bars is not reconstructed.
+        self.assertEqual(off.compare_off(c,m,hr[:10]+hr[11:],now,target_receipt=r,bar_receipts=b)['alternative']['status'],'UNKNOWN')
+
+    def test_short_mirror_native_proximal_and_existing_gross_protection(self):
+        import alfa_h1_opposing_zone_alt_off as off
+        import alfa_market_receipt_provenance as market
+        import alfa_target_origin_diagnostics as origins
+        from types import SimpleNamespace
+        c,m,hr,now,r,b=self.fixture()
+        mirror=lambda x:200.-x
+        hr2=[SimpleNamespace(ts=x.ts,open=mirror(x.open),high=mirror(x.low),low=mirror(x.high),close=mirror(x.close),volume=x.volume) for x in hr]
+        m2=[[x[0],mirror(x[1]),mirror(x[3]),mirror(x[2]),mirror(x[4])] for x in m]
+        c={**c,'side':-1,'stop':101.,'tp':98.,'signal_event_key':'LTC_USDT:-1:EVENT:42'}
+        c['primary_target_frozen']=[c[k] for k in h.FIELDS]
+        r=deepcopy(r);z=r['target_source']['zone']
+        matched=[x for x in off._native_zones(hr2,now,c['tick']) if x['kind']==z['kind'] and x['side']==1 and x['known']==z['known'] and x['high']==98.]
+        self.assertEqual(len(matched),1)
+        r['target_source'].update(zone=matched[0],side=1,native_level=98.)
+        r.update(event_id=c['signal_event_key'],frozen=c['primary_target_frozen'],native_rounded_tp=98.,
+                 variant_id=market.sha(list(origins.snapshot(c)[5])))
+        r['raw_signal']['event_id']=c['signal_event_key'];self.rehash(r)
+        for rid,x in zip(r['target_source']['input_receipt_ids'],hr2[5:]):
+            b['records'][rid]['bar_sha256']=market.sha(market.bar_tuple(x))
+        self.assertEqual(off.compare_off(c,m2,hr2,now,target_receipt=r,bar_receipts=b)['alternative']['status'],'CONDITIONAL_H1_ZONE_PRICE_PATH_ONLY')
+        bad={**c,'tp':98.1};bad['primary_target_frozen']=[bad[k] for k in h.FIELDS]
+        self.assertEqual(off.compare_off(bad,m2,hr2,now,target_receipt=r,bar_receipts=b)['alternative']['reason'],'PROTECTED_GROSS_OR_BASE_BAND')
+
+    def test_path_criterion_exact_native_swing_parity_and_no_scope_activation(self):
+        import alfa_h1_opposing_zone_alt_off as off
+        orig=PricePath();c,m,hr,now=orig.fixture()
+        native=h.verify_alt_horizon(c,m,hr,now)
+        self.assertIsNotNone(native)
+        cutoff=c['signal_known_ts']
+        x=off._paths(h._frame(m,h.M15,cutoff),h._frame(hr,h.H1,cutoff),c['side'],c['entry'],c['stop'],c['tp'])
+        self.assertEqual(x,{k:native[k] for k in x})
+        c,m,hr,now,r,b=self.fixture()
+        with h.cycle(now,[{'symbol':c['symbol'],h.READY:c[h.READY]}],True):
+            self.assertEqual(off.compare_off(c,m,hr,now,target_receipt=r,bar_receipts=b)['alternative']['reason'],'ACTIVE_NATIVE_OR_PRIVATE_SCOPE_FORBIDDEN')
+
+
+class H1ExactFrameReplayDetachedAdapter(unittest.TestCase):
+    def test_actual_native_target_representative_detached_trace_and_pair(self):
+        import alfa_h1_opposing_zone_frame_off as adapter
+        import alfa_alt_target_receipt_provenance as provenance
+        import mexc_potential_v1684 as p
+        from types import SimpleNamespace
+        fixture=H1OpposingZoneDetachedProof()
+        c,m,hr,now,receipt,_=fixture.fixture()
+        zone=receipt['target_source']['zone']
+        series=([],[],[SimpleNamespace(ts=x[0],open=x[1],high=x[2],low=x[3],close=x[4],volume=100.) for x in m],hr,[])
+        raw={**c,'risk':1.,'tp':101.,'target_kind':'SMC_PLACEHOLDER'}
+        control=p.levels(raw,series,now,[zone],capture_alt=True)
+        trace=adapter._Trace()
+        with trace.capture():
+            rows=p.levels(raw,series,now,[zone],capture_alt=True)
+            self.assertEqual(rows,control)
+            final=next(x for x in rows if x['tp']==102.)
+            final={**final,'primary_target_origin':'ALTERNATIVE_BASE','v168_tp_band':'BASE',
+                   'primary_target_frozen':[final[k] for k in h.FIELDS]}
+            provenance.target(None,final)
+        self.assertFalse(trace.failed)
+        self.assertEqual(len(trace.targets),1)
+        cand,z,used=next(iter(trace.targets.values()))
+        self.assertEqual(z,zone)
+        self.assertEqual(adapter._pair(cand,z,used,c[h.READY],now),'CONDITIONAL_H1_ZONE_PRICE_PATH_ONLY')
+        self.assertEqual(adapter._pair(cand,{**z,'known':cand['signal_known_ts']},used,c[h.READY],now),'FROZEN_SOURCE_UNKNOWN')
+        self.assertEqual(adapter._pair(cand,z,used,now,now),'FROZEN_SOURCE_UNKNOWN')
+        # No new horizon witness exists on the original candidate.
+        self.assertNotIn(h.PROOF,final);self.assertNotIn(h.DIGEST,final)
+
+    def test_actual_variant_match_requires_exact_identity_and_final_missing_outcome(self):
+        import alfa_h1_opposing_zone_frame_off as adapter
+        from hashlib import sha256
+        c,_,_,_,_,_=H1OpposingZoneDetachedProof().fixture()
+        r={k:c[k] for k in ('symbol','signal_event_key','signal_known_ts','side','model_schema','order_type','entry','stop','tp','target_kind')}
+        r.update(identity_status='OBSERVED',signal_id_sha256=sha256(c['signal_id'].encode()).hexdigest(),
+                 route=c['v167_route'],target_origin='ALTERNATIVE_BASE',horizon_status=adapter.MISSING,outcome=adapter.REFUSAL)
+        self.assertTrue(adapter._match_actual(c,r))
+        for edit in ({'identity_status':'UNKNOWN'},{'signal_id_sha256':'x'},{'entry':100.1},
+                     {'target_origin':'ALTERNATIVE_EXT'},{'horizon_status':'NO_TP_FIRST'},{'outcome':'ADMITTED'}):
+            self.assertFalse(adapter._match_actual(c,{**r,**edit}))
+
+    def test_no_manual_trace_or_missing_frame_can_claim_custody(self):
+        import alfa_h1_opposing_zone_frame_off as adapter
+        from unittest.mock import patch
+        with patch.object(adapter.replay,'_arm',side_effect=AssertionError('second native A forbidden')):
+            q=adapter.evaluate_existing_a_off(None,{}, {},{},None,None)
+            self.assertEqual(q['reason'],'SOURCE_UNAVAILABLE')
+            trace=adapter._Trace();trace.targets['synthetic']=None
+            q=adapter.evaluate_existing_a_off({}, {}, {}, {}, {}, trace)
+            self.assertEqual(q['reason'],'EXISTING_A_CUSTODY_REQUIRED')
+            self.assertEqual(trace.targets,{})
+        self.assertEqual(q['status'],'HOLD')
+        self.assertFalse(q['activation_allowed'])
+        self.assertFalse(q['raw_publication'])
+        self.assertEqual(q['actual_execution_status'],'NOT_EVALUATED')
+
+    def test_opaque_custody_wrong_A_digest_single_use_and_active_refusal_cleanup(self):
+        # Synthetic custody fault-injection only, not a market/baseline claim.
+        import alfa_h1_opposing_zone_frame_off as adapter
+        from unittest.mock import patch
+        from time import perf_counter_ns
+        now=3600000*500000
+        prior={};depth={};baseline={};ctx={};alt={}
+        frame=dict(code_build_sha='a'*40,prior_runtime_sha='b'*40,asof_ts=now,state={'updated_ts':now})
+        meta=dict(status='SOURCE_STORED_EPHEMERAL',code_build_sha=frame['code_build_sha'],prior_runtime_sha=frame['prior_runtime_sha'],
+                  asof_ts=now,frame_sha256=adapter.source.digest(frame),prior_book_sha256=adapter.source.digest(prior),
+                  baseline_receipt_sha256=adapter.source.digest(baseline))
+        state=dict(updated_ts=now,main_summary=dict(primary_depth_final_gate=depth,decision_audit=dict(
+            native_dna_ab_source=meta,native_dna_ab_receipts=baseline,base_context_diag=ctx,alt_origin_audit=alt)))
+        a=dict(depth_status='EXACT_ACTUAL_WALL_PROOF',placements={},summary=dict(decision_audit=dict(
+            native_dna_ab_receipts=baseline,base_context_diag=ctx,alt_origin_audit=alt)))
+        deadline=lambda:perf_counter_ns()+5_000_000_000
+        def prepare():
+            with patch.object(adapter.replay,'_arm',return_value=deepcopy(a)) as arm:
+                owned,bound=adapter.capture_existing_a_once(frame,prior,depth,meta,deadline_ns=deadline())
+            self.assertEqual(arm.call_count,1);self.assertIsNotNone(bound)
+            return owned,bound,adapter._CUSTODY[bound][3]
+        owned,bound,trace=prepare()
+        q=adapter.evaluate_existing_a_off(frame,prior,{},state,deepcopy(owned),bound,deadline_ns=deadline())
+        self.assertEqual(q['reason'],'EXISTING_A_CUSTODY_REQUIRED')
+        self.assertNotIn(bound,adapter._CUSTODY);self.assertEqual(trace.targets,{})
+        # Same object but changed source evidence after seal is refused by the
+        # detached custody digest, independently of the existing A parity.
+        owned,bound,trace=prepare();owned['placements']['bad']=True
+        # The actual state context is intentionally synthetic; use observed
+        # context gates so the independent digest check is reached.
+        ctx.update(status='OBSERVED',truncated=False)
+        alt.update(status='OBSERVED',base_source_missing_provenance={'status':'OBSERVED','by_producer':{'OPPOSING_ZONE_H1':1}})
+        q=adapter.evaluate_existing_a_off(frame,prior,{},state,owned,bound,deadline_ns=deadline())
+        self.assertEqual(q['reason'],'EXISTING_A_CUSTODY_DIGEST_MISMATCH')
+        self.assertNotIn(bound,adapter._CUSTODY);self.assertEqual(trace.targets,{})
+        owned,bound,trace=prepare()
+        trace.pending['raw-test']=('synthetic',)
+        with h.cycle(now,[{'symbol':'LTC_USDT',h.READY:now-1}],True):
+            q=adapter.evaluate_existing_a_off(frame,prior,{},state,owned,bound,deadline_ns=deadline())
+        self.assertEqual(q['reason'],'ACTIVE_NATIVE_OR_PRIVATE_SCOPE_FORBIDDEN')
+        self.assertNotIn(bound,adapter._CUSTODY);self.assertEqual(trace.pending,{})
+        # Opaque token is one-use even after refusal; no resumption.
+        q=adapter.evaluate_existing_a_off(frame,prior,{},state,owned,bound,deadline_ns=deadline())
+        self.assertEqual(q['reason'],'EXISTING_A_CUSTODY_REQUIRED')
+
+    def test_existing_A_reuse_exact_sealed_generated_native_frame_no_second_replay(self):
+        # New parity fixture. Ordinary native A evidence is generated once
+        # from the saved test fetcher; detached A is then executed once with
+        # the explicit observer. Consumer cannot call A again or publish raw.
+        import os
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from time import perf_counter_ns
+        from unittest.mock import patch
+        import mexc_profit_v168 as p
+        import mexc_multi_scanner as sc
+        import test_alfa_runtime as stock
+        from test_market_diagnostics import _series
+        from test_native_dna_ab_source_replay import SourceReplayTests,src,replay
+        from mexc_storage_v1716 import archival_cycle
+        import alfa_h1_opposing_zone_frame_off as adapter
+        now=stock.DepthLastScheduleTests.NOW
+        with TemporaryDirectory() as tmp,patch.dict(os.environ),patch('time.time',return_value=now/1000),patch('time.time_ns',return_value=now*1000000):
+            root=Path(tmp);SourceReplayTests().cfg(root);os.environ.pop('GITHUB_RUN_ID',None)
+            os.environ['ALFA_PRIMARY_DEPTH_LAST']='true'
+            calls=[]
+            def fetch(url):
+                calls.append(url);return stock.fixture(url)
+            state=sc.run_scan(fetcher=fetch,now_ms=now,memory={},apply_locks=False,primary_profit=True)
+            row=next(r for r in state['instruments'] if r['symbol']=='LINK_USDT')
+            row.update(quote_valid=True,analysis_fresh=True,trend_tick_valid=True,quote_ts=now,bid=99.99,ask=100.,price=100.,tick=.01)
+            series=_series(now,100.)
+            for key,tf,bars in zip(('candles_1m','candles_5m','candles_15m','_trend_h1'),('Min1','Min5','Min15','Min60'),series):
+                rs=[dict(t=b.ts//1000,o=b.open,h=b.high,l=b.low,c=b.close,v=1000.) for b in bars]
+                row[key]=rs;row.setdefault('_potential_series',{})[tf]=rs
+            helper=stock.TwoRiskSlotsTests();helper.p=p;helper.NOW=now
+            raw=helper.candidate('LINK_USDT',side=1,order='MARKET')
+            raw.update(setup='SUPERTREND_M15_M1_PULLBACK',family='TREND_PULLBACK',regime='TREND',
+                       signal_id='FIXTURE_REUSE_A',signal_event_key='LINK_USDT:1:EVENT:999992',
+                       signal_known_ts=now-1000,trigger_tf='M1',status='READY',rejection_codes=[],
+                       entry=100.,stop=99.,tp=105.,risk=1.,tick=.01,net_rr=4.8,target_kind='DETECTOR',
+                       spread_cost_rate=.0004,rank_score=90.,score=90.,bid=99.99,ask=100.,price=100.)
+            inputs=state.pop('_v164_inputs');flow=state.pop('_v164_flow')
+            inputs['LINK_USDT']['_alpha_candidates']=[raw]
+            prior=dict(_v168_asof=now,_v167_slots=[p.slot(s) for s in p.universe.ACTIVE_SYMBOLS])
+            prior[p.paper_session.KEY]={'id':'ALFA_PAPER_CLEAN_START_20261223_V2','started_ts':now-60000,
+                 'baseline':dict(trades=0,wins=0,net_usd=0.,gross_profit=0.,gross_loss=0.),
+                 'prior_cycles':0,'prior_admissions':0,'asset_baseline':{},'origin_baseline':{}}
+            before=deepcopy(prior);n_calls=len(calls)
+            cap=src.before(state,inputs,flow,[],True);self.assertEqual(cap['status'],'PREPARED')
+            book=deepcopy(prior)
+            @archival_cycle
+            def actual():
+                return p.update(sc,book,state,inputs,[],allow_new=True,flow=flow)
+            summary=actual();src.finish(cap,prior,summary);replay._persist_shape(book)
+            da=summary['decision_audit'];meta=da['native_dna_ab_source']
+            frame,error=src.load_exact(root/'alfa-private',meta,prior,da['native_dna_ab_receipts'])
+            self.assertIsNone(error)
+            a,bound=adapter.capture_existing_a_once(frame,prior,summary['primary_depth_final_gate'],meta,
+                                                    deadline_ns=perf_counter_ns()+5_000_000_000)
+            self.assertIsNotNone(bound)
+            trace=adapter._CUSTODY[bound][3]
+            self.assertGreater(da['target_count'],0)
+            self.assertEqual(a['summary']['decision_audit']['native_dna_ab_receipts'],da['native_dna_ab_receipts'])
+            self.assertEqual(a['summary']['decision_audit']['base_context_diag'],da['base_context_diag'])
+            self.assertEqual(a['summary']['decision_audit']['alt_origin_audit'],da['alt_origin_audit'])
+            self.assertFalse(trace.failed)
+            actual_state={'updated_ts':now,'main_summary':summary}
+            with patch.object(replay,'_arm',side_effect=AssertionError('second native A forbidden')):
+                q=adapter.evaluate_existing_a_off(frame,prior,book,actual_state,a,bound,deadline_ns=perf_counter_ns()+5_000_000_000)
+            self.assertTrue(q.get('actual_context_parity'),q)
+            self.assertTrue(q.get('actual_placement_parity'),q)
+            self.assertIn(q['status'],('NO_ELIGIBLE_SOURCE','OBSERVED_DETACHED_SOURCE_PARITY'))
+            self.assertEqual(prior,before);self.assertEqual(len(calls),n_calls)
+            self.assertFalse(q['activation_allowed']);self.assertFalse(q['raw_publication'])
+            self.assertEqual(trace.targets,{})
+            self.assertNotIn(bound,adapter._CUSTODY)
+            self.assertEqual(len(q['custody_sha256']),64)
+            print('H1_OFF_EXISTING_A_PARITY observer_ms=',q['observer_ms'],'preflight_ms=',q['custody_preflight_ms'],'seal_ms=',q['custody_seal_ms'],'generated fixture only')
+
+
+class M15OpposingZoneDetachedExtension(unittest.TestCase):
+    """Generated native M15 zone fixtures only; no real PAPER result."""
+    NOW=1798200000000
+    TICK=.0001
+
+    def series(self,kind,zside):
+        # Deterministic native-zone formation fixture plus one disjoint
+        # favorable historical window; not a fitted market or actual order.
+        from types import SimpleNamespace
+        now=self.NOW;step=h.M15;end=now//step*step;count=58
+        start=end-(count+1)*step
+        def bar(ts,o,hi,lo,cl):
+            if zside==1:o,hi,lo,cl=2-o,2-lo,2-hi,2-cl
+            return SimpleNamespace(ts=ts,open=round(o,4),high=round(hi,4),low=round(lo,4),close=round(cl,4),volume=100.)
+        tail=[]
+        for i in range(count):
+            if i<20:o,hi,lo,c=1.,1.0012,.9992,1.0004
+            elif i<26:
+                o,c=1.0200,1.0204
+                hi,lo=(1.0260 if kind=='ORDER_BLOCK' and i==22 else 1.0218),(1.0188 if kind!='ORDER_BLOCK' else 1.0192)
+                if i==25:o,hi,lo,c=1.0200,1.0220,1.0190,1.0216
+                if kind=='FVG' and i==24:o,hi,lo,c=1.0210,1.0225,1.0200,1.0215
+                if kind=='FVG' and i==25:o,hi,lo,c=1.0215,1.0220,1.0130,1.0135
+            elif i==26:
+                if kind=='FVG':o,hi,lo,c=1.0135,1.0155,1.0110,1.0115
+                elif kind=='SWEEP_MSS':o,hi,lo,c=1.0218,1.0245,1.0170,1.0172
+                else:o,hi,lo,c=1.0215,1.0218,1.0140,1.0145
+            else:
+                move=.0004 if (i-27)%3!=0 else .0001
+                o=.9960+((i-27)%10)*.0005;c=o+move;hi=c+.0004;lo=o-.0002
+            tail.append(bar(start+i*step,o,hi,lo,c))
+        prefix=[]
+        for i in range(64):
+            if i<=25:
+                o=.9600+(.0003 if i%2==0 else 0);c=o+.0001;hi=o+.0008;lo=o-.0007
+            elif i<=41:
+                o=.9601+(i-26)*.0017;c=o+.0016;hi=c+.0002;lo=o-.0002
+            else:
+                o=.9873;c=o+.0001;hi=o+.0008;lo=o-.0007
+            prefix.append(bar(start-64*step+i*step,o,hi,lo,c))
+        endh=now//h.H1*h.H1
+        hr=[SimpleNamespace(ts=endh-(30-i)*h.H1,open=1.,high=1.005,low=.995,close=1.,volume=100.) for i in range(30)]
+        return ([],[],prefix+tail,hr,[])
+
+    def native_fixture(self,kind,zside):
+        import mexc_smc_v1686 as smc
+        import mexc_profit_v168 as p
+        import alfa_h1_opposing_zone_frame_off as adapter
+        import alfa_alt_target_receipt_provenance as provenance
+        series=self.series(kind,zside);now=self.NOW;side=-zside
+        zones=smc.structure_map(series,now,self.TICK)
+        z=next(q for q in zones if q['kind']==kind and q['side']==zside and q['step']==h.M15)
+        tp=z['low'] if side==1 else z['high'];e=round(tp-side*.0200,4);sl=round(e-side*.0095,4)
+        # Original fixture entry geometry is fixed BEFORE native target generation.
+        # Native detector target is separate: the zone TP must be a natural ALT_BASE
+        # emitted by the unchanged native generator, not an assigned replacement.
+        raw=dict(symbol='SUI_USDT',signal_event_key=f'SUI_USDT:{side}:EVENT:9001',signal_id=f'synthetic:{side}:{kind}',
+                 side=side,entry=e,stop=sl,risk=round(side*(e-sl),6),tp=round(e+side*.0190,4),
+                 tick=self.TICK,order_type='MARKET',v167_route='ST_M1_SHORT_PULLBACK',
+                 signal_known_ts=now-10000,target_kind='DETECTOR')
+        before=deepcopy(raw)
+        control=p.potential_targets(raw,series,now,zones)
+        trace=adapter._Trace(source_steps=(h.M15,))
+        with trace.capture():
+            observed=p.potential_targets(raw,series,now,zones)
+            self.assertEqual(observed,control);self.assertEqual(raw,before)
+            matches=[c for c in observed if c['tp']==tp and c['primary_target_origin']=='ALTERNATIVE_BASE']
+            self.assertEqual(len(matches),1,(kind,zside,observed))
+            final=matches[0]
+            provenance.target(None,final)
+        self.assertFalse(trace.failed)
+        self.assertEqual(len(trace.targets),1,(kind,zside,trace.pending))
+        c,source_zone,retained_series=next(iter(trace.targets.values()))
+        self.assertEqual(source_zone,z)
+        self.assertEqual(c['primary_target_frozen'],[c[k] for k in h.FIELDS])
+        return c,source_zone,retained_series,now,final
+
+    def test_native_M15_all_four_kinds_long_short_frozen_source_positive(self):
+        import alfa_h1_opposing_zone_frame_off as adapter
+        import mexc_profit_v168 as p
+        for kind in ('ORDER_BLOCK','ACCUMULATION','FVG','SWEEP_MSS'):
+            for zside in (-1,1):
+                with self.subTest(kind=kind,zside=zside):
+                    c,z,series,now,final=self.native_fixture(kind,zside)
+                    prior=deepcopy(c)
+                    self.assertEqual(adapter._pair(c,z,series,now-5000,now,source_steps=(h.M15,)),
+                                     'CONDITIONAL_M15_ZONE_PRICE_PATH_ONLY')
+                    self.assertEqual(adapter._pair(c,z,series,now-5000,now),'FROZEN_SOURCE_UNKNOWN')
+                    self.assertEqual(c,prior)
+                    self.assertNotIn(h.PROOF,final);self.assertNotIn(h.DIGEST,final)
+                    self.assertEqual(p._primary_target_origin_reason(final,required=True),'ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN')
+
+    def test_M15_distal_breach_before_decision_future_prefix_and_frozen_negative(self):
+        from types import SimpleNamespace
+        import alfa_h1_opposing_zone_frame_off as adapter
+        c,z,series,now,_=self.native_fixture('ORDER_BLOCK',-1)
+        self.assertEqual(adapter._pair(c,z,series,now-5000,now,source_steps=(h.M15,)),
+                         'CONDITIONAL_M15_ZONE_PRICE_PATH_ONLY')
+        # Same frozen original source has a newly closed distal breach after
+        # signal but before delayed decision; native zone no longer live.
+        breach=SimpleNamespace(ts=series[2][-1].ts+h.M15,open=z['high']+.001,high=z['high']+.005,
+                          low=z['low']-.003,close=z['high']+.002,volume=100.)
+        breached=(*series[:2],series[2]+[breach],*series[3:])
+        self.assertGreater(breach.ts+h.M15,c['signal_known_ts'])
+        self.assertEqual(adapter._pair(c,z,breached,now-5000,now+h.M15+1000,source_steps=(h.M15,)),
+                         'M15_ZONE_REPLAY_UNKNOWN')
+        future=SimpleNamespace(ts=now+h.M15,open=1.,high=2.,low=.1,close=1.,volume=100.)
+        appended=(*series[:2],series[2]+[future],*series[3:])
+        self.assertEqual(adapter._pair(c,z,appended,now-5000,now,source_steps=(h.M15,)),
+                         'CONDITIONAL_M15_ZONE_PRICE_PATH_ONLY')
+        for changed in ({**c,'tp':c['tp']+.0001},{**c,'primary_target_origin':'ALTERNATIVE_EXT'},
+                        {**c,'entry':c['entry']+.0001},{**c,'stop':c['stop']-.0001}):
+            self.assertEqual(adapter._pair(changed,z,series,now-5000,now,source_steps=(h.M15,)),
+                             'FROZEN_SOURCE_UNKNOWN')
+        self.assertEqual(adapter._pair(c,z,series,now-5000,now,source_steps=(300000,)),
+                         'FROZEN_SOURCE_UNKNOWN')
+
+
+    def test_H1_existing_frame_short_signed_proximal_regression(self):
+        import alfa_h1_opposing_zone_frame_off as adapter
+        import alfa_h1_opposing_zone_alt_off as off
+        from types import SimpleNamespace
+        c,m,hr,now,r,_=H1OpposingZoneDetachedProof().fixture()
+        mirror=lambda x:200.-x
+        hr2=[SimpleNamespace(ts=x.ts,open=mirror(x.open),high=mirror(x.low),low=mirror(x.high),close=mirror(x.close),volume=x.volume) for x in hr]
+        m2=[SimpleNamespace(ts=x[0],open=mirror(x[1]),high=mirror(x[3]),low=mirror(x[2]),close=mirror(x[4]),volume=100.) for x in m]
+        c={**c,'side':-1,'stop':101.,'tp':98.,'signal_event_key':'LTC_USDT:-1:EVENT:42'}
+        c['primary_target_frozen']=[c[k] for k in h.FIELDS]
+        z0=r['target_source']['zone']
+        matches=[z for z in off._native_zones(hr2,now,c['tick']) if z['kind']==z0['kind'] and z['side']==1 and z['known']==z0['known'] and z['high']==98.]
+        self.assertEqual(len(matches),1)
+        self.assertEqual(adapter._pair(c,matches[0],([],[],m2,hr2,[]),c[h.READY],now),'CONDITIONAL_H1_ZONE_PRICE_PATH_ONLY')
+
 if __name__=='__main__':unittest.main()

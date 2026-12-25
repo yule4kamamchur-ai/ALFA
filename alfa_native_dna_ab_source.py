@@ -705,6 +705,14 @@ def after_stage(previous_path,stage_path,state,previous_state):
                     if isinstance(earlier,dict):marker['previous_refusal_sha256']=digest(earlier)
                 state[RUNTIME_KEY]['v2_launch_refusal']=marker
         if root is not None:
+            # Separate owner-bound OFF proof can retain this already acquired
+            # exact source only when original B HOLD would delete it. No
+            # native state/journal mutation or second scan/A here.
+            if (root/'shared-off-one-shot-v1').is_dir():
+                try:
+                    from alfa_shared_off_scope import retain_from_ordinary
+                    retain_from_ordinary(root,state,previous,context,owner_context)
+                except Exception:pass
             for name in (SOURCE_NAME,META_NAME):
                 f=root/name
                 try:
