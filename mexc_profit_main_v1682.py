@@ -29,30 +29,9 @@ def _displayed_option_reason(best):
     return None
 
 
-def publish(sc,state,memory):
-    """Publish only the selected account, even when it is empty or fails.
-    Group cards are display groupings, not allocations. All active assets remain visible.
-    """
-    state['legacy_paper']={'mode':'DRAIN_ONLY','allow_new':False,'portfolio':state.get('portfolio'),
-        'slots':{k:state.get(k+'_slot',{}) for k,_ in GROUPS},'closed_history':state.get('closed_history',[])}
-    state['main_profile']=PROFILE
-    state['slot_layout']='V172_MULTI_POSITION'  # retain dashboard contract, two unprotected risks, multiple protected OPENs
-    state['main_policy']={'reference_balance_usdt':REFERENCE_BALANCE,'reference_max_risk_usdt':REFERENCE_MAX_RISK,'min_risk_usd':MIN_RISK,'max_risk_usd':TRADE_RISK,'portfolio_risk_usdt':PORTFOLIO_RISK,'risk_scale':RISK_SCALE,'min_net_tp_usd':dna.MIN_TP if dna.enabled() else MIN_TP,'reference_min_net_tp_usd':dna.MIN_TP if dna.enabled() else MIN_TP,'reference_target_risk_usd':dna.RISK_TARGET if dna.enabled() else None,'target_risk_usd':None,'sizing_policy':'FIXED_100_RISK_CEILING','strict_risk':dna.strict_risk() if dna.enabled() else False,'max_leverage':MAX_LEVERAGE,'min_leverage':MIN_LEVERAGE,'max_unprotected':MAX_UNPROTECTED,'collateral_slots':COLLATERAL_SLOTS,'max_positions':MAX_POSITIONS,'position_margin_usdt':position_margin_limit(),'initial_balance_usdt':INITIAL_BALANCE,'trade_allocation_usdt':position_margin_limit()}
-    if target10_enabled():state['main_policy'].update(actual_min_net_tp_usd=TARGET10_NET_TP,allocation_mode='EXPERIMENTAL_MARGIN_CONFLICT_HOLD')
-    else:state['main_policy'].update(actual_min_net_tp_usd=PRIMARY_MIN_NET_TP,actual_min_net_rr=None,actual_max_net_rr=PRIMARY_MAX_NET_RR,actual_min_gross_rr=PRIMARY_MIN_GROSS_RR,
-        allocation_mode=PRIMARY_ALLOCATION_MODE,position_margin_usdt=PRIMARY_ADAPTIVE_MARGIN,
-        max_leverage=PRIMARY_MAX_LEVERAGE,primary_leverage_policy=PRIMARY_LEVERAGE_POLICY,
-        trade_allocation_usdt=PRIMARY_ADAPTIVE_MARGIN,collateral_slots=None)
-    summary=state.get('parallel_v164',{}).get('accounts',{}).get(PROFILE,{})
-    book=memory.get('parallel_v164',{}).get('books',{}).get(PROFILE,{})
-    now=state['updated_ts']; valid=summary.get('mode')=='PAPER_SEPARATE_ACCOUNT' and summary.get('asof_ts')==now
-    state['main_status']='OK' if valid else 'ERROR'
-    if not valid and state.get('health',{}).get('status')=='OK':
-        state['health']['status']='DEGRADED'
-        state['health']['main_profile_error']=summary.get('error','PROFILE_UNAVAILABLE')
-    state['main_summary']=summary if valid else {'mode':'ERROR','error':summary.get('error','PROFILE_UNAVAILABLE')}
+def project_primary_groups(sc,state,book,now):
+    """Native group view shared with detached supervision (no research update)."""
     active=positions(book); hist=session_history(book,rows(book,'_history')); by_sym={a['symbol']:a for a in active}
-    diag=summary.get('v168',{}) if valid else {}
     groups={s['symbol']:sc._slot_group(s['cluster']) for s in sc.INSTRUMENTS};groups.update(XPT_USDT='METAL',UKOIL_USDT='OIL',ATOM_USDT='CRYPTO')
     day=sc._kyiv_day(now)
     all_hist=[]
@@ -64,20 +43,19 @@ def publish(sc,state,memory):
         daily=dict(day=day,trades=len(today),wins=sum(h['net_usd']>0 for h in today),losses=sum(h['net_usd']<0 for h in today),net_r=round(sum(h.get('net_r',0) for h in today),4),net_usd=round(sum(h['net_usd'] for h in today),2))
         state[k+'_slot']=dict(occupied=bool(ah),active=ah[0] if ah else None,active_positions=ah,daily=daily,daily_all=daily,last_closed=hh[-1] if hh else None,history=hh[-50:])
     state['closed_history']=sorted(all_hist,key=lambda h:h['closed_ts'],reverse=True)[:120]
-    from mexc_profit_v168 import ROUTES as V168_ROUTES, old_evidence as v168_old_evidence
-    _q_hist=[h for h in rows(book,'_history') if v168_old_evidence(h)]+[h for h in book.get('v168_probe_history',[]) if v168_old_evidence(h)]
-    state['quarantine_monitor']=dna.quarantine_monitor_update(V168_ROUTES,_q_hist,now,memory)
-    _rehab=summary.get('v180_rehabilitation',{}) if valid else {}
-    for r in state['quarantine_monitor']['routes']:
-        if r['route'] in _rehab.get('routes',{}):
-            r['v180_rehabilitation']=_rehab['routes'][r['route']]
-            if r['in_quarantine'] and _rehab.get('enabled'):
-                r['reason_ua']+=' · A/B/C: '+('сценарій готовий до PAPER-випробування' if r['v180_rehabilitation']['state']=='EVIDENCE_READY' else 'навчання окремого сценарію')
-    state['quarantine_monitor']['v180_enabled']=bool(_rehab.get('enabled'))
+    return active,hist,by_sym
+
+
+def project_primary_portfolio(state,book,summary,valid,active):
+    """Native display collateral and risk-slot projection."""
     cap=budget(book)
     state['main_policy']['initial_balance_usdt']=cap['initial_balance_usdt']
     state['defaults']={'deposit_usdt':cap['deposit_usdt'],'risk_pct':100*PORTFOLIO_RISK/REFERENCE_BALANCE,'max_leverage':cap['max_leverage'],'min_leverage':MIN_LEVERAGE,'position_margin_usdt':position_margin_limit(),'max_positions':MAX_POSITIONS}
     state['portfolio']={**cap,'allocation_mode':state['main_policy'].get('allocation_mode'),'collateral_slots':state['main_policy'].get('collateral_slots'),'risk_policy':'V168_TWO_RISK_SLOTS','allocation':'TWO_UNPROTECTED_ASSETS','used_risk_usd':summary.get('reserved_usdt') if valid else None,'used_notional_usd':summary.get('reserved_notional_usdt') if valid else None,'margin_used_usdt':summary.get('margin_used_usdt') if valid else None,'open_count':len(active),'free_slots':summary.get('free_slots',0) if valid else 0,'protected_count':summary.get('protected_count',0) if valid else 0,'unprotected_count':summary.get('unprotected_count',len(active)) if valid else len(active),'free_margin_usdt':summary.get('free_margin_usdt') if valid else None,'status':('OVER_CAP' if summary.get('over_cap') else 'OK') if valid else 'ERROR'}
+
+
+def project_primary_rows(sc,state,book,now,valid,by_sym,diag):
+    """Native display of active and inactive rows, no admissions or research."""
     for row in state['instruments']:
         sym=row['symbol']; a=by_sym.get(sym); d=diag.get(sym,{})
         # Strip old trade/idea fields and never expose a legacy READY or position.
@@ -130,3 +108,41 @@ def publish(sc,state,memory):
     state['instruments'].sort(key=lambda r:(r['status']!='IN_TRADE',r.get('opportunity_rank',999),r['symbol']))
     state['top_pick']=next((r for r in state['instruments'] if r['status']=='IN_TRADE'),None)
     state['ready_count']=0;state['watch_count']=sum(r['status']=='WATCH' for r in state['instruments'])
+
+
+def publish(sc,state,memory):
+    """Publish only the selected account, even when it is empty or fails.
+    Group cards are display groupings, not allocations. All active assets remain visible.
+    """
+    state['legacy_paper']={'mode':'DRAIN_ONLY','allow_new':False,'portfolio':state.get('portfolio'),
+        'slots':{k:state.get(k+'_slot',{}) for k,_ in GROUPS},'closed_history':state.get('closed_history',[])}
+    state['main_profile']=PROFILE
+    state['slot_layout']='V172_MULTI_POSITION'  # retain dashboard contract, two unprotected risks, multiple protected OPENs
+    state['main_policy']={'reference_balance_usdt':REFERENCE_BALANCE,'reference_max_risk_usdt':REFERENCE_MAX_RISK,'min_risk_usd':MIN_RISK,'max_risk_usd':TRADE_RISK,'portfolio_risk_usdt':PORTFOLIO_RISK,'risk_scale':RISK_SCALE,'min_net_tp_usd':dna.MIN_TP if dna.enabled() else MIN_TP,'reference_min_net_tp_usd':dna.MIN_TP if dna.enabled() else MIN_TP,'reference_target_risk_usd':dna.RISK_TARGET if dna.enabled() else None,'target_risk_usd':None,'sizing_policy':'FIXED_100_RISK_CEILING','strict_risk':dna.strict_risk() if dna.enabled() else False,'max_leverage':MAX_LEVERAGE,'min_leverage':MIN_LEVERAGE,'max_unprotected':MAX_UNPROTECTED,'collateral_slots':COLLATERAL_SLOTS,'max_positions':MAX_POSITIONS,'position_margin_usdt':position_margin_limit(),'initial_balance_usdt':INITIAL_BALANCE,'trade_allocation_usdt':position_margin_limit()}
+    if target10_enabled():state['main_policy'].update(actual_min_net_tp_usd=TARGET10_NET_TP,allocation_mode='EXPERIMENTAL_MARGIN_CONFLICT_HOLD')
+    else:state['main_policy'].update(actual_min_net_tp_usd=PRIMARY_MIN_NET_TP,actual_min_net_rr=None,actual_max_net_rr=PRIMARY_MAX_NET_RR,actual_min_gross_rr=PRIMARY_MIN_GROSS_RR,
+        allocation_mode=PRIMARY_ALLOCATION_MODE,position_margin_usdt=PRIMARY_ADAPTIVE_MARGIN,
+        max_leverage=PRIMARY_MAX_LEVERAGE,primary_leverage_policy=PRIMARY_LEVERAGE_POLICY,
+        trade_allocation_usdt=PRIMARY_ADAPTIVE_MARGIN,collateral_slots=None)
+    summary=state.get('parallel_v164',{}).get('accounts',{}).get(PROFILE,{})
+    book=memory.get('parallel_v164',{}).get('books',{}).get(PROFILE,{})
+    now=state['updated_ts']; valid=summary.get('mode')=='PAPER_SEPARATE_ACCOUNT' and summary.get('asof_ts')==now
+    state['main_status']='OK' if valid else 'ERROR'
+    if not valid and state.get('health',{}).get('status')=='OK':
+        state['health']['status']='DEGRADED'
+        state['health']['main_profile_error']=summary.get('error','PROFILE_UNAVAILABLE')
+    state['main_summary']=summary if valid else {'mode':'ERROR','error':summary.get('error','PROFILE_UNAVAILABLE')}
+    active,hist,by_sym=project_primary_groups(sc,state,book,now)
+    diag=summary.get('v168',{}) if valid else {}
+    from mexc_profit_v168 import ROUTES as V168_ROUTES, old_evidence as v168_old_evidence
+    _q_hist=[h for h in rows(book,'_history') if v168_old_evidence(h)]+[h for h in book.get('v168_probe_history',[]) if v168_old_evidence(h)]
+    state['quarantine_monitor']=dna.quarantine_monitor_update(V168_ROUTES,_q_hist,now,memory)
+    _rehab=summary.get('v180_rehabilitation',{}) if valid else {}
+    for r in state['quarantine_monitor']['routes']:
+        if r['route'] in _rehab.get('routes',{}):
+            r['v180_rehabilitation']=_rehab['routes'][r['route']]
+            if r['in_quarantine'] and _rehab.get('enabled'):
+                r['reason_ua']+=' · A/B/C: '+('сценарій готовий до PAPER-випробування' if r['v180_rehabilitation']['state']=='EVIDENCE_READY' else 'навчання окремого сценарію')
+    state['quarantine_monitor']['v180_enabled']=bool(_rehab.get('enabled'))
+    project_primary_portfolio(state,book,summary,valid,active)
+    project_primary_rows(sc,state,book,now,valid,by_sym,diag)
