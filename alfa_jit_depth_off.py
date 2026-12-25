@@ -141,7 +141,10 @@ def evaluate(native_ranked, late_receipts, *, last_baseline_wire_ms=None, offlin
         if not all(_ts(x) for x in (q,w,rx,decision)) or not nominal<=q<=w<=rx<=decision or w-last<LIMITER_MS:
             row['status']='UNKNOWN_REQUEST_CLOCK_OR_LIMITER';break
         last=w;row['transport']={'queue_to_wire_ms':w-q,'wire_to_receive_ms':rx-w}
-        row['baseline']=_age(picked[i].get('depth_ts'),picked[i].get('depth_received_ts'),picked[i].get('decision_ms'))
+        base_decision=picked[i].get('decision_ms')
+        row['baseline']=_age(picked[i].get('depth_ts'),picked[i].get('depth_received_ts'),base_decision)
+        if not row['baseline'] or not picked[i]['depth_received_ts']<=nominal<=base_decision<=q:
+            row['status']='UNKNOWN_BASELINE_CLOCK';break
         if type(r.get('http_status')) is not int:row['status']='UNKNOWN_HTTP';break
         if r['http_status']==429:
             row['status']='HTTP_429_STOP_NO_RETRY'
@@ -213,6 +216,8 @@ def native_partial_recheck(preflight,book,baseline_flow,late_receipt,*,last_base
             result['status']='NEED_NATIVE_REBUILD_DEPTH';return result
         # Strictly require fresh original trade tape. Never use a depth-only
         # snapshot's native missing-flow permissiveness as execution evidence.
+        if (baseline_flow.get('depth_ts')!=a.get('depth_ts') or baseline_flow.get('depth_received_ts')!=a.get('depth_received_ts')):
+            result['status']='UNKNOWN_BASELINE_PAIR';return result
         latest=micro.fresh({**baseline_flow,**micro.parse_depth(late_receipt['payload'],rx)},actual)
         base=micro.fresh(baseline_flow,nominal)
         needed=('trade_ts','trade_received_ts','trade_count','trade_imbalance','depth_ts','depth_received_ts','best_bid','best_ask')
@@ -238,7 +243,9 @@ def native_partial_recheck(preflight,book,baseline_flow,late_receipt,*,last_base
             gross=p._primary_final_gross_reason(cb['entry'],cb['stop'],cb['tp'],cb['side'])
             floor=p._primary_final_floor_reason(cb,z.get('v168_net_tp_usd'))
             rr=p._primary_final_rr_reason(z.get('portfolio_reserved_risk_usd'),z.get('v168_net_tp_usd'))
-            liq_reason,proof=liq.verify(cb,z,z['v168_leverage'],decision,p.price_cost,z['v168_funding_reserve_rate'],
+            # Native final sizing stores the exact typed quantity in its leverage witness.
+            qz=z['primary_leverage_witness']['quantity']
+            liq_reason,proof=liq.verify(cb,qz,z['v168_leverage'],decision,p.price_cost,z['v168_funding_reserve_rate'],
                         primary_leverage_cap=p.PRIMARY_MAX_LEVERAGE)
             report.update(sizing=z,category_a=cat_result,gross=gross,net_rr=rr,net_tp=floor,liquidation=liq_reason,
                           liquidation_proof=proof,status='NATIVE_PARTIAL_PASS' if cat_ok and not any((gross,rr,floor,liq_reason)) and proof else 'NATIVE_PARTIAL_REJECT')

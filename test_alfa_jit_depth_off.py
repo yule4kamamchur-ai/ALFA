@@ -69,6 +69,12 @@ class JITDepthOFF(unittest.TestCase):
         row=receipt();row['liquidation_mark']['ask']=100.01
         self.assertEqual(j.evaluate([row],[depth()],last_baseline_wire_ms=T,offline=True)['rows'][0]['status'],'NEED_NATIVE_REBUILD_MARK')
 
+    def test_baseline_pair_clock_missing_or_future(self):
+        for field,value in (('depth_ts',None),('depth_received_ts',T+1),('decision_ms',T+801)):
+            with self.subTest(field=field,value=value):
+                row=receipt();row[field]=value
+                self.assertEqual(j.evaluate([row],[depth()],last_baseline_wire_ms=T,offline=True)['rows'][0]['status'],'UNKNOWN_BASELINE_CLOCK')
+
     def test_429_terminates_and_reports_invalid_extra(self):
         d=depth();d['http_status']=429
         rows=[receipt(),receipt('LINK_USDT')]
@@ -98,6 +104,8 @@ class JITDepthOFF(unittest.TestCase):
         with patch.dict('os.environ',{'ALFA_PAPER_CAT_A_GUARDS':'true','ALFA_CAT_A_MIN_NET_RR':'disabled',
                     'ALFA_CAT_A_RELATIVE_OPPOSED':'false','BZU_V176_GATE':'true','BZU_V176_FRESHNESS':'true','BZU_V176_FLOW_FILTER':'true'}):
             out=j.native_partial_recheck(spec,fx.book,flow,late,last_baseline_wire_ms=T,offline=True)
+            bad=j.native_partial_recheck(spec,fx.book,{**flow,'depth_ts':T-1799},late,last_baseline_wire_ms=T,offline=True)
+            self.assertEqual(bad['status'],'UNKNOWN_BASELINE_PAIR')
         self.assertEqual((spec,fx.book,flow,late),inputs)
         self.assertEqual(out['status'],'NATIVE_REVALIDATION_REQUIRED',out)
         self.assertIsNone(out['admission'])
