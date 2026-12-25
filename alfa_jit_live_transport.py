@@ -175,6 +175,13 @@ class Broker:
             if self.stop or self.mono()<self.cooldown_until:raise Hold("STOPPED_"+str(self.stop))
             self._authorize(arm,url);key=(arm,url)
             if key in self.ledger:raise Hold("DUPLICATE_ATTEMPT")
+            first_proof_market=(not self.fixture_only and arm in ('COMMON','A') and not any(k[0]==arm for k in self.ledger))
+            if first_proof_market:
+                from alfa_jit_live_adapter import _guard_first_broker_market
+                try:_guard_first_broker_market(self,arm)
+                except Exception as exc:
+                    reason=str(exc) if re.fullmatch(r'[A-Z0-9_]{1,96}',str(exc)) else 'READ_ONLY_FIRST_MARKET_HOLD'
+                    self._halt(reason);raise Hold(reason) from None
             sym=urllib.parse.urlsplit(url).path.rsplit("/",1)[1]
             if sym in SYMBOLS and url in (_depth(sym),_pb_seed(sym)):
                 if any((arm,u) in self.ledger for u in (_depth(sym),_pb_seed(sym))):raise Hold("DUPLICATE_ATTEMPT")
@@ -189,6 +196,11 @@ class Broker:
             def on_wire():
                 nonlocal wire,wire_mono
                 if wire is not None:raise Hold("MULTIPLE_WIRE_SEND")
+                if first_proof_market:
+                    try:_guard_first_broker_market(self,arm,wire_only=True)
+                    except Exception as exc:
+                        reason=str(exc) if re.fullmatch(r'[A-Z0-9_]{1,96}',str(exc)) else 'READ_ONLY_FIRST_MARKET_HOLD'
+                        raise Hold(reason) from None
                 if pb_guard is not None:pb_guard.before_seed_wire(url)
                 wire=self.wall();wire_mono=self.mono()
                 if not 0<queue<=attempt<=wire:raise Hold("WIRE_CLOCK_ORDER")
