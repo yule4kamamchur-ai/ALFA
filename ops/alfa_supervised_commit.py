@@ -84,7 +84,14 @@ class GitObjects:
             and self.repo.is_dir() and not self.repo.is_symlink() and self.remote.is_dir() and not self.remote.is_symlink()
             and self.repo.resolve()==self.fixture_root/'transport' and self.remote.resolve()==self.fixture_root/'remote.git',
             'DISPOSABLE_ROOT_MOVED')
-        _need(self._raw('remote','get-url','origin').decode().strip()==str(self.remote),'REMOTE_SCOPE_MISMATCH')
+        for flags in (('--all',),('--push','--all')):
+            _need(self._raw('remote','get-url',*flags,'origin').decode().splitlines()==[str(self.remote)],
+                'REMOTE_SCOPE_MISMATCH')
+        # Disposable fixtures never use URL rewriting, alternate object pools or hooks.
+        _need(not (self.repo/'.git'/'objects'/'info'/'alternates').exists()
+            and not (self.remote/'objects'/'info'/'alternates').exists(),'GIT_ALTERNATES_FORBIDDEN')
+        hidden=self._raw('config','--local','--get-regexp',r'^(url\.|core\.hooks[Pp]ath|include[Ii]f\.|include\.)',ok=False)
+        _need(hidden.returncode==1,'GIT_REWRITE_OR_INCLUDE_FORBIDDEN')
 
     def git(self,*args,input=None,env=None,ok=True):
         self._assert_scope()
@@ -356,6 +363,29 @@ class GitSupervisionBackend:
         self.git.atomic_push(new_runtime_sha,lease_sha)
         out=self.read();_need(out==Heads(lease_sha,new_runtime_sha,next_lease),'CAS_READBACK_MISMATCH')
         return out
+
+    def recover_archive_owned(self,fence,archive_dir):
+        """Recover exact immutable archive chunks after a lost full-commit ACK."""
+        _need(type(fence) is Fence and fence.backend is self and not fence.dead,'WRITER_FENCE_REQUIRED')
+        actual=self.read();_need(actual==fence.heads,'RESTORE_FENCE_MOVED')
+        archive=Path(archive_dir)
+        _need(archive.is_dir() and not archive.is_symlink(),'ARCHIVE_DIRECTORY_REQUIRED')
+        paths=self.git.paths(actual.runtime_sha)
+        expected={k.removeprefix('state/research_archive/'):k for k in paths if k.startswith('state/research_archive/')}
+        have={x.name for x in archive.iterdir()}
+        _need(have<=set(expected),'ARCHIVE_UNEXPECTED_LOCAL_FILE')
+        for name,path in expected.items():
+            target=archive/name
+            if name in have:
+                _need(target.is_file() and not target.is_symlink() and self.git.git('hash-object','--',str(target.resolve())).decode().strip()==paths[path][0],
+                    'ARCHIVE_BLOB_CHANGED')
+            else:
+                raw=self.git.read(actual.runtime_sha,path)
+                _need(self.read()==actual,'RESTORE_FENCE_MOVED')
+                # Only fixture-owned archive directory; exclusive creation
+                # prevents overwriting evidence from any preceding owner.
+                with target.open('xb') as out:out.write(raw)
+        _archive_matches(self.git,paths,archive)
 
     def restore_owned(self,fence,archive_dir):
         _need(type(fence) is Fence and fence.backend is self and not fence.dead and fence.heads.lease.owner is not None
