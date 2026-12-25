@@ -27,6 +27,7 @@ LEASE_FILE='lease.json'
 RUNTIME_REF='refs/heads/alfa-runtime'
 LEASE_REF='refs/heads/alfa-supervision-lease'
 VERSION='ALFA_FENCED_GENERATION_V1'
+_DISPOSABLE_AUTH=object()
 HEX40=re.compile(r'[a-f0-9]{40}\Z')
 HEX64=re.compile(r'[a-f0-9]{64}\Z')
 
@@ -58,17 +59,38 @@ def _parent(raw):
 
 class GitObjects:
     """Local disposable Git transport; no arbitrary network remote."""
-    def __init__(self,repo,remote):
+    @classmethod
+    def fixture_only(cls,repo,remote,root):
+        return cls(repo,remote,root,_authority=_DISPOSABLE_AUTH)
+
+    def __init__(self,repo,remote,root=None,*,_authority=None):
+        _need(_authority is _DISPOSABLE_AUTH and root is not None,'DISPOSABLE_FACTORY_REQUIRED')
+        self.fixture_root=Path(root).resolve()
         self.repo=Path(repo).resolve();self.remote=Path(remote).resolve()
+        _need(self.fixture_root.name.startswith('alfa-disposable-git-') and self.fixture_root.is_dir()
+            and not Path(root).is_symlink() and self.repo==self.fixture_root/'transport'
+            and self.remote==self.fixture_root/'remote.git','DISPOSABLE_ROOT_SCOPE')
+        _need(not Path(repo).is_symlink() and not Path(remote).is_symlink(),'DISPOSABLE_SYMLINK')
         _need(self.repo.is_dir() and self.remote.is_dir() and self.repo!=self.remote,'DISPOSABLE_GIT_REQUIRED')
         _need((self.remote/'HEAD').is_file() and (self.remote/'objects').is_dir(),'DISPOSABLE_BARE_REQUIRED')
         self.env={k:v for k,v in os.environ.items() if not k.startswith(('GIT_','GH_')) and k not in ('GITHUB_TOKEN','GITHUB_PAT')}
         self.env.update(GIT_AUTHOR_NAME='ALFA disposable supervision fixture',GIT_AUTHOR_EMAIL='fixture@example.invalid',
             GIT_COMMITTER_NAME='ALFA disposable supervision fixture',GIT_COMMITTER_EMAIL='fixture@example.invalid',
             GIT_TERMINAL_PROMPT='0',GIT_CONFIG_NOSYSTEM='1',GIT_CONFIG_GLOBAL=os.devnull,LC_ALL='C')
-        _need(self.git('remote','get-url','origin').decode().strip()==str(self.remote),'REMOTE_SCOPE_MISMATCH')
+        self._assert_scope()
+
+    def _assert_scope(self):
+        _need(self.fixture_root.is_dir() and not self.fixture_root.is_symlink()
+            and self.repo.is_dir() and not self.repo.is_symlink() and self.remote.is_dir() and not self.remote.is_symlink()
+            and self.repo.resolve()==self.fixture_root/'transport' and self.remote.resolve()==self.fixture_root/'remote.git',
+            'DISPOSABLE_ROOT_MOVED')
+        _need(self._raw('remote','get-url','origin').decode().strip()==str(self.remote),'REMOTE_SCOPE_MISMATCH')
 
     def git(self,*args,input=None,env=None,ok=True):
+        self._assert_scope()
+        return self._raw(*args,input=input,env=env,ok=ok)
+
+    def _raw(self,*args,input=None,env=None,ok=True):
         p=subprocess.run(['git','-C',str(self.repo),*args],input=input,stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,env={**self.env,**(env or {})},timeout=20)
         if ok:
@@ -219,6 +241,33 @@ def _restore(git,sha,control,archive_dir):
     else:
         _need(state.get(micro.KEY) is None and memory.get(micro.KEY) is None and micro._book(memory).get(micro.KEY) is None,'FULL_MARKER_NOT_CLEARED')
         micro.validate_supervision_snapshot(state,memory,events,archive_dir)
+        if tr['kind']=='FULL':
+            from ops.alfa_ledger_guard import validate_transition
+            import mexc_profit_v168 as p
+            ps,pm,pe=_raw_snapshot(git,parent)
+            before=git.paths(parent)
+            archive_prefix='state/research_archive/'
+            closure_prefix='closure_events/'
+            _need(all(paths.get(k)==v for k,v in before.items() if k.startswith((archive_prefix,closure_prefix))),
+                'FULL_IMMUTABLE_PREFIX_CHANGED')
+            new_archive={k:sha256(git.read(sha,k)).hexdigest() for k in sorted(paths)
+                if k.startswith(archive_prefix) and k not in before}
+            expected=_digest({'kind':'FULL','prior_runtime_sha':parent,'state_sha256':_digest(state),
+                'memory_sha256':_digest(memory),'events_sha256':_digest(events),'new_archive_sha256':new_archive})
+            _need(expected==tr['id'],'FULL_TRANSITION_HASH_CHANGED')
+            # Restore the exact parent archive view, not the child's appended files.
+            with TemporaryDirectory(prefix='alfa-parent-archive-') as d:
+                for k in before:
+                    if k.startswith(archive_prefix):
+                        (Path(d)/k.removeprefix(archive_prefix)).write_bytes(git.read(parent,k))
+                vs,vm=micro.prior_for_full_validation(ps,pm,pe,archive_dir=d,next_full_ts=state['updated_ts'],
+                    verify_prior_transition=lambda st:previous['transition']['id']==st['id'])
+                validate_transition(vs,vm,state,memory,archive_dir=archive_dir)
+            prior_ids={_closure_event_id(r) for r in p.rows(micro._book(pm),'_history')}
+            added={_closure_event_id(r) for r in p.rows(micro._book(memory),'_history')}-prior_ids
+            _need(len(added)==state['main_summary']['trades']-ps['main_summary']['trades']
+                and len([k for k in paths if k.startswith(closure_prefix) and k not in before])==len(added)
+                and not _closure_updates(git,sha,micro._book(memory),paths,only_ids=added),'FULL_CLOSURE_PREFIX_CHANGED')
     return state,memory,events,mark,paths
 
 

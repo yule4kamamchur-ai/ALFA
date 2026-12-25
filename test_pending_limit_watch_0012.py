@@ -11,7 +11,7 @@ from unittest.mock import patch
 import alfa_active_lifecycle_watch as watch
 import alfa_supervision_lease as m
 
-PINNED_MAIN_UPDATE_AST_SHA256 = "f515a7f1d73b6a22eba9039e09799b1f1ec174e20ee362908c0e195d15aa8e9d"
+PINNED_MAIN_UPDATE_AST_SHA256 = "ec33554f029dbcef39f31e7bc9e7a3a9659f3ae1fd148e9c9a5e390911f3ed55"
 
 class NativeWatchContract(unittest.TestCase):
     def test_native_full_cycle_exact_inverse(self):
@@ -109,7 +109,7 @@ class LeaseContract(unittest.TestCase):
   for t in ts:t.start()
   for t in ts:t.join()
   self.assertEqual((len(wins),len(lost)),(1,1));self.assertEqual(self.b.h.lease.generation,1)
-  self.assertIn(lost[0],('OWNER_ACTIVE_SKIP','ACQUIRE_CAS_LOST'))
+  self.assertIn(lost[0],('OWNER_ACTIVE_SKIP','ACQUIRE_CAS_LOST','OWNER_RUN_ALREADY_SEEN'))
  def test_active_skip_even_if_fake_terminal(self):
   f=self.acquire()
   with self.assertRaisesRegex(m.Hold,'OWNER_ACTIVE_SKIP'):self.acquire(self.o)

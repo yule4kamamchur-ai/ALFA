@@ -25,8 +25,9 @@ class NativeFencedGitCommitTests(unittest.TestCase):
         subprocess.run(['git','init','--bare','--quiet',str(self.remote)],check=True)
         subprocess.run(['git','init','--quiet',str(self.repo)],check=True)
         subprocess.run(['git','-C',str(self.repo),'remote','add','origin',str(self.remote)],check=True)
-        self.git=commit.GitObjects(self.repo,self.remote)
-        identity={'project':'ALFA','mode':'PAPER','schema':1,'instance':'a'*32}
+        self.git=commit.GitObjects.fixture_only(self.repo,self.remote,base)
+        from mexc_paper_session_reset import RESET_INSTANCE
+        identity={'project':'ALFA','mode':'PAPER','schema':1,'instance':RESET_INSTANCE}
         state=deepcopy(self.fixture.state);state['alfa_runtime']=identity
         memory=deepcopy(self.fixture.memory);events=event_index(state)
         (self.repo/'state').mkdir()
@@ -64,6 +65,7 @@ class NativeFencedGitCommitTests(unittest.TestCase):
 
     def test_atomic_barrier_native_fill_closure_crash_restore_and_full_successor(self):
         old.verify_tree(self.repo,self.prior)
+        with self.assertRaisesRegex(Hold,'DISPOSABLE_FACTORY_REQUIRED'):commit.GitObjects(self.repo,self.remote)
         backend,initial=commit.GitSupervisionBackend.cutover_fixture(self.git,self.control,self.archive)
         # Old restored child can no longer fast-forward; old restore rejects
         # the new marker before native scanner. Both protections are native Git.
