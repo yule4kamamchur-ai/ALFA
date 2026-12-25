@@ -5,6 +5,7 @@ OHLC zones are proxies, not observations of resting client stops.
 from __future__ import annotations
 import math, os
 from statistics import mean
+from contextvars import ContextVar
 from mexc_direction import contiguous, scale
 from mexc_geometry import directional_round
 from mexc_potential_v1684 import complete
@@ -129,11 +130,87 @@ def ttl_reach_budget(five, side, atr_m5, now, ttl_seconds):
     return dict(status='CONDITIONAL_HISTORICAL_SCREEN',budget=budget,windows=len(excursions),window_seconds=horizon*300)
 
 
-def displaced(c,series,zones,now,*,reachability_research=None):
+_CONTINUATION_RETEST_SCOPE=ContextVar('CONTINUATION_RETEST_SCOPE',default=None)
+
+
+def _confirmed_continuation_retest(c,raw):
+    """Bind only the existing native LOCAL_M5_CONTINUATION LIMIT level."""
+    keys=('symbol','side','signal_id','signal_event_key','signal_known_ts','trigger_tf',
+          'trigger_ts','retest_level','structural_stop','reference','entry','tick','quote_ts','bid','ask','v1688_trigger')
+    route='LOCAL_M5_CONTINUATION'
+    if (type(raw) is not dict or c.get('v167_route')!=route or c.get('setup')!=route or raw.get('setup')!=route or
+            c.get('v1686_zone') is not None or any(k not in raw or k not in c or raw[k]!=c[k] for k in keys)):
+        return None
+    for row in (raw,c):
+        if (row.get('order_type')!='LIMIT' or row.get('status')!='READY' or row.get('valid') is not True or
+                row.get('alpha_limit_strict') is not True or row.get('maker_pullback') is not True or row.get('rejection_codes')):
+            return None
+    side=raw['side']; tick=raw['tick']; known=raw['signal_known_ts']; level=raw['retest_level']; proof=raw['v1688_trigger']
+    if (type(side) is not int or side not in (-1,1) or raw['trigger_tf']!='M5' or
+            type(known) is not int or type(raw['trigger_ts']) is not int or known!=raw['trigger_ts']+300000 or
+            type(proof) is not dict or proof.get('tf')!='M5' or proof.get('level')!=level or proof.get('known')!=known or
+            not all(type(v) in (int,float) and math.isfinite(v) and v>0 for v in (level,tick,raw['structural_stop'],raw['reference'],proof.get('atr'))) or
+            directional_round(level,tick,-side)!=raw['entry']):
+        return None
+    return level,known
+
+
+def detector_continuation_retest_proposal(sc,c,series,zones,now,*,base,consumed,spec):
+    """OFF-only source-owned continuation arm, same frozen detector inputs.
+
+    Baseline displaced candidates remain intact. Replay the native closed-M5
+    breakout and its native LIMIT/retest validation; preserve its own level
+    only. The same H1 anchor/structural stop checks and native placeholder TP
+    policy apply. Caller must re-run target generation and every downstream
+    gate; no runtime callsite, no market fetch, no execution.
+    """
+    if len(series)<5:
+        return dict(baseline=[],baseline_reason='HOLD_NATIVE_SOURCE_UNKNOWN',additional=[],status='HOLD_NATIVE_SOURCE_UNKNOWN')
+    baseline,why=displaced(c,series,zones,now)
+    out=dict(baseline=baseline,baseline_reason=why,additional=[],status='NOT_APPLICABLE')
+    if c.get('v167_route')!='LOCAL_M5_CONTINUATION':return out
+    hour=complete(series[3],3600000,now)
+    if not contiguous(hour,3600000,12) or not 0<=now-hour[-1].ts-3600000<3600000:
+        out['status']='HOLD_NATIVE_H1_UNKNOWN';return out
+    import mexc_early_v1687 as early
+    try:
+        rows,reasons,_=early.select(sc,base,consumed,now,m1=series[0],m5=series[1],m15=series[2],h1=series[3],spec=spec)
+        matches=[r for r in rows if r.get('setup')==early.CONTINUATION and r.get('order_type')=='LIMIT'
+                 and r.get('signal_id')==c.get('signal_id') and r.get('signal_event_key')==c.get('signal_event_key')]
+        if len(matches)!=1 or _confirmed_continuation_retest(c,matches[0]) is None:
+            out.update(status='HOLD_NATIVE_DETECTOR_NOT_CONFIRMED',detector_reason=reasons.get(early.CONTINUATION));return out
+    except (KeyError,TypeError,ValueError,OverflowError,IndexError,AttributeError):
+        out['status']='HOLD_NATIVE_SOURCE_UNKNOWN';return out
+    # Model-selection prerequisite only; never modify an existing trading
+    # gate or the baseline. Both decision and trigger must have known
+    # same-side H1/M15 TREND context, and current native M5 wave aligned.
+    side=c['side']; known=c['signal_known_ts']
+    at_trigger=st.context(series[2],series[3],known)
+    at_decision=st.context(series[2],series[3],now)
+    local=early.local_context(series[1],series[2],series[3],now)
+    if (not at_trigger or not at_decision or
+            any(x.get('state')!='TREND' or x.get('side')!=side or x.get('h1_side')!=side for x in (at_trigger,at_decision)) or
+            local.get('state')!='TREND' or local.get('side')!=side):
+        out['status']='HOLD_TREND_CONTEXT_NOT_ALIGNED';return out
+    token=object(); scope=_CONTINUATION_RETEST_SCOPE.set((token,c,now,matches[0]))
+    try:
+        extra,reason=displaced(c,series,zones,now,_confirmed_continuation_retest_token=token)
+    finally:
+        _CONTINUATION_RETEST_SCOPE.reset(scope)
+    seen={(a['entry'],a['stop']) for a in baseline}
+    out.update(additional=[a for a in extra if (a['entry'],a['stop']) not in seen],
+               proposal_reason=reason,detector_reason=reasons.get(early.CONTINUATION),status='NATIVE_ORIGIN_CANDIDATE_ONLY')
+    if not out['additional']:out['status']='NO_DISTINCT_VALID_NATIVE_GEOMETRY'
+    return out
+
+
+def displaced(c,series,zones,now,*,reachability_research=None,_confirmed_continuation_retest_token=None):
     """Rest behind confirmed M5 liquidity or a live OB distal edge. H1 stop
     must be beyond a confirmed, unbroken swing in the requested 1.2--3.0% band.
     No invented H1 anchor or widening just to meet a dollar risk target.
     """
+    if _confirmed_continuation_retest_token is not None and reachability_research is not None:
+        raise ValueError('Separate continuation proposal; do not alter reachability B epoch')
     if reachability_research is not None:
         if not isinstance(reachability_research,dict):raise TypeError('research receipt required')
         reachability_research.update(status='NOT_EVALUATED',budget=None,windows=0,window_seconds=None,screened=0,native_valid_examined=0)
@@ -146,7 +223,15 @@ def displaced(c,series,zones,now,*,reachability_research=None):
     # A named SMC route must retain its own detector zone. An unrelated
     # liquidity level is not evidence for this episode.
     source=c.get('v1686_zone')
-    if source:
+    if _confirmed_continuation_retest_token is not None:
+        proof=_CONTINUATION_RETEST_SCOPE.get()
+        if proof is None or proof[0] is not _confirmed_continuation_retest_token or proof[1] is not c or proof[2]!=now:
+            return [],'V171_CONTINUATION_RETEST_PROOF_UNKNOWN'
+        detector_level=_confirmed_continuation_retest(c,proof[3])
+        if source or detector_level is None:return [],'V171_CONTINUATION_RETEST_PROOF_UNKNOWN'
+        level,known=detector_level
+        levels=[(level,level,known,'ORIGIN_RETEST')]
+    elif source:
         lo,hi,known=source.get('low'),source.get('high'),source.get('known')
         if not all(isinstance(v,(int,float)) and math.isfinite(v) for v in (lo,hi,known)) or lo<=0 or hi<lo or known>now or source.get('side')!=s:
             return [],'V178_INVALID_ORIGIN_ZONE'
