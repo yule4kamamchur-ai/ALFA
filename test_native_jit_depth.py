@@ -139,6 +139,110 @@ class NativeDepthJITTests(unittest.TestCase):
             print('JIT_NATIVE_FIXTURE_PAIR', {name:len(value) if name in ('final_ranked','selected') else [len(x) for x in value] for name,value in trace.items()},
                   'NO_FINAL_ELIGIBLE_NOT_EVALUATED' if not trace['final_ranked'] else 'FIXTURE_FINAL_RANK_ONLY_NOT_LIVE')
 
+    def test_nonempty_native_primary_candidate_full_stage_receipts(self):
+        # Existing PR84 nonempty native MARKET fixture. No gate is mocked to
+        # pass; each native function executes once at its normal algorithm stage.
+        import test_alfa_runtime as fx
+        import mexc_multi_scanner as sc
+        import mexc_profit_v168 as p
+        from test_market_diagnostics import _series
+        from collections import Counter
+        now=fx.DepthLastScheduleTests.NOW
+        captured={};results=[]
+        helper=fx.TwoRiskSlotsTests();helper.p=p;helper.NOW=now-60000
+        helper.book={'_v168_asof':helper.NOW,'_v167_slots':[p.slot(s) for s in p.universe.ACTIVE_SYMBOLS],'last_run_ts':helper.NOW}
+        pending=helper.candidate('SOL_USDT',order='LIMIT')
+        pending.update(entry=98.,stop=96.,tp=103.8,risk=2.,rr=2.9,spread_cost_rate=0.,price=100.)
+        helper.native_target(pending);helper.put(pending,'PENDING_LIMIT')['alpha_limit_strict']=True
+        witness={'symbol':'LINK_USDT','side':1,'v167_route':'ST_M15_CONTROL','route':'LIMIT',
+                 'model_schema':'OLD_FROZEN_FIXTURE','signal_event_key':'LINK_USDT:1:EVENT:999991',
+                 'signal_id':'fixture-history','source':'SHADOW','quality':'OBSERVED_M1','cost_status':p.GOOD_FUND,
+                 'placed_ts':now-300000,'opened_ts':now-240000,'closed_ts':now-180000,'net_r':.5,
+                 'entry':100.,'exit':101.,'risk':2.,'tp':106.,'alpha_exit_policy':'V168_STRUCTURAL'}
+        self.assertTrue(p.old_evidence(witness));helper.book['v168_probe_history']=[witness]
+        bases=[]
+        with patch.dict(os.environ),patch('time.time',return_value=now/1000),patch('time.time_ns',return_value=now*1000000),patch.object(native,'_GLOBAL',native._ProcessLedger()):
+            fx.a._paper_environment();os.environ.pop('GITHUB_RUN_ID',None);os.environ['ALFA_PRIMARY_DEPTH_LAST']='true'
+            def fetch(url):
+                row=fx.fixture(url)
+                if '/depth/' in url:row.update(success=True,code=0);row['data']['version']=1
+                captured[url]=deepcopy(row)
+                return row
+            base_a=sc.run_scan(fetcher=fetch,now_ms=now,memory={},apply_locks=False,primary_profit=True)
+            frozen=native.FrozenFixtureTransport(captured)
+            base_b=sc.run_scan(fetcher=frozen,now_ms=now,memory={},apply_locks=False,primary_profit=True,jit_depth_trial=True)
+            base_b['health'].pop('jit_depth_trial')
+            self.assertEqual(len([u for u in frozen.calls if '/depth/' in u]),7)
+            for state in (base_a,base_b):
+                state['health']['timings']={}
+                row=next(r for r in state['instruments'] if r['symbol']=='LINK_USDT')
+                row.update(quote_valid=True,analysis_fresh=True,trend_tick_valid=True,quote_ts=now,bid=99.99,ask=100.,price=100.,tick=.01)
+                series=_series(now,100.)
+                for key,tf,bars in zip(('candles_1m','candles_5m','candles_15m','_trend_h1'),('Min1','Min5','Min15','Min60'),series):
+                    rows=[dict(t=b.ts//1000,o=b.open,h=b.high,l=b.low,c=b.close,v=1000.) for b in bars]
+                    row[key]=rows;row.setdefault('_potential_series',{})[tf]=rows
+                raw=helper.candidate('LINK_USDT',side=1,order='MARKET')
+                raw.update(setup='SUPERTREND_M15_M1_PULLBACK',family='TREND_PULLBACK',regime='TREND',
+                           signal_id='FIXTURE_READY_MARKET',signal_event_key=signal_event_key('LINK_USDT',1,now-1000),
+                           signal_known_ts=now-1000,trigger_tf='M1',status='READY',rejection_codes=[],
+                           entry=100.,stop=99.,tp=105.,risk=1.,tick=.01,net_rr=4.8,
+                           target_kind='DETECTOR',spread_cost_rate=.0004,rank_score=90.,score=90.,bid=99.99,ask=100.,price=100.)
+                variant,why=p.dna.market_variant_reason(raw,series,now)
+                self.assertIsNotNone(variant,why);self.assertEqual(why,'OK')
+                data=state['_v164_inputs']['LINK_USDT'];data['_alpha_candidates']=list(data.get('_alpha_candidates',[]))+[raw]
+                bases.append(state)
+            self.assertEqual(bases[0],bases[1])
+            for state in bases:
+                x=deepcopy(state);book=deepcopy(helper.book);trace={};audits=[];dna_rows=[];funded=[];cats=[];liqs=[];evidence=[]
+                def identity(pool):
+                    return [tuple(c.get(k) for k in ('symbol','signal_event_key','signal_id','side','entry','stop','tp','order_type','v167_route','model_schema')) for c in pool]
+                def observe_gate(name,fn):
+                    def call(pool,*args,**kwargs):
+                        before=identity(pool);out=fn(pool,*args,**kwargs)
+                        trace[name]=(before,identity(out[0]))
+                        return out
+                    return call
+                real_admit=p.admit_ranked;real_dna=p.dna.admission;real_size=p.size
+                real_cat=p._cat_a_admit_check;real_liq=p.liquidation.verify;real_cache=p.dna.EvidenceCache;real_audit=p.CycleAudit
+                def observe_admit(scanner,b,eligible,*args,**kwargs):
+                    trace['final_ranked']=identity(p.ranked_candidates(eligible))
+                    chosen=real_admit(scanner,b,eligible,*args,**kwargs);trace['selected']=identity(chosen);return chosen
+                def observe_dna(c,*args,**kwargs):
+                    out=real_dna(c,*args,**kwargs)
+                    if c.get('signal_id')=='FIXTURE_READY_MARKET':dna_rows.append((identity([c])[0],out.get('status'),out.get('eligible')))
+                    return out
+                def observe_size(c,*args,**kwargs):
+                    z=real_size(c,*args,**kwargs)
+                    if kwargs.get('primary_final') and c.get('signal_id')=='FIXTURE_READY_MARKET':
+                        funded.append((identity([c])[0],None if z is None else tuple(z.get(k) for k in ('contracts','portfolio_reserved_risk_usd','v168_net_tp_usd','v168_net_rr_usd','v168_leverage')),c.get('alpha_execution_reason')))
+                    return z
+                def observe_cat(b,c,*args,**kwargs):
+                    result=real_cat(b,c,*args,**kwargs)
+                    if c.get('signal_id')=='FIXTURE_READY_MARKET':cats.append((identity([c])[0],result[0],(result[1] or {}).get('primary_reason')))
+                    return result
+                def observe_liq(c,*args,**kwargs):
+                    result=real_liq(c,*args,**kwargs)
+                    if c.get('signal_id')=='FIXTURE_READY_MARKET':liqs.append((identity([c])[0],result[0],(result[1] or {}).get('status')))
+                    return result
+                def observe_cache(rows,asof):
+                    evidence.append(deepcopy((rows,asof)));return real_cache(rows,asof)
+                def observe_audit(*args,**kwargs):
+                    obj=real_audit(*args,**kwargs);audits.append(obj);return obj
+                with patch.object(p.gate,'filter_pool',side_effect=observe_gate('V176',p.gate.filter_pool)), patch.object(p.v175,'filter_pool',side_effect=observe_gate('BTC',p.v175.filter_pool)), patch.object(p.alt_trend_pilot,'filter_pool',side_effect=observe_gate('ALT_PILOT',p.alt_trend_pilot.filter_pool)), patch.object(p,'weak_route_paper_pool',side_effect=observe_gate('WEAK',p.weak_route_paper_pool)), patch.object(p,'admit_ranked',side_effect=observe_admit), patch.object(p.dna,'admission',side_effect=observe_dna), patch.object(p,'size',side_effect=observe_size), patch.object(p,'_cat_a_admit_check',side_effect=observe_cat), patch.object(p.liquidation,'verify',side_effect=observe_liq), patch.object(p.dna,'EvidenceCache',side_effect=observe_cache),patch.object(p,'CycleAudit',side_effect=observe_audit):
+                    out=p.update(sc,book,x,x.pop('_v164_inputs'),allow_new=True,flow=x.pop('_v164_flow'))
+                self.assertEqual(out['mode'],'PAPER_SEPARATE_ACCOUNT')
+                self.assertTrue(dna_rows,'PR84 named actual native V171 decision required')
+                self.assertTrue(evidence and any(h.get('signal_event_key')==witness['signal_event_key'] for rows,asof in evidence for h in rows))
+                target_rows=[(identity([c])[0],o.get('reason'),o.get('final_admission_status'),o.get('final_admission_reason')) for a in audits for _,c,o in a.targets if c.get('signal_id')=='FIXTURE_READY_MARKET']
+                self.assertTrue(target_rows,'actual native target receipt required')
+                results.append((sc._json_bytes(book),sc._json_bytes(out),sc._json_bytes(x),trace,dna_rows,funded,cats,liqs,evidence,target_rows))
+            self.assertEqual(results[0],results[1])
+            _,_,_,trace,dna_rows,funded,cats,liqs,_,target_rows=results[0]
+            print('JIT_SEEDED_NATIVE_FIXTURE_PAIR',{'stages':{name:len(val) if name in ('final_ranked','selected') else [len(z) for z in val] for name,val in trace.items()},
+                  'dna':[(row[1],row[2]) for row in dna_rows],'targets':[(row[1],row[2],row[3]) for row in target_rows],
+                  'final_funded':len(funded),'final_category_a':len(cats),'liquidation_trials':len(liqs),
+                  'status':'FIXTURE_FINAL_RANK_ONLY_NOT_LIVE' if trace.get('final_ranked') else 'NO_FINAL_ELIGIBLE_NOT_EVALUATED'})
+
     def test_real_or_unbounded_fetcher_rejected_before_any_request(self):
         import test_alfa_runtime as fx
         import mexc_multi_scanner as sc
