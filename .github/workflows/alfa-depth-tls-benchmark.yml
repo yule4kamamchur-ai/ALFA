@@ -1,0 +1,33 @@
+name: ALFA isolated depth transport benchmark (one-shot, read-only)
+on:
+  pull_request:
+    types: [opened]
+    paths:
+      - 'ops/research_depth_tls/benchmark_mexc_depth_tls.py'
+      - '.github/workflows/alfa-depth-tls-benchmark.yml'
+permissions:
+  contents: read
+concurrency:
+  group: alfa-isolated-depth-tls-benchmark-20261225
+  cancel-in-progress: false
+jobs:
+  benchmark:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'research/depth-tls-benchmark-20261225'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Bounded public GET depth A/B
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          python3 -V
+          sha256sum ops/research_depth_tls/benchmark_mexc_depth_tls.py
+          python3 ops/research_depth_tls/benchmark_mexc_depth_tls.py --rounds 1 --gap-s 0.25
