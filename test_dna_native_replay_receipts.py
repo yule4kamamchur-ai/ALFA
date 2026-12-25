@@ -199,6 +199,71 @@ class NativeReplayReceiptTests(unittest.TestCase):
         bad=copy.deepcopy(meta);bad['economics']['v168_net_tp_usd']+=1
         self.assertIsNone(r.recover_admission(bad,self.book))
 
+    def test_two_native_ledger_terminal_outcomes_and_cost_complete_pair_fixture(self):
+        # Synthetic native admitted MARKET only; no mocked lifecycle result,
+        # no exchange requests, no claim of a real A/B market observation.
+        import alfa_native_dna_ab_post_persist as replay
+        import alfa_native_dna_ab_source as source
+        _,a=self.native_admission('MARKET')
+        prior_a=copy.deepcopy(self.book);prior_b=copy.deepcopy(self.book)
+        end=self.now+60000
+        item={'symbol':'LINK_USDT','cluster':'CRYPTO','tick':.01,'price':98.,
+              'bid':98.,'ask':98.01,'quote_valid':True,'quote_ts':end,'trend_tick_valid':True,
+              'candles_1m':[{'t':self.now//1000,'o':100.,'h':100.4,'l':97.8,'c':98.}],
+              'funding_events':[{'settleTime':end,'fundingRate':.0001}],
+              'funding_history_incomplete':False}
+        key=p.slot('LINK_USDT')
+        after_a=copy.deepcopy(prior_a);after_b=copy.deepcopy(prior_b)
+        for bk in (after_a,after_b):
+            sc._advance_single_slot(key,sc._slot_group('CRYPTO'),{'instruments':[copy.deepcopy(item)]},
+                                    bk,now_ms=end,advance_only=True)
+            self.assertIsNone(bk.get(key+'_active'))
+            self.assertEqual(len(bk[key+'_history']),1)
+            h=bk[key+'_history'][0]
+            self.assertEqual(h['reason'],'STOP')
+            self.assertEqual(h['cost_status'],p.GOOD_FUND)
+            self.assertEqual(h['quality'],'OBSERVED_M1')
+            self.assertGreater(h['cost_r_estimate'],0.)
+            self.assertGreater(h['funding_r'],0.)
+        place={k:a[k] for k in ('identity_sha256','witness_sha256','economics','phase','expires_ts')}
+        ev='a'*64
+        d={'event_sha256':ev,'actual_paper_placement':{**place,'status':'EXACT_ACTUAL_PAPER_PLACEMENT'},
+            'hypothetical_b_placement':{**place,'status':'DETACHED_MODEL_PLACEMENT'},
+            'paired_complete':False,'terminal_status':'NOT_EVALUATED'}
+        previous={'decisions':[{'event_sha256':ev,'decision':d}],'terminals':[]}
+        updates,unknown=replay._terminal_updates(previous,[],prior_a,after_a,prior_b,after_b,end)
+        self.assertEqual(unknown,0)
+        self.assertEqual([u['outcome']['status'] for u in updates],
+                         ['ACTUAL_PAPER_LEDGER_CLOSED','HYPOTHETICAL_NATIVE_MODEL_CLOSED'])
+        self.assertTrue(all(u['outcome']['cost_complete'] for u in updates))
+        self.assertEqual(updates[0]['outcome']['net_usdt'],after_a[key+'_history'][0]['net_usd'])
+        self.assertEqual(updates[1]['outcome']['net_usdt'],after_b[key+'_history'][0]['net_usd'])
+        pair=source._paired_summary({ev:d},updates)
+        self.assertEqual(pair['paired_complete'],1)
+        self.assertEqual(pair['actual_paper_A']['closed'],1)
+        self.assertEqual(pair['hypothetical_native_B']['closed'],1)
+        self.assertEqual(pair['actual_paper_A']['net_usdt'],pair['hypothetical_native_B']['net_usdt'])
+
+    def test_native_limit_expiry_no_fill_cost_complete_fixture(self):
+        _,a=self.native_admission('LIMIT')
+        prior=copy.deepcopy(self.book)
+        end=a['expires_ts'];key=p.slot('LINK_USDT')
+        bars=[{'t':ts//1000,'o':100.5,'h':100.6,'l':100.4,'c':100.5}
+              for ts in range(self.now,end,60000)]
+        item={'symbol':'LINK_USDT','cluster':'CRYPTO','tick':.01,'price':100.5,
+              'bid':100.5,'ask':100.51,'quote_valid':False,'quote_ts':end,'trend_tick_valid':True,
+              'candles_1m':bars,'funding_events':[],'funding_history_incomplete':False}
+        after=copy.deepcopy(prior)
+        sc._advance_single_slot(key,sc._slot_group('CRYPTO'),{'instruments':[item]},after,now_ms=end,advance_only=True)
+        self.assertIsNone(after.get(key+'_active'))
+        self.assertEqual(after[key+'_unfilled'][-1]['reason'],'LIMIT_EXPIRED')
+        self.assertFalse(after.get(key+'_history'))
+        out=r.terminal_receipt(a,after,end)
+        self.assertEqual(out['status'],'NATIVE_LIMIT_UNFILLED')
+        self.assertTrue(out['terminal'] and out['cost_complete'])
+        self.assertIsNone(out['net_usdt'])
+        self.assertEqual(out['opportunity_net_usdt'],0.)
+
 
 if __name__=='__main__':
     unittest.main()
