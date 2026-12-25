@@ -316,6 +316,37 @@ def _check_root(k):
         raise ValueError('DELTA_SCOPE_UNKNOWN')
 
 
+_MARKET_COUNT_PATH=('last_summary','decision_audit','market_limit_funnel','by_raw_and_target_order','MARKET')
+_MARKET_COUNT_SCALARS=frozenset(('raw_observations','raw_known_unique_events','raw_unknown_event_observations',
+    'target_observations','target_known_unique_events','target_unknown_event_observations',
+    'target_known_unique_variants','target_unknown_variant_observations'))
+_MARKET_COUNT_MAPS=frozenset(('raw_outcomes','dna_variant_observations','dna_market_absence_reasons',
+    'target_from_raw_order','funded_preview','stages','outcomes','final_rejection_reasons','native_selected_receipts'))
+def _market_count_bucket(v):
+    import re
+    return (type(v) is dict and set(v)==_MARKET_COUNT_SCALARS|_MARKET_COUNT_MAPS
+        and all(type(v[k]) is int and v[k]>=0 for k in _MARKET_COUNT_SCALARS)
+        and all(type(v[k]) is dict and len(v[k])<=64 and all(type(n) is int and n>=0
+            and type(s) is str and re.fullmatch(r'[A-Z0-9_]{1,128}',s)
+            for s,n in v[k].items()) for k in _MARKET_COUNT_MAPS))
+
+class _PrivacyShape(ValueError):
+    def __init__(self,kind,path):
+        super().__init__('DELTA_RAW_SOURCE_SHAPE')
+        # Only fixed reviewed path classes and full structural digest; no values,
+        # arbitrary keys, or user-derived identifiers in the receipt.
+        root=path[0] if path and path[0] in _DELTA_MODEL_ROOTS else 'OTHER_REVIEWED_SLOT'
+        prefix=tuple(path[:len(_MARKET_COUNT_PATH)])
+        self.receipt=dict(kind=kind,path_class='DISPLAY_MARKET_COUNTER' if prefix==_MARKET_COUNT_PATH else root,
+            structure_sha256=_ordered_hash(list(path)))
+
+def _validate_market_summary(book):
+    node=book
+    for key in _MARKET_COUNT_PATH:
+        if type(node) is not dict or key not in node:return
+        node=node[key]
+    if not _market_count_bucket(node):raise _PrivacyShape('DISPLAY_MARKET_COUNTER_SCHEMA',_MARKET_COUNT_PATH)
+
 def _check_path(path):
     if type(path) is not list or not path or len(path)>DELTA_MAX_DEPTH:
         raise ValueError('DELTA_PATH')
@@ -327,34 +358,38 @@ def _check_path(path):
         else:
             _check_key(k)
             if i<len(path)-1 and _normalized_key(k) in ('trades','deals','depth','book','tape','volumelevels','pricelevels','market'):
-                raise ValueError('DELTA_RAW_SOURCE_SHAPE')
+                if tuple(path[:i+1])!=_MARKET_COUNT_PATH:raise _PrivacyShape('RAW_CONTAINER_PATH',path[:i+1])
 
 
-def _check_value(value):
+def _check_value(value,path=()):
     if len(_json_bytes(value))>DELTA_MAX_VALUE_BYTES:
         raise ValueError('DELTA_VALUE_CAP')
-    def walk(v,depth):
+    def walk(v,depth,where):
         if depth>DELTA_MAX_DEPTH:raise ValueError('DELTA_VALUE_DEPTH')
+        if where and _normalized_key(where[-1]) in ('trades','deals','depth','book','tape','volumelevels','pricelevels','market') and type(v) in (dict,list):
+            if tuple(where)!=_MARKET_COUNT_PATH or not _market_count_bucket(v):
+                raise _PrivacyShape('RAW_CONTAINER_VALUE',where)
         if type(v) is dict:
             names={_normalized_key(k) for k in v}
             # Defense in depth against raw OHLC rows hidden under an alias.
             if {'o','h','l','c'}<=names or {'open','high','low','close'}<=names:
-                raise ValueError('DELTA_RAW_SOURCE_SHAPE')
+                raise _PrivacyShape('RAW_OHLC_DICT',where)
             if ({'price','quantity'}<=names or {'price','qty'}<=names) and names&{'timestamp','ts','side','bid','ask'}:
-                raise ValueError('DELTA_RAW_SOURCE_SHAPE')
+                raise _PrivacyShape('RAW_TRADE_DICT',where)
             for k,x in v.items():
                 _check_key(k)
                 if _normalized_key(k) in ('trades','deals','depth','book','tape','volumelevels','pricelevels','market') and type(x) in (dict,list):
-                    raise ValueError('DELTA_RAW_SOURCE_SHAPE')
-                walk(x,depth+1)
+                    if tuple(where)+(k,)!=_MARKET_COUNT_PATH or not _market_count_bucket(x):
+                        raise _PrivacyShape('RAW_CONTAINER_VALUE',tuple(where)+(k,))
+                walk(x,depth+1,tuple(where)+(k,))
         elif type(v) is list:
             # Candle tuple with epoch timestamp and four numeric prices.
             if len(v)>=5 and _num(v[0]) and 1e9<=v[0]<=1e14 and all(_num(x) for x in v[1:5]):
-                raise ValueError('DELTA_RAW_SOURCE_SHAPE')
-            for x in v:walk(x,depth+1)
+                raise _PrivacyShape('RAW_TIMESTAMP_PRICE_TUPLE',where)
+            for i,x in enumerate(v):walk(x,depth+1,tuple(where)+(i,))
         elif v is not None and type(v) not in (str,bool,int,float):
             raise ValueError('DELTA_VALUE_SHAPE')
-    walk(value,0)
+    walk(value,0,tuple(path))
 
 
 def _same(a,b):
@@ -377,11 +412,12 @@ def make_model_book_delta(baseline_after,model_after,build_sha,anchor_runtime_sh
             and all(c in '0123456789abcdef' for c in source_frame_sha256) and type(nominal_asof) is int and nominal_asof>0):return unknown
     try:
         a=_normalized_book(baseline_after);b=_normalized_book(model_after)
+        _validate_market_summary(a);_validate_market_summary(b)
         ops=[]
         def emit(op,path,**fields):
             if op!='dict_order' or path:_check_path(path)
             if len(ops)>=DELTA_MAX_OPS:raise ValueError('DELTA_OP_CAP')
-            for v in fields.values():_check_value(v)
+            for k,v in fields.items():_check_value(v,path if k=='value' else ())
             if op=='dict_order':
                 for k in fields['keys']:
                     _check_key(k)
@@ -425,7 +461,7 @@ def make_model_book_delta(baseline_after,model_after,build_sha,anchor_runtime_sh
     except (AttributeError,KeyError,TypeError,ValueError,OverflowError,ArithmeticError) as exc:
         # Never serialize path, offending key, raw values or exception repr.
         reason=str(exc) if str(exc) in _DELTA_SAFE_REASONS else 'DELTA_SOURCE_OR_CAP_UNKNOWN'
-        return {**unknown,'reason':reason}
+        return {**unknown,'reason':reason,**({'privacy_diagnostic':exc.receipt} if isinstance(exc,_PrivacyShape) else {})}
 
 
 def restore_model_book_delta(baseline_prior,record,build_sha,anchor_runtime_sha,*,source_frame_sha256,nominal_asof):
@@ -443,6 +479,7 @@ def restore_model_book_delta(baseline_prior,record,build_sha,anchor_runtime_sha,
         body={k:v for k,v in record.items() if k!='delta_sha256'}
         if _ordered_hash(body)!=record['delta_sha256']:return None
         model=_normalized_book(baseline_prior)
+        _validate_market_summary(model)
         if _ordered_hash(model)!=record['baseline_book_sha256']:return None
         def child(parent,key):
             if type(parent) is dict and type(key) is str and key in parent:return parent[key]
@@ -476,7 +513,7 @@ def restore_model_book_delta(baseline_prior,record,build_sha,anchor_runtime_sha,
                 if set(op)!={'op','path','value'}:raise ValueError('DELTA_OP')
                 node=model
                 for k in path[:-1]:node=child(node,k)
-                key=path[-1];v=op['value'];_check_value(v)
+                key=path[-1];v=op['value'];_check_value(v,path)
                 if type(node) is dict and type(key) is str:node[key]=deepcopy(v)
                 elif type(node) is list and type(key) is int and key<len(node):node[key]=deepcopy(v)
                 else:raise ValueError('DELTA_SET')
@@ -488,6 +525,7 @@ def restore_model_book_delta(baseline_prior,record,build_sha,anchor_runtime_sha,
                 if type(node) is not dict or type(key) is not str or key not in node:raise ValueError('DELTA_DELETE')
                 del node[key]
             else:raise ValueError('DELTA_OP')
+        _validate_market_summary(model)
         return model if _ordered_hash(model)==record['model_book_sha256'] else None
     except (AttributeError,KeyError,TypeError,ValueError,OverflowError,ArithmeticError):
         return None

@@ -292,6 +292,25 @@ def append_decisions(previous,result,meta):
     model_source=(previous or {}).get('model_source')
     continuation_status=(previous or {}).get('model_continuity_status','NOT_EVALUATED')
     model_failure=(previous or {}).get('model_failure')
+    diagnostic=(previous or {}).get('continuity_privacy_diagnostic')
+    candidate_diag=result.get('continuity_privacy_diagnostic')
+    if diagnostic is None and isinstance(candidate_diag,dict):
+        # Only fixed shaped detached diagnostic receipt, no B model data.
+        pd=candidate_diag.get('privacy_diagnostic')
+        if (set(candidate_diag)=={'version','status','reason','privacy_diagnostic','asof_ts','frame_sha256','code_build_sha','prior_runtime_sha','historic_continuity_restored'}
+                and candidate_diag.get('version')=='DNA_DELTA_PRIVACY_DIAG_V1'
+                and candidate_diag.get('asof_ts')==meta.get('asof_ts')
+                and candidate_diag.get('frame_sha256')==meta.get('frame_sha256')
+                and candidate_diag.get('code_build_sha')==meta.get('code_build_sha')
+                and candidate_diag.get('prior_runtime_sha')==meta.get('prior_runtime_sha')
+                and candidate_diag.get('historic_continuity_restored') is False
+                and candidate_diag.get('status') in ('READY_EXACT_MODEL_DELTA','UNKNOWN')
+                and candidate_diag.get('reason') in (None,'DELTA_RAW_SOURCE_SHAPE','DELTA_FORBIDDEN_PATH','DELTA_VALUE_CAP','DELTA_VALUE_DEPTH','DELTA_VALUE_SHAPE','DELTA_OP_CAP','DELTA_BYTE_CAP','DELTA_PATH','DELTA_PATH_DEPTH','DELTA_RESTORE_MISMATCH','DELTA_SCOPE_UNKNOWN','BOOK_SHAPE','DELTA_SOURCE_IDENTITY_UNKNOWN','DELTA_SOURCE_OR_CAP_UNKNOWN','DETACHED_DIAGNOSTIC_INCOMPLETE')
+                and (pd is None or (isinstance(pd,dict) and set(pd)=={'kind','path_class','structure_sha256'}
+                                and pd['kind'] in ('RAW_CONTAINER_PATH','RAW_CONTAINER_VALUE','RAW_OHLC_DICT','RAW_TRADE_DICT','RAW_TIMESTAMP_PRICE_TUPLE','DISPLAY_MARKET_COUNTER_SCHEMA')
+                                and pd['path_class'] in ('DISPLAY_MARKET_COUNTER','OTHER_REVIEWED_SLOT','_v167_slots','_v168_asof','admissions','archived','archived_last_closed_ts','cat_a_counts','cat_a_cycle','cat_a_rejections','consumed_signals','cycles','last_run_ts','last_summary','mdd','peak','started_ts','v168_probe_history','v168_probe_seen','v168_probe_unfilled','v168_probes','v168_quota_cancelled_total','v1712_restore_cancelled','v1718_archived_asset_stats','v178_pairs','v176_gate','v175_pressure','v172_capital','v179_contexts','v180_rehabilitation')
+                                and _digest64(pd['structure_sha256'])))):
+            diagnostic=candidate_diag
     prior_delta_sha=(model_delta or {}).get('delta_sha256')
     if result.get('model_epoch_started'):
         next_delta=result.get('model_delta')
@@ -315,6 +334,7 @@ def append_decisions(previous,result,meta):
         report_ready_sha256=report_ready,terminal_status='OBSERVED_EXACT_TERMINALS' if terminal else 'PENDING_OR_UNKNOWN',
         model_epoch_started=model_started,model_continuity_status=continuation_status,model_failure=model_failure,
         previous_model_delta_sha256=prior_delta_sha,model_delta=model_delta,model_source=model_source,
+        continuity_privacy_diagnostic=diagnostic,
         last=counts,decisions=rows)
 
 def after_stage(previous_path,stage_path,state,previous_state):
@@ -355,6 +375,16 @@ def after_stage(previous_path,stage_path,state,previous_state):
                 try:
                     if not f.is_symlink() and f.is_file():f.unlink()
                 except OSError:pass
+    if (isinstance(previous,dict) and previous.get('model_epoch_started') is True
+            and previous.get('model_failure')=='DELTA_RAW_SOURCE_SHAPE' and previous.get('model_delta') is None
+            and previous.get('continuity_privacy_diagnostic') is None
+            and isinstance(meta,dict) and meta.get('status')=='SOURCE_STORED_EPHEMERAL'
+            and 'continuity_privacy_diagnostic' not in result):
+        result['continuity_privacy_diagnostic']=dict(version='DNA_DELTA_PRIVACY_DIAG_V1',
+            status='UNKNOWN',reason='DETACHED_DIAGNOSTIC_INCOMPLETE',privacy_diagnostic=None,
+            asof_ts=meta.get('asof_ts'),frame_sha256=meta.get('frame_sha256'),
+            code_build_sha=meta.get('code_build_sha'),prior_runtime_sha=meta.get('prior_runtime_sha'),
+            historic_continuity_restored=False)
     try:
         state[RUNTIME_KEY]=append_decisions(previous,result,meta or {})
         state[RUNTIME_KEY]['stage_replay_ms']=round((time.perf_counter_ns()-stage_start)/1e6,3)
