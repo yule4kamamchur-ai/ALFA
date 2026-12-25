@@ -164,6 +164,38 @@ class NativeReplayReceiptTests(unittest.TestCase):
             self.assertEqual(result['reason'],reason)
             self.assertNotIn('ops',result)
 
+    def test_exact_market_funnel_aggregate_only_privacy_exception(self):
+        from alfa_market_diagnostics import MarketCycle
+        group=MarketCycle(self.now).report()['by_raw_and_target_order']['MARKET']
+        base={'last_summary':{'decision_audit':{'market_limit_funnel':{'by_raw_and_target_order':{'MARKET':group}}}}}
+        model=copy.deepcopy(base)
+        dst=model['last_summary']['decision_audit']['market_limit_funnel']['by_raw_and_target_order']['MARKET']
+        dst['raw_observations']=1;dst['raw_outcomes']['NATIVE_TEST']=1
+        opts=dict(source_frame_sha256='a'*64,nominal_asof=self.now)
+        delta=r.make_model_book_delta(base,model,'1'*40,'2'*40,**opts)
+        self.assertEqual(delta['status'],'READY_EXACT_MODEL_DELTA')
+        self.assertEqual(r.restore_model_book_delta(base,delta,'1'*40,'2'*40,**opts),model)
+        # Whole ancestor addition validates the same exact nested schema.
+        delta=r.make_model_book_delta({},model,'1'*40,'2'*40,**opts)
+        self.assertEqual(delta['status'],'READY_EXACT_MODEL_DELTA')
+        self.assertEqual(r.restore_model_book_delta({},delta,'1'*40,'2'*40,**opts),model)
+        for bad in ({'last_summary':{'MARKET':{'raw_observations':1}}},
+                    {'last_summary':{'market':{'raw_observations':1}}}):
+            result=r.make_model_book_delta({},bad,'1'*40,'2'*40,**opts)
+            self.assertEqual(result['reason'],'DELTA_RAW_SOURCE_SHAPE')
+            self.assertEqual(result['privacy_diagnostic']['kind'],'RAW_CONTAINER_VALUE')
+            self.assertEqual(set(result['privacy_diagnostic']),{'kind','path_class','structure_sha256'})
+            self.assertNotIn('MARKET',str(result['privacy_diagnostic']))
+        for bad_value in ({'raw':1},[1],-1,True,'secret'):
+            malformed=copy.deepcopy(model)
+            malformed['last_summary']['decision_audit']['market_limit_funnel']['by_raw_and_target_order']['MARKET']['raw_outcomes']['INVALID']=bad_value
+            result=r.make_model_book_delta(base,malformed,'1'*40,'2'*40,**opts)
+            self.assertEqual(result['privacy_diagnostic']['kind'],'DISPLAY_MARKET_COUNTER_SCHEMA')
+        malformed=copy.deepcopy(model)
+        malformed['last_summary']['decision_audit']['market_limit_funnel']['by_raw_and_target_order']['MARKET']['raw_outcomes']['arbitrary human text']=1
+        result=r.make_model_book_delta(base,malformed,'1'*40,'2'*40,**opts)
+        self.assertEqual(result['privacy_diagnostic']['kind'],'DISPLAY_MARKET_COUNTER_SCHEMA')
+
     def test_nested_native_alt_proof_raw_source_privacy(self):
         opts=dict(source_frame_sha256='a'*64,nominal_asof=self.now)
         slot=p.slot('LINK_USDT')+'_active'
