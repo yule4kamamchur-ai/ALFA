@@ -31,24 +31,33 @@ def _ordered(a,b):
 def _hashed(obj,key):
     return type(obj) is dict and obj.get(key)==market.sha({k:v for k,v in obj.items() if k!=key})
 
-def _bars_h1(rows,now):
+def _bars_native(rows,now,step):
     """Exact native closed OHLCV prefix; no filling, aggregation or coercion."""
+    if step not in (h.M15,h.H1):return None
     bars=[]
     for v in rows:
         v=(list(v) if isinstance(v,(list,tuple)) else
            [v.ts,v.open,v.high,v.low,v.close,v.volume])
-        if len(v)!=6 or not h._time(v[0]) or v[0]%h.H1:return None
-        if v[0]+h.H1>now:continue
+        if len(v)!=6 or not h._time(v[0]) or v[0]%step:return None
+        if v[0]+step>now:continue
         if not all(h._num(n) for n in v[1:]) or not 0<v[3]<=min(v[1],v[4])<=max(v[1],v[4])<=v[2] or v[5]<0:return None
         bars.append(SimpleNamespace(ts=v[0],open=v[1],high=v[2],low=v[3],close=v[4],volume=v[5]))
     bars=bars[-MAX_INPUT_BARS:]
-    if len(bars)<17 or not all(b.ts-a.ts==h.H1 for a,b in zip(bars,bars[1:])):return None
+    if len(bars)<17 or not all(b.ts-a.ts==step for a,b in zip(bars,bars[1:])):return None
     return bars
 
+def _bars_h1(rows,now):
+    return _bars_native(rows,now,h.H1)
+
+def _native_zones_for_step(bars,now,tick,step):
+    # Exact original native producer, only the explicitly selected source TF.
+    # symbol=None never registers a private source observer.
+    if step==h.H1:return smc.structure_map(([],[],[],bars,[]),now,tick,symbol=None)
+    if step==h.M15:return smc.structure_map(([],[],bars,[],[]),now,tick,symbol=None)
+    return []
+
 def _native_zones(bars,now,tick):
-    # Original native producer with H1 alone; symbol=None never registers
-    # a source observer. This API refuses any active native/private scope.
-    return smc.structure_map(([],[],[],bars,[]),now,tick,symbol=None)
+    return _native_zones_for_step(bars,now,tick,h.H1)
 
 def _paths(m,hr,side,entry,sl,tp):
     """Exact existing fixed 240m price-path criterion, detached from source type.
