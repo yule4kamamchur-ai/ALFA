@@ -1,0 +1,76 @@
+name: SUI LIMIT bounded read-only evidence
+on:
+  push:
+    branches: ['audit/sui-limit-5993978-terminal-20261225']
+    paths: ['.github/workflows/sui-limit-5993978-readonly.yml']
+permissions: {}
+jobs:
+  exact-read:
+    if: github.repository == 'yule4kamamchur-ai/ALFA' && github.actor == 'yule4kamamchur-ai' && github.run_attempt == 1 && github.event.created == true && github.event.after == github.sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Read only exact public runtime objects and emit one matching order
+        if: github.repository == 'yule4kamamchur-ai/ALFA' && github.actor == 'yule4kamamchur-ai' && github.run_attempt == 1 && github.event.created == true && github.event.after == github.sha
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          git init -q "$RUNNER_TEMP/alfa-sui-read"
+          cd "$RUNNER_TEMP/alfa-sui-read"
+          git remote add origin https://github.com/yule4kamamchur-ai/ALFA.git
+          terminal=1b49edcb4376c294f050f632e5d0aac997de98b1
+          placement=1fe554b561e735db080aa9072256510cda51f83c
+          p=state/multi_scanner_memory.json
+          for tag in terminal placement; do
+            sha="${!tag}"
+            git fetch --quiet --depth=1 --filter=blob:none origin "$sha"
+            test "$(git rev-parse FETCH_HEAD)" = "$sha"
+            blob="$(git rev-parse "FETCH_HEAD:$p")"
+            git show "FETCH_HEAD:$p" > "$RUNNER_TEMP/sui-$tag.json"
+            test "$(git hash-object "$RUNNER_TEMP/sui-$tag.json")" = "$blob"
+            printf '%s commit=%s blob=%s\n' "$tag" "$sha" "$blob"
+          done
+          python - <<'PY'
+          import os,json,hashlib
+          from pathlib import Path
+          path=Path(os.environ['RUNNER_TEMP'])
+          ev='SUI_USDT:1:EVENT:5993978'
+          sid='SUI_USDT:1:LIQUIDITY_SWEEP:M1:1798193400000:DNA:0.595'
+          def book(tag):
+              obj=json.loads((path/f'sui-{tag}.json').read_bytes())
+              return obj['parallel_v164']['books']['V168_PROFIT_5_7']
+          def matching(r):
+              return isinstance(r,dict) and r.get('signal_event_key')==ev and r.get('signal_id')==sid
+          def scalar(v):
+              return v if type(v) in (int,float,str,bool) or v is None else 'UNKNOWN'
+          def fields(r,keys):
+              return {k:scalar(r.get(k,'UNKNOWN')) for k in keys.split()}
+          def events(r):
+              raw=r.get('eval_events')
+              if not isinstance(raw,list): return 'UNKNOWN'
+              assert len(raw)<=12
+              return [fields(x,'step ts observed_at_ms') for x in raw if isinstance(x,dict)]
+          def identity(r):
+              assert r.get('symbol')=='SUI_USDT' and r.get('side')==1 and r.get('entry')==.595 and r.get('order_type')=='LIMIT'
+          pl=book('placement')['v168_sui_usdt_active']
+          assert matching(pl)
+          identity(pl)
+          pre=fields(pl,'signal_event_key signal_id symbol side order_type phase entry initial_stop stop tp risk tick placed_ts expires_ts limit_ttl_min quote_at_placement quote_ts_at_placement placed_atr_m1 placed_atr_m5 limit_diag_placed_entry limit_diag_placed_risk limit_diag_placement_captured data_source data_freshness processed_until_ts')
+          pre['eval_events']=events(pl)
+          witness=((pl.get('sizing') or {}).get('primary_leverage_witness') or {}).get('candidate') or {}
+          pre['funded_quote']=fields(witness,'bid ask primary_target_origin')
+          print('PLACEMENT '+json.dumps(pre,ensure_ascii=False))
+          rows=book('terminal')['v168_sui_usdt_unfilled']
+          assert isinstance(rows,list)
+          hits=[r for r in rows if matching(r)]
+          print('TERMINAL_MATCH_COUNT '+str(len(hits)))
+          assert len(hits)==1,'missing or ambiguous exact terminal record'
+          r=hits[0]
+          identity(r)
+          assert r['placed_ts']==pl['placed_ts'] and r['placed_ts']<=r['ts']
+          out=fields(r,'signal_event_key signal_id symbol side order_type entry sl stop tp reason quality cancel_reason placed_ts ts ttl_seconds nominal_ttl_seconds quote_at_placement quote_ts_at_placement initial_distance_ticks initial_distance_atr_m1 initial_distance_atr_m5 initial_distance_r closest_price min_distance_ticks distance_at_expiry_ticks last_observed_quote_ts last_observed_distance_ticks first_within_1t_ts first_within_3t_ts first_within_5t_ts first_within_10t_ts first_touch_time first_trade_through_time data_source data_freshness setup_type timeframe selected_entry_type structural_source structural_source_ts risk_usd margin_usd leverage limit_diagnostics_status')
+          out['eval_events']=events(r)
+          print('TERMINAL '+json.dumps(out,ensure_ascii=False))
+          print('TERMINAL_RECORD_SHA256 '+hashlib.sha256(json.dumps(r,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest())
+          PY
