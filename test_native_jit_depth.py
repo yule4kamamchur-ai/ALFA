@@ -230,6 +230,8 @@ class NativeDepthJITTests(unittest.TestCase):
                     self.assertEqual(stage.transfers,p.transfer_rows(rc['books'],()))
                     self.assertEqual(rc,rc_before)
                     with patch('time.time',return_value=(now+100)/1000),patch('time.time_ns',return_value=(now+100)*1000000):
+                        control_proof=stage.prepare_control_t1(fc,now+100)
+                        self.assertEqual(control_proof['status'],'CONTROL_TRANSFER_EXACT')
                         pre=stage.primary.evaluate_priority_batch_v2(fc,now+100,depth_receipts=receipts)
                         self.assertEqual(pre['native_postflow_ranked_count'],0)
                         result=stage.resume_prepared_t1(fc,now+100)
@@ -246,6 +248,10 @@ class NativeDepthJITTests(unittest.TestCase):
             self.assertEqual(rd['books']['ST_M15_CONTROL'],re['books']['ST_M15_CONTROL'])
             self.assertEqual(live._parallel_final_lifecycle(rd),live._parallel_final_lifecycle(re))
             self.assertEqual(od['accounts']['ST_M15_CONTROL']['open_count'],1)
+            rejected_book=deepcopy(rc['books'][p.PROFILE]);untouched=deepcopy(rejected_book)
+            with self.assertRaisesRegex(ValueError,'Detached sequential native admission scope'):
+                p.admit_ranked(sc,rejected_book,[],now+100,{},{},_detached_t1_batch=object())
+            self.assertEqual(rejected_book,untouched)
             print('NATIVE_T1_ACTIVE_ST_CONTROL_PARITY',{'accounts':len(od['accounts']),
                 'control_open_count':od['accounts']['ST_M15_CONTROL']['open_count'],
                 'control_transfer_count':len(p.transfer_rows(rd['books'],())),
@@ -443,6 +449,12 @@ class NativeDepthJITTests(unittest.TestCase):
                         pre=continuation.evaluate_priority_batch_v2(fb,now+100,depth_receipts=receipts)
                         self.assertEqual(pre['stage_counts']['after_V171'],1)
                         self.assertEqual(pre['native_postflow_ranked_count'],0)
+                        packet=continuation._prepared_t1
+                        self.assertIsNotNone(packet)
+                        packet.report['native_admission']='SPOOF'
+                        with self.assertRaisesRegex(ValueError,'Prepared native t1 output'):
+                            continuation.resume_prepared_t1(fb,now+100)
+                        packet.report['native_admission']=None
                         actual_book,actual_summary,actual_state=continuation.resume_prepared_t1(fb,now+100)
                 self.assertEqual(actual_book['last_run_ts'],now+100)
                 self.assertEqual(actual_state['updated_ts'],now+100)
@@ -451,6 +463,86 @@ class NativeDepthJITTests(unittest.TestCase):
                 print('NATIVE_PREPARED_T1_ACTUAL_CANDIDATE',{'V171':pre['stage_counts']['after_V171'],
                     'final_rank':pre['native_postflow_ranked_count'],'native_admission':None,'status':'ACTUAL_NATIVE_NO_ADMIT_SUFFIX'})
 
+
+    def test_native_sequential_financial_mechanics_only(self):
+        import test_alfa_runtime as fx
+        import mexc_profit_v168 as p
+        import mexc_microstructure_v164 as micro
+        import alfa_primary_liquidation as liq
+        import alfa_primary_alt_horizon as h
+        nominal=NOW;actual=NOW+500
+        helper=fx.TwoRiskSlotsTests();helper.NOW=nominal;helper.p=p
+        book={'_v168_asof':nominal,'_v167_slots':[p.slot(sym) for sym in p.universe.ACTIVE_SYMBOLS]}
+        helper.book=book
+        # Reuse the exact existing native risk test geometry/route/size
+        # candidates. The following quote/clocks/receipts are explicitly
+        # synthetic unit mechanics, not actual V171 or market evidence.
+        candidates=[helper.floor_candidate('LINK_USDT',score=10),
+                    helper.floor_candidate('LINK_USDT',score=9),
+                    helper.second_floor_candidate('SOL_USDT',-1,order='LIMIT',score=8)]
+        second=candidates[2];second['contract_spec']['maxLeverage']=10
+        fields=second['liquidation_metadata']['fields']
+        fields['maxLeverage']=10;fields['riskLimitCustom'][0]['maxLeverage']=10
+        for c in candidates:
+            sym=c['symbol']
+            c.update(bid=99.99,ask=100.,quote_ts=nominal,signal_known_ts=nominal-1000,
+                signal_event_key=sym+':'+str(c['side'])+':MECHANICS:1',funding_rate=0.,
+                liquidation_mark=liq.capture_mark({'symbol':sym,'timestamp':nominal,'bid1':99.99,
+                    'ask1':100.,'fairPrice':100.},nominal))
+            c['primary_target_frozen']=[c.get(k) for k in h.FIELDS]
+        depths={};funds={}
+        for sym in ('LINK_USDT','SOL_USDT'):
+            durl=native.ORIGIN+'/api/v1/contract/depth/'+sym+'?limit=10'
+            furl=native.ORIGIN+'/api/v1/contract/funding_rate/'+sym
+            depths[sym]={'url':durl,'redirected':False,'attempts':1,'http_status':200,
+                'queue_ms':nominal+110,'wire_ms':nominal+120,'receive_ms':nominal+200,'decision_ms':actual,
+                'payload':{'success':True,'code':0,'data':{'symbol':sym,'timestamp':nominal+150,
+                    'version':1,'bids':[[99.99,10000,80]],'asks':[[100.,10000,80]]}}}
+            funds[sym]={'url':furl,'redirected':False,'attempts':1,'http_status':200,
+                'queue_ms':nominal+10,'wire_ms':nominal+20,'receive_ms':nominal+100,
+                'payload':{'success':True,'code':0,'data':{'symbol':sym,'fundingRate':0.,
+                    'fairPrice':100.,'collectCycle':8,'nextSettleTime':nominal+4*3600000,'timestamp':nominal+50}}}
+        def trial(ds,fs):
+            transport=native.FrozenFixtureTransport({v['url']:v['payload'] for v in list(ds.values())+list(fs.values())})
+            flow={sym:micro.parse_depth(r['payload'],r['receive_ms']) for sym,r in ds.items()}
+            before=deepcopy((book,candidates,ds,fs,flow))
+            try:
+                return native.run_t1_native_financial_mechanics_fixture(book,candidates,flow,ds,fs,actual,fixture_transport=transport)
+            finally:
+                self.assertEqual((book,candidates,ds,fs,flow),before)
+                self.assertEqual(transport.calls,[])
+        with patch.dict(os.environ,{'BZU_SIDE_HEAT':'true','BZU_SIDE_HEAT_STEPS':'1,0.5'}), \
+            patch('time.time_ns',return_value=actual*1000000),patch('time.time',return_value=actual/1000):
+            for c in candidates:c['sizing']=p.size(c,book)
+            out=trial(depths,funds)
+            self.assertEqual(out['status'],'SYNTHETIC_FINANCIAL_MECHANICS_ONLY')
+            self.assertEqual([c['symbol'] for c in out['selected']],['LINK_USDT','SOL_USDT'])
+            self.assertIsNone(out['native_admission'])
+            self.assertEqual(out['actual_market_eligibility'],'NOT_EVALUATED')
+            self.assertEqual(len(out['receipts']),2)
+            first,second=out['receipts']
+            self.assertEqual(first['reservations_before'],(0,0,0))
+            self.assertEqual(second['reservations_before'],first['reservations_after'])
+            self.assertGreater(second['reservations_before'][0],0)
+            self.assertGreater(second['reservations_before'][2],0)
+            self.assertEqual((first['slots_before']['free_slots'],second['slots_before']['free_slots'],second['slots_after']['free_slots']),(2,1,0))
+            for r in out['receipts']:
+                self.assertTrue(r['would_reserve'])
+                self.assertEqual(r['boundary']['status'],'DETACHED_NATIVE_WOULD_CREATE')
+                self.assertEqual(r['boundary']['placement_clock_ms'],actual)
+            self.assertEqual(out['book'][p.slot('SOL_USDT')+'_active']['phase'],'PENDING_LIMIT')
+            self.assertLessEqual(p.reservations(out['book'],actual)[0],15.)
+            self.assertLessEqual(p.reservations(out['book'],actual)[2],100.)
+            bad=deepcopy(depths);bad['LINK_USDT']['payload']['data']['timestamp']=nominal-2200
+            with self.assertRaises(ValueError):trial(bad,funds)
+            bad=deepcopy(funds);bad['LINK_USDT']['payload']['data']['fundingRate']=.0001
+            with self.assertRaises(ValueError):trial(depths,bad)
+            bad=deepcopy(depths);bad['LINK_USDT']['http_status']=429
+            with self.assertRaises(ValueError):trial(bad,funds)
+            print('SYNTHETIC_NATIVE_SEQUENTIAL_FINANCIAL_MECHANICS',{'would_reserve':len(out['selected']),
+                'first_reserved':first['reservations_after'],'second_before':second['reservations_before'],
+                'second_reserved':second['reservations_after'],'free_slots':[2,1,0],
+                'negative_stale_funding_429':3,'actual_market_eligibility':'NOT_EVALUATED','real_orders':0})
 
     def test_current_funding_source_requires_exact_interval_rate_mark_and_clock(self):
         import alfa_primary_liquidation as liq

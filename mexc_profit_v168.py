@@ -1588,43 +1588,59 @@ def _native_funded_admission_check(pick,book,cap,now,diag,final_rejections,*,dec
     return actual
 
 
-def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,final_rejections=None):
+def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,final_rejections=None,*,_detached_t1_batch=None):
+    if _detached_t1_batch is not None:
+        from alfa_jit_depth_native import _native_t1_batch_allowed
+        if replaceable is not None or not _native_t1_batch_allowed(_detached_t1_batch,book,eligible,now):
+            raise ValueError('Detached sequential native admission scope required')
     if is_quiet_hours(now):return []
     selected=[]
     for pick in ranked_candidates(eligible):
         k=slot(pick['symbol'])
         cap=budget(book)
         free=risk_slots(book,now,cap)['free_slots']
-        if not free:
-            if replaceable is None or selected:break
-            if not market_beats_pending(pick,replaceable):break
-            record=admit_market_replacement(sc,book,replaceable,pick,now,cap,diag,final_rejections)
-            if record is None:continue
-            limit_cancellations[replaceable['symbol']]=record
-            replaceable=None
-        else:
+        size_token=None
+        if _detached_t1_batch is not None:
+            if not free:break
             if book.get(k+'_active'):continue
-            actual=_native_funded_admission_check(pick,book,cap,now,diag,final_rejections)
-            if actual is None:continue
-            meta=pick.get('v167_expected') or {}
-            meta.update(net_tp_usd=actual['v168_net_tp_usd'],planned_loss_usd=actual['portfolio_reserved_risk_usd'])
-            if not pick.get('v171_runner') and isinstance(meta.get('p_fill'),(float,int)) and isinstance(meta.get('expected_r'),(float,int)):
-                meta['expected_usd']=meta['p_fill']*actual['risk_usd']*meta['expected_r']
-            old_reasons=len(_observed_rejection_codes(pick))
-            candidate_v2.recheck(pick)
-            with pending_priority.diagnostics_scope(_primary_budget_enabled()):
-                sc._advance_single_slot(k,sc._slot_group(pick['cluster']),{'instruments':[pick]},book,now_ms=now,budget=cap)
-            if not book.get(k+'_active'):
-                new=_observed_rejection_codes(pick)[old_reasons:]
-                _record_final_rejection(final_rejections,pick,new[-1] if new else 'NATIVE_ADMISSION_NOT_OBSERVED')
-                continue
-            cap_night_limit(book[k+'_active'])
-            candidate_v2.placed(pick,book[k+'_active'])
-        selected.append(pick)
-        book['admissions']=book.get('admissions',0)+1
-        diag[pick['symbol']]['entry_routes'][pick['v167_route']]='SELECTED'
-        gate.record_pick(book,pick,now)
-        if len(selected)>=MAX_UNPROTECTED:break
+            size_token=_detached_t1_batch.begin(book,pick,cap,now)
+        try:
+            if not free:
+                if replaceable is None or selected:break
+                if not market_beats_pending(pick,replaceable):break
+                record=admit_market_replacement(sc,book,replaceable,pick,now,cap,diag,final_rejections)
+                if record is None:continue
+                limit_cancellations[replaceable['symbol']]=record
+                replaceable=None
+            else:
+                if book.get(k+'_active'):continue
+                actual=(_native_funded_admission_check(pick,book,cap,now,diag,final_rejections) if _detached_t1_batch is None else
+                        _native_funded_admission_check(pick,book,None,now,diag,final_rejections,decision_asof_ms=now))
+                if actual is None:continue
+                meta=pick.get('v167_expected') or {}
+                meta.update(net_tp_usd=actual['v168_net_tp_usd'],planned_loss_usd=actual['portfolio_reserved_risk_usd'])
+                if not pick.get('v171_runner') and isinstance(meta.get('p_fill'),(float,int)) and isinstance(meta.get('expected_r'),(float,int)):
+                    meta['expected_usd']=meta['p_fill']*actual['risk_usd']*meta['expected_r']
+                old_reasons=len(_observed_rejection_codes(pick))
+                candidate_v2.recheck(pick)
+                with pending_priority.diagnostics_scope(_primary_budget_enabled()):
+                    if _detached_t1_batch is None:
+                        sc._advance_single_slot(k,sc._slot_group(pick['cluster']),{'instruments':[pick]},book,now_ms=now,budget=cap)
+                    else:
+                        _detached_t1_batch.place(sc,book,pick,k,cap,now,actual)
+                if not book.get(k+'_active'):
+                    new=_observed_rejection_codes(pick)[old_reasons:]
+                    _record_final_rejection(final_rejections,pick,new[-1] if new else 'NATIVE_ADMISSION_NOT_OBSERVED')
+                    continue
+                cap_night_limit(book[k+'_active'])
+                candidate_v2.placed(pick,book[k+'_active'])
+            selected.append(pick)
+            book['admissions']=book.get('admissions',0)+1
+            diag[pick['symbol']]['entry_routes'][pick['v167_route']]='SELECTED'
+            gate.record_pick(book,pick,now)
+            if len(selected)>=MAX_UNPROTECTED:break
+        finally:
+            if size_token is not None:_detached_t1_batch.end(size_token,book,pick)
     return selected
 
 
@@ -2093,9 +2109,9 @@ def _update_core(sc,book,state,inputs,transfers=(),allow_new=True,manual_request
         eligible,audit_after_gate,audit_after_pressure,pilot_active,pilot_reasons,pilot_report,weak_report=_native_postflow_filters(
             eligible,flow_snaps,book,now,diag,state.get('btc_macro'),alt_trend_frames,private_policy)
     else:
-        # Actual native t1 gates already consumed once on owned management
-        # clone, no final candidate. Resume the original native suffix only.
-        eligible=[];audit_after_gate=prepared_t1['after_gate'];audit_after_pressure=prepared_t1['after_pressure']
+        # Actual native t1 gates and ordered clone reservations already ran
+        # once. Preserve their exact original audit candidate references.
+        eligible=prepared_t1['eligible'];audit_after_gate=prepared_t1['after_gate'];audit_after_pressure=prepared_t1['after_pressure']
         pilot_active=prepared_t1['pilot_active'];pilot_reasons=prepared_t1['pilot_reasons']
         pilot_report=prepared_t1['pilot_report'];weak_report=prepared_t1['weak_report']
     adaptive_plan=None
@@ -2118,7 +2134,11 @@ def _update_core(sc,book,state,inputs,transfers=(),allow_new=True,manual_request
     final_rejections={} if private_policy is None else None
     if ordinary_a is not None:
         _observe_ordinary_A(ordinary_a,'ranked',state,book,eligible,flow,evidence_history,transfers)
-    selected=admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable,final_rejections)
+    if prepared_t1 is None:
+        selected=admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable,final_rejections)
+    else:
+        # Never finance or admit a prepared actual clone reservation twice.
+        selected=prepared_t1['selected'];final_rejections=prepared_t1['final_rejections']
     if ordinary_a is not None:
         _observe_ordinary_A(ordinary_a,'selected',state,book,selected,flow,evidence_history,transfers)
     if adaptive_plan is not None:
@@ -2218,7 +2238,7 @@ def _update_core(sc,book,state,inputs,transfers=(),allow_new=True,manual_request
     paper_session.present(book,summary,hist,now)
     if reset_status:summary['session_reset_receipt']=reset_status
     if prepared_t1 is not None:
-        summary['detached_t1_prepared_no_admit']={'management_asof_ms':prepared_t1['report']['management_asof_ms'],
+        summary['detached_t1_prepared_native_batch' if prepared_t1['eligible'] else 'detached_t1_prepared_no_admit']={'management_asof_ms':prepared_t1['report']['management_asof_ms'],
             'decision_asof_ms':now,'native_gate_receipt':prepared_t1['report'],
-            'original_candidate_audit_scope':'T0_PREPARATION_WITH_T1_GATE_ANNOTATIONS_NOT_ADMISSION'}
+            'original_candidate_audit_scope':('T0_PREPARATION_WITH_T1_SIBLING_NATIVE_BATCH' if prepared_t1['eligible'] else 'T0_PREPARATION_WITH_T1_GATE_ANNOTATIONS_NOT_ADMISSION')}
     book['last_summary']=summary;return summary

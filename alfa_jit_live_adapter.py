@@ -396,6 +396,12 @@ def _evaluate_native_live_arm(staged,scope,deals,broker):
     flow={sym:{**deepcopy(deals[sym]),**micro.parse_depth(depths[sym]["payload"],depths[sym]["receive_ms"])} for sym in symbols}
     cp=staged.checkpoint()
     management=_native_management_projection(staged.primary._book,staged.primary._preflow[6],staged.transfers,scope.nominal_ms)
+    control=staged.prepare_control_t1(flow,decision)
+    if control['status']!='CONTROL_TRANSFER_EXACT':
+        return {'status':control['status'],'preflow_sha256':digest(cp["primary"]["eligible"]),
+            'managed_state_sha256':management,'native_gates':{},'complete_parallel_postflow':False,
+            'final_lifecycle_sha256':None,'depth_count':len(depths),'funding_count':len(funds),
+            'native_admission':None,'actual_performance':'NOT_EVALUATED_CONTROL_TRANSFER'}
     result=staged.primary.evaluate_priority_batch_v2(flow,decision,depth_receipts=depths,funding_receipts=funds)
     complete=False;final_lifecycle=None
     if staged.primary._prepared_t1 is not None:

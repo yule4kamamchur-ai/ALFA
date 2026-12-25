@@ -332,12 +332,13 @@ def _native_funding_witness(candidate,receipt,depth_receipt,nominal_ms,actual_ms
 
 
 _PREPARED_T1_AUTH=object()
+_PREPARED_T1_OWNER=ContextVar('alfa_prepared_t1_owned_packet',default=None)
 
 
 class _PreparedT1Continuation:
     """One owned no-admit native gate result; not a caller-supplied verdict."""
     def __init__(self,*,nominal,actual,source_book,source_candidates,owned,diag,flow,flow_snaps,
-                 after_gate,after_pressure,pilot_active,pilot_reasons,pilot_report,weak_report,report,live_scope,candidate_observations):
+                 after_gate,after_pressure,pilot_active,pilot_reasons,pilot_report,weak_report,report,live_scope,candidate_observations,eligible_indexes=(),selected_indexes=(),final_rejections=None,candidate_snapshots=None,batch_receipts=None):
         self.auth=_PREPARED_T1_AUTH;self.nominal=nominal;self.actual=actual;self.live_scope=live_scope
         self.book_sha=_book_digest(source_book)
         self.candidates_sha=_book_digest([_identity_digest(c) for c in source_candidates])
@@ -346,15 +347,31 @@ class _PreparedT1Continuation:
         self.pilot_active=pilot_active;self.pilot_reasons=deepcopy(pilot_reasons);self.pilot_report=deepcopy(pilot_report)
         self.weak_report=deepcopy(weak_report);self.report=deepcopy(report);self.consumed=False
         self.candidate_observations=deepcopy(candidate_observations)
+        self.eligible_indexes=tuple(eligible_indexes);self.selected_indexes=tuple(selected_indexes)
+        self.final_rejections=deepcopy(final_rejections or {})
+        self.candidate_snapshots=deepcopy(candidate_snapshots)
+        self.batch_receipts=deepcopy(batch_receipts)
+
+    def output_digest(self):
+        return _book_digest({k:getattr(self,k) for k in (
+            'nominal','actual','book_sha','candidates_sha','owned','diag','flow','flow_snaps',
+            'after_gate','after_pressure','pilot_active','pilot_reasons','pilot_report',
+            'weak_report','report','candidate_observations','eligible_indexes','selected_indexes',
+            'final_rejections','candidate_snapshots','batch_receipts')})
 
 
 def consume_prepared_t1(packet,book,eligible,nominal):
     """Bind detached prepared no-admit result to the actual paused body."""
-    if (type(packet) is not _PreparedT1Continuation or packet.auth is not _PREPARED_T1_AUTH or packet.consumed
+    owner=_PREPARED_T1_OWNER.get()
+    if (type(owner) is not tuple or len(owner)!=2 or owner[0] is not packet
+        or type(packet) is not _PreparedT1Continuation or packet.output_digest()!=owner[1]
+        or packet.auth is not _PREPARED_T1_AUTH or packet.consumed
         or packet.nominal!=nominal or _PRIMARY_FIXTURE_SCOPE.get()!=nominal
         or _PRIMARY_LIVE_SCOPE.get() is not packet.live_scope
         or packet.book_sha!=_book_digest(book) or packet.candidates_sha!=_book_digest([_identity_digest(c) for c in eligible])
-        or packet.report.get('native_postflow_ranked_count')!=0 or packet.report.get('native_admission') is not None):
+        or packet.report.get('native_postflow_ranked_count')!=len(packet.eligible_indexes)
+        or packet.report.get('native_admission') is not None
+        or (packet.eligible_indexes and (packet.live_scope is None or packet.batch_receipts is None))):
         raise ValueError('Prepared native t1 no-admit scope changed')
     now=time.time_ns()//1000000
     if packet.live_scope is None:
@@ -363,15 +380,37 @@ def consume_prepared_t1(packet,book,eligible,nominal):
         from alfa_jit_live_adapter import _live_arm_allowed
         if not _live_arm_allowed(packet.live_scope,nominal) or not 0<=now-packet.actual<=2000:
             raise ValueError('Prepared live t1 native wall clock moved')
-    if any(not 0<=i<len(eligible) for i in packet.after_gate+packet.after_pressure+tuple(packet.pilot_reasons)):
+    if any(type(i) is not int or not 0<=i<len(eligible) for i in packet.after_gate+packet.after_pressure+tuple(packet.pilot_reasons)+packet.eligible_indexes+packet.selected_indexes):
         raise ValueError('Prepared t1 candidate identity missing')
-    if len(packet.candidate_observations)!=len(eligible):raise ValueError('Prepared t1 observer identity missing')
+    if (len(packet.candidate_observations)!=len(eligible)
+        or not set(packet.selected_indexes)<=set(packet.eligible_indexes)
+        or len(set(packet.selected_indexes))!=len(packet.selected_indexes)):
+        raise ValueError('Prepared t1 observer identity missing')
+    if packet.eligible_indexes:
+        import alfa_primary_alt_horizon as h
+        if type(packet.candidate_snapshots) is not list or len(packet.candidate_snapshots)!=len(eligible):
+            raise ValueError('Prepared t1 actual candidate snapshots missing')
+        identity_fields=tuple(h.FIELDS)+('primary_target_frozen','primary_target_origin','signal_id',
+            'signal_event_key','signal_known_ts','model_schema','v167_route','quote_ts','tick','bid','ask','order_type')
+        for original,actual in zip(eligible,packet.candidate_snapshots):
+            if any(original.get(k)!=actual.get(k) for k in identity_fields):
+                raise ValueError('Prepared t1 native candidate identity moved')
+        # Exact actual-rank selection only on the owned book. Keep t0 proof
+        # associated with the old audit object; actual t1 proof remains on
+        # the native detached reservation and full immutable sibling packet.
+        if len(packet.selected_indexes)!=sum(bool(r.get('would_reserve')) for r in packet.batch_receipts):
+            raise ValueError('Prepared t1 batch reservation count changed')
     packet.consumed=True
     # Only actual native gate annotations on the original owned candidate
     # references. Keep frozen geometry and original t0 target proof intact.
     for c,obs in zip(eligible,packet.candidate_observations):
         for key in ('v176_gate','v178_context'):
             if key in obs:c[key]=deepcopy(obs[key])
+    if packet.eligible_indexes:
+        for c,actual in zip(eligible,packet.candidate_snapshots):
+            for key in ('sizing','v167_expected','v176_gate','v178_context','alpha_execution_reason',
+                        'rejection_codes','status_ua','reason_ua'):
+                if key in actual:c[key]=deepcopy(actual[key])
     # Exact owned management clone; the gate.observe/native filters already
     # ran once. The paused body must never recompute them a second time.
     book.clear();book.update(deepcopy(packet.owned));book['_v168_asof']=packet.actual
@@ -380,6 +419,9 @@ def consume_prepared_t1(packet,book,eligible,nominal):
         'after_pressure':[eligible[i] for i in packet.after_pressure],
         'pilot_active':packet.pilot_active,'pilot_reasons':{id(eligible[i]):reason for i,reason in packet.pilot_reasons.items()},
         'pilot_report':deepcopy(packet.pilot_report),'weak_report':deepcopy(packet.weak_report),
+        'eligible':[eligible[i] for i in packet.eligible_indexes],
+        'selected':[eligible[i] for i in packet.selected_indexes],
+        'final_rejections':{id(eligible[i]):reason for i,reason in packet.final_rejections.items()},
         'report':deepcopy(packet.report)}
 
 _PRIMARY_FIXTURE_SCOPE=ContextVar('alfa_native_primary_fixture_stage',default=None)
@@ -408,6 +450,8 @@ class FixturePrimaryContinuation:
         self._live_scope=live_scope
         self._preview_done=False
         self._prepared_t1=None
+        self._prepared_t1_sha=None
+        self._t1_control_proof=None
         self._done=False
 
     def checkpoint(self):
@@ -561,11 +605,40 @@ class FixturePrimaryContinuation:
                     pilot_reasons={indexes[k]:v for k,v in reasons.items()},pilot_report=pilot,weak_report=weak,
                     report=report,live_scope=live,
                     candidate_observations=[{k:c[k] for k in ('v176_gate','v178_context') if k in c} for c in candidates])
+                self._prepared_t1_sha=self._prepared_t1.output_digest()
                 return report
             if ranked[0]['symbol'] not in priority:
                 report.update(status='HOLD_T1_FINAL_PRIORITY_CHANGED');return report
-            # One actual native funded/second-size boundary diagnostic. No
-            # second candidate without actual sequential native reservation.
+            if live is not None:
+                # Both actual ST control transfer and all prior native gates
+                # were verified. One original native rank loop consumes one
+                # owned book; the second funded cap is after the first
+                # actual clone-local native reservation, never independent.
+                try:
+                    selected,rejects,batch_receipts=_run_owned_t1_native_batch(self,owned,final,flow,depth_receipts,funding_receipts,actual_ms,diag)
+                except (ValueError,TypeError,RuntimeError,KeyError,ArithmeticError):
+                    report.update(status='HOLD_T1_NATIVE_SEQUENTIAL_SCOPE_OR_CREATION_UNKNOWN');return report
+                indexes={id(c):i for i,c in enumerate(candidates)}
+                fields=('contracts','portfolio_reserved_risk_usd','v168_net_tp_usd','v168_net_rr_usd','v168_leverage','v168_reserved_margin_usd')
+                report.update(status='DETACHED_NATIVE_SEQUENTIAL_RESERVATION_ONLY',
+                    native_funded_check={'sizing':{k:selected[0]['sizing'].get(k) for k in fields} if selected else None},
+                    detached_selected_count=len(selected),detached_selected_receipt=native_rank_receipt(selected),
+                    sequential_receipts=batch_receipts,
+                    unverified=['actual_exchange_fill','native_complete_parallel_pair','production_activation'])
+                self._prepared_t1=_PreparedT1Continuation(nominal=nominal,actual=actual_ms,
+                    source_book=self._preflow[0],source_candidates=self._preflow[1],owned=owned,
+                    diag=diag,flow=flow,flow_snaps=snaps,after_gate=[indexes[id(c)] for c in after_flow],
+                    after_pressure=[indexes[id(c)] for c in after_pressure],pilot_active=pilot_active,
+                    pilot_reasons={indexes[k]:v for k,v in reasons.items()},pilot_report=pilot,weak_report=weak,
+                    report=report,live_scope=live,
+                    candidate_observations=[{k:c[k] for k in ('v176_gate','v178_context') if k in c} for c in candidates],
+                    eligible_indexes=[indexes[id(c)] for c in final],selected_indexes=[indexes[id(c)] for c in selected],
+                    final_rejections={indexes[k]:v for k,v in rejects.items()},candidate_snapshots=candidates,
+                    batch_receipts=batch_receipts)
+                self._prepared_t1_sha=self._prepared_t1.output_digest()
+                return report
+            # Offline single-candidate native funded/second-size boundary
+            # diagnostic never creates a reservation or implies live output.
             pick=ranked[0];raw=depth_receipts[pick['symbol']]
             gate_token=None
             if live is not None:
@@ -613,9 +686,11 @@ class FixturePrimaryContinuation:
         if self._done or self._prepared_t1 is None:
             raise ValueError('No actual native prepared no-admit t1 result')
         packet=self._prepared_t1
-        if packet.actual!=actual_ms or packet.flow!=flow:
-            raise ValueError('Prepared native t1 flow or decision clock changed')
+        if (packet.actual!=actual_ms or packet.flow!=flow
+            or packet.output_digest()!=self._prepared_t1_sha):
+            raise ValueError('Prepared native t1 output, flow or decision clock changed')
         self._done=True
+        owner_token=_PREPARED_T1_OWNER.set((packet,self._prepared_t1_sha))
         try:
             try:self._runner.send(packet)
             except StopIteration as done:
@@ -625,7 +700,9 @@ class FixturePrimaryContinuation:
                 self._state['updated_kyiv']=datetime.fromtimestamp(actual_ms/1000,tz=timezone.utc).astimezone(sc.KYIV_TZ).strftime("%d.%m.%Y %H:%M")
                 return self._book,done.value,self._state
             raise RuntimeError('Prepared native t1 continuation unexpectedly yielded twice')
-        finally:self._runner.close()
+        finally:
+            try:self._runner.close()
+            finally:_PREPARED_T1_OWNER.reset(owner_token)
 
     def resume(self,flow):
         if self._live_scope is not None:raise ValueError('Live t1 cannot resume a nominal t0 fixed fixture')
@@ -785,6 +862,50 @@ class FixtureParallelContinuation:
             raise ValueError('Staged primary native state changed outside normal ordering')
         return book,summary
 
+    def prepare_control_t1(self,flow,actual_ms):
+        """Run the original ST control once at actual t1, before any primary reservation.
+
+        This is an owned detached control result. The original parallel
+        orchestrator consumes it at its usual slot; other profiles remain t1.
+        Prior transfer mismatch is explicit HOLD, never a stale-primary decision.
+        """
+        import mexc_parallel_v164 as par
+        import mexc_profit_v168 as p
+        from datetime import datetime,timezone
+        import mexc_multi_scanner as sc
+        nominal=self.state['updated_ts']
+        if (self.done or not self.actual_t1 or self.control is not None or self.prepared_decision_ms is not None
+            or type(actual_ms) is not int or not nominal<actual_ms
+            or actual_ms//60000!=nominal//60000):
+            raise ValueError('Actual t1 control staging unavailable')
+        if self.live_scope is None:
+            if time.time_ns()//1000000!=actual_ms:raise ValueError('Actual control fixture clock moved')
+        else:
+            from alfa_jit_live_adapter import _live_arm_allowed
+            if not _live_arm_allowed(self.live_scope,nominal):raise ValueError('Actual control live scope unavailable')
+        self.prepared_decision_ms=actual_ms
+        self.prepared_state=deepcopy(self.state);self.prepared_state['updated_ts']=actual_ms
+        self.prepared_state['updated_kyiv']=datetime.fromtimestamp(actual_ms/1000,tz=timezone.utc).astimezone(sc.KYIV_TZ).strftime("%d.%m.%Y %H:%M")
+        token=_PARALLEL_FIXTURE_SCOPE.set(self)
+        try:
+            setup,_=self.complete_observations(self.sc,self.root,self.prepared_state,self.inputs,flow)
+        finally:_PARALLEL_FIXTURE_SCOPE.reset(token)
+        books=setup['books']
+        for profile,profile_allow,is_st,is_new in self.plan:
+            if profile=='ST_M15_CONTROL':
+                self.control=par._control_profile_cycle(self.sc,books.get(profile,{}),self.prepared_state,
+                    self.inputs,flow,setup['observations'],setup['by_sym'],profile,profile_allow,is_st,is_new,
+                    actual_ms,setup['budget'],setup['defaults'])
+                break
+        prospective={**books,'ST_M15_CONTROL':self.control[0]} if self.control is not None else books
+        actual_transfers=p.transfer_rows(prospective,self.legacy_ledger)
+        if actual_transfers!=self.transfers:
+            return {'status':'HOLD_T1_NATIVE_CONTROL_TRANSFERS_CHANGED','actual_transfer_count':len(actual_transfers),
+                    'prior_transfer_count':len(self.transfers)}
+        self.primary._t1_control_proof=(self.live_scope,actual_ms,_book_digest(flow),
+            _book_digest(actual_transfers),_book_digest(self.control) if self.control is not None else None)
+        return {'status':'CONTROL_TRANSFER_EXACT','actual_transfer_count':len(actual_transfers)}
+
     def resume_prepared_t1(self,flow,actual_ms):
         """Finish actual full native parallel once for a prepared no-admit t1.
 
@@ -801,9 +922,12 @@ class FixtureParallelContinuation:
         packet=self.primary._prepared_t1
         if packet.actual!=actual_ms or packet.flow!=flow:
             raise ValueError('Native parallel prepared flow or clock changed')
-        self.done=True;self.prepared_decision_ms=actual_ms
-        self.prepared_state=deepcopy(self.state);self.prepared_state['updated_ts']=actual_ms
-        self.prepared_state['updated_kyiv']=datetime.fromtimestamp(actual_ms/1000,tz=timezone.utc).astimezone(sc.KYIV_TZ).strftime("%d.%m.%Y %H:%M")
+        proof=self.primary._t1_control_proof
+        if (type(proof) is not tuple or proof[:4]!=(self.live_scope,actual_ms,_book_digest(flow),_book_digest(self.transfers))
+            or proof[4]!=(_book_digest(self.control) if self.control is not None else None)
+            or self.prepared_decision_ms!=actual_ms):
+            raise ValueError('HOLD_T1_CONTROL_PROOF_CHANGED')
+        self.done=True
         token=_PARALLEL_FIXTURE_SCOPE.set(self)
         try:
             out=par.update(self.sc,self.root,self.prepared_state,self.inputs,deepcopy(flow),allow_new=self.allow_new,
@@ -1061,6 +1185,190 @@ def open_t1_size_fixture(book,candidate,actual_ms,*,fixture_transport):
             yield c,b,receipt
 
 
+_T1_BATCH_SCOPE=ContextVar('alfa_owned_t1_native_batch',default=None)
+_T1_MECHANICS_SCOPE=ContextVar('alfa_native_t1_financial_mechanics_fixture',default=None)
+
+
+def _native_t1_batch_allowed(batch,book,eligible,now):
+    try:
+        return (type(batch) is _OwnedT1NativeBatch and _T1_BATCH_SCOPE.get() is batch
+            and id(book)==batch.book_id and now==batch.actual_ms
+            and _book_digest(book)==batch.expected_book
+            and _book_digest([_identity_digest(c) for c in eligible])==batch.pool_digest)
+    except (ValueError,TypeError,OverflowError):return False
+
+
+class _OwnedT1NativeBatch:
+    """Actual shared native rank loop, on one owned detached primary book.
+
+    Never a caller-supplied callback, order API, persistent account or fixture
+    approval. A fresh broker-backed parent and all prior native gates are
+    required; the native loop itself recomputes remaining cap after each
+    actual clone-local reservation.
+    """
+    def __init__(self,session,book,eligible,flow,depths,funds,actual_ms):
+        import mexc_profit_v168 as p
+        from alfa_jit_live_adapter import _live_arm_allowed,_bind_live_receipts
+        nominal=session._checkpoint['nominal_ms'];live=session._live_scope
+        proof=session._t1_control_proof
+        mechanical=(type(session) is _FinancialMechanicsSession and _T1_MECHANICS_SCOPE.get() is session)
+        if mechanical:
+            allowed=(type(session.transport) is FrozenFixtureTransport and live is None
+                and actual_ms==time.time_ns()//1000000 and proof==('MECHANICS_ONLY',actual_ms,_book_digest(flow)))
+        else:
+            allowed=(type(session) is FixturePrimaryContinuation and live is not None
+                and _live_arm_allowed(live,nominal) and _bind_live_receipts(live,depths,funds,actual_ms)
+                and type(proof) is tuple and proof[:3]==(live,actual_ms,_book_digest(flow)))
+        if (not allowed or p.positions(book) or book.get('_v168_asof')!=nominal
+            or not eligible or p.adaptive.enabled()):
+            raise ValueError('Owned native batch control, portfolio or source unavailable')
+        self.mechanical=mechanical;self.session=session
+        self.live=live;self.nominal=nominal;self.actual_ms=actual_ms;self.book_id=id(book)
+        self.priority=frozenset(session._checkpoint['priority_symbols'])
+        self.pool_digest=_book_digest([_identity_digest(c) for c in eligible])
+        self.identity={id(c):_identity_digest(c) for c in eligible}
+        self.depths=deepcopy(depths);self.funds=deepcopy(funds);self.flow=deepcopy(flow)
+        self.expected_book=_book_digest(book);self.active={};self.attempt=None;self.receipts=[]
+        self.placement_proof=None
+
+    def begin(self,book,pick,cap,now):
+        import mexc_profit_v168 as p
+        import alfa_jit_depth_off as depth
+        if (_T1_BATCH_SCOPE.get() is not self or _T1_SIZE_SCOPE.get() is not None
+            or self.attempt is not None or id(book)!=self.book_id or now!=self.actual_ms
+            or _book_digest(book)!=self.expected_book or cap!=p.budget(book)
+            or self.identity.get(id(pick))!=_identity_digest(pick)):
+            raise ValueError('Owned native batch candidate or budget changed')
+        sym=pick['symbol'];wall=time.time_ns()//1000000;raw=self.depths.get(sym);fund=self.funds.get(sym)
+        if (sym not in self.priority or len(self.active)>=MAX_PRIORITY
+            or not _t1_clock_allowed({'live_scope':self.live,'nominal_ms':self.nominal},now)
+            or _native_funding_witness(pick,fund,raw,self.nominal,wall)['status']!='FUNDING_SOURCE_PARITY_ONLY'
+            or not _native_depth_flow_receipt_matches(raw,self.flow.get(sym),sym,now)
+            or type(pick.get('quote_ts')) is not int or not 0<pick['quote_ts']<=self.nominal
+            or wall-pick['quote_ts']>60000 or type(pick.get('signal_known_ts')) is not int
+            or not 0<pick['signal_known_ts']<=self.nominal):
+            raise ValueError('Owned native batch candidate source or final priority unavailable')
+        stamp,_,_=depth._book(raw['payload'],sym)
+        age=depth._age(stamp,raw['receive_ms'],wall)
+        if age is None or not age['fresh']:raise ValueError('Owned native batch candidate Depth stale')
+        active={a['symbol']:_book_digest(a) for a in p.positions(book)}
+        if active!=self.active:raise ValueError('Owned native batch prior reservation changed')
+        self.attempt={'symbol':sym,'cap_before':deepcopy(cap),
+            'reservations_before':p.reservations(book,now),'slots_before':p.risk_slots(book,now,cap),
+            'active_before':deepcopy(active),'boundary':None}
+        return _T1_SIZE_SCOPE.set({'book_id':id(book),'nominal_ms':self.nominal,'actual_ms':now,
+            'candidate_sha256':_identity_digest(pick),'book_sha256':_book_digest(book),
+            'size_clock_known':True,'live_scope':self.live,'batch':self})
+
+    def place(self,sc,book,pick,k,cap,now,funded):
+        if (_T1_BATCH_SCOPE.get() is not self or self.attempt is None or self.attempt['symbol']!=pick['symbol']
+            or id(book)!=self.book_id or now!=self.actual_ms or _T1_SIZE_SCOPE.get().get('batch') is not self):
+            raise ValueError('Owned native placement scope unavailable')
+        prior=_T1_SIZE_SCOPE.get()
+        token=_T1_SIZE_SCOPE.set({**prior,'candidate_sha256':_identity_digest(pick),'book_sha256':_book_digest(book)})
+        scope={'book_id':id(book),'candidate_id':id(pick),'cap':deepcopy(cap),'cap_sha256':_book_digest(cap),
+            'depth_receipt':json.dumps(self.depths[pick['symbol']],sort_keys=True,separators=(',',':'),allow_nan=False),
+            'funding_receipt':json.dumps(self.funds[pick['symbol']],sort_keys=True,separators=(',',':'),allow_nan=False),
+            'funded_sha256':_book_digest(funded),'boundary':None,'batch':self}
+        create=_T1_CREATION_SCOPE.set(scope)
+        try:
+            sc._advance_single_slot(k,sc._slot_group(pick['cluster']),{'instruments':[pick]},book,
+                now_ms=now,budget=cap,detached_t1=True)
+            self.attempt['boundary']=deepcopy(scope['boundary'])
+            if not scope['boundary'] or scope['boundary']['status']!='DETACHED_NATIVE_WOULD_CREATE':
+                # A native rejection is not a lost market order; full pair
+                # evidence must hold rather than approve another candidate on stale source.
+                raise ValueError('Owned native creation boundary unavailable')
+        finally:
+            _T1_CREATION_SCOPE.reset(create);_T1_SIZE_SCOPE.reset(token)
+
+    def placement_allowed(self,book,candidate,actual_ms):
+        import mexc_profit_v168 as p
+        return bool(_T1_BATCH_SCOPE.get() is self and (not self.mechanical or _T1_MECHANICS_SCOPE.get() is self.session) and self.attempt is not None
+            and id(book)==self.book_id and actual_ms==self.actual_ms
+            and self.attempt['symbol']==candidate.get('symbol') and candidate.get('symbol') not in self.active
+            and {a['symbol']:_book_digest(a) for a in p.positions(book)}==self.active
+            and p.risk_slots(book,actual_ms)['free_slots']>0 and len(self.active)<MAX_PRIORITY)
+
+    def end(self,token,book,pick):
+        import mexc_profit_v168 as p
+        try:
+            after={a['symbol']:_book_digest(a) for a in p.positions(book)}
+            if any(after.get(k)!=v for k,v in self.active.items()) or set(after)-set(self.active)-{pick['symbol']}:
+                raise ValueError('Owned native batch changed prior active lifecycle')
+            placed=pick['symbol'] in after and pick['symbol'] not in self.active
+            boundary=self.attempt.get('boundary')
+            if placed and (not boundary or boundary.get('status')!='DETACHED_NATIVE_WOULD_CREATE'):
+                raise ValueError('Owned native reservation lacks actual insertion receipt')
+            cap=p.budget(book);used,notional,margin=p.reservations(book,self.actual_ms)
+            if used>cap['risk_usd']+1e-8 or notional>cap['notional_usd']+1e-8 or margin>cap['deposit_usdt']+1e-8:
+                raise ValueError('Owned native sequential reservation cap exceeded')
+            self.receipts.append({**self.attempt,'would_reserve':placed,'reservations_after':(used,notional,margin),
+                'slots_after':p.risk_slots(book,self.actual_ms,cap),'owned_book_sha256':_book_digest(book)})
+            self.active=after;self.expected_book=_book_digest(book);self.attempt=None
+        finally:_T1_SIZE_SCOPE.reset(token)
+
+
+class _FinancialMechanicsSession:
+    """Private synthetic unit fixture, not a native V171/market qualification."""
+    def __init__(self,transport,nominal,actual,priority,flow):
+        self.transport=transport;self._live_scope=None
+        self._checkpoint={'nominal_ms':nominal,'priority_symbols':tuple(priority)}
+        self._t1_control_proof=('MECHANICS_ONLY',actual,_book_digest(flow))
+
+
+def run_t1_native_financial_mechanics_fixture(book,candidates,flow,depths,funds,actual_ms,*,fixture_transport):
+    """Explicit network-free unit fixture of shared financial order mechanics.
+
+    Does not assert native V171/rank source or actual market eligibility.
+    No caller can route a live broker, production book or arbitrary fetcher
+    through this test-only entrypoint; every result is an owned copy.
+    """
+    import mexc_profit_v168 as p
+    import alfa_primary_alt_horizon as h
+    nominal=book.get('_v168_asof')
+    priority=tuple(dict.fromkeys(c['symbol'] for c in candidates))
+    if (type(fixture_transport) is not FrozenFixtureTransport or _T1_MECHANICS_SCOPE.get() is not None
+        or _T1_BATCH_SCOPE.get() is not None or _PRIMARY_LIVE_SCOPE.get() is not None
+        or type(nominal) is not int or type(actual_ms) is not int or nominal>=actual_ms
+        or actual_ms!=time.time_ns()//1000000 or actual_ms//60000!=nominal//60000
+        or not 1<=len(priority)<=MAX_PRIORITY or set(depths)!=set(funds) or set(depths)!=set(flow) or set(depths)!=set(priority)
+        or p.positions(book) or p.candidate_v2.enabled() or p.market_receipts.current() is not None
+        or p.independent_shadow._FEED.get() is not None
+        or any(c.get('primary_target_origin') not in ('NATIVE_BASE','NATIVE_DETECTOR')
+            or c.get('primary_target_frozen')!=[c.get(k) for k in h.FIELDS] for c in candidates)):
+        raise ValueError('Detached financial mechanics fixture scope unavailable')
+    for source in (depths,funds):
+        for sym,receipt in source.items():
+            if (type(receipt) is not dict or receipt.get('redirected') is not False
+                or type(receipt.get('attempts')) is not int or receipt['attempts']!=1
+                or type(receipt.get('http_status')) is not int or receipt['http_status']!=200
+                or receipt.get('payload')!=json.loads(fixture_transport._json.get(receipt.get('url'),'null'))):
+                raise ValueError('Financial mechanics fixture raw source mismatch')
+    owned=deepcopy(book);ranks=deepcopy(candidates)
+    diag={c['symbol']:{'entry_routes':{}} for c in ranks}
+    session=_FinancialMechanicsSession(fixture_transport,nominal,actual_ms,priority,flow)
+    token=_T1_MECHANICS_SCOPE.set(session)
+    try:
+        selected,rejected,receipts=_run_owned_t1_native_batch(session,owned,ranks,flow,depths,funds,actual_ms,diag)
+        return {'status':'SYNTHETIC_FINANCIAL_MECHANICS_ONLY','book':owned,
+            'selected':[deepcopy(c) for c in selected],'receipts':receipts,'rejections':list(rejected.values()),
+            'native_admission':None,'actual_market_eligibility':'NOT_EVALUATED'}
+    finally:_T1_MECHANICS_SCOPE.reset(token)
+
+
+def _run_owned_t1_native_batch(session,book,eligible,flow,depths,funds,actual_ms,diag):
+    import mexc_profit_v168 as p
+    import mexc_multi_scanner as sc
+    if _T1_BATCH_SCOPE.get() is not None:raise ValueError('Nested owned native batch')
+    batch=_OwnedT1NativeBatch(session,book,eligible,flow,depths,funds,actual_ms)
+    rejects={};token=_T1_BATCH_SCOPE.set(batch)
+    try:
+        selected=p.admit_ranked(sc,book,eligible,actual_ms,diag,{},None,rejects,_detached_t1_batch=batch)
+        return selected,rejects,deepcopy(batch.receipts)
+    finally:_T1_BATCH_SCOPE.reset(token)
+
+
 _T1_CREATION_SCOPE=ContextVar('alfa_native_t1_creation_fixture',default=None)
 
 
@@ -1079,7 +1387,10 @@ def _t1_creation_entry_allowed(book,state,cap,actual_ms,slot_key,group_name):
     return (len(candidates)==1 and type(candidates[0]) is dict
         and _t1_creation_size_allowed(book,candidates[0],cap,actual_ms)
         and slot_key==p.slot(candidates[0]['symbol']) and group_name==sc._slot_group(candidates[0]['cluster'])
-        and not p.positions(book) and not book.get(slot_key+'_active'))
+        and not book.get(slot_key+'_active')
+        and ((not p.positions(book) and not (_T1_CREATION_SCOPE.get() or {}).get('batch'))
+             or (type((_T1_CREATION_SCOPE.get() or {}).get('batch')) is _OwnedT1NativeBatch
+                 and _T1_CREATION_SCOPE.get()['batch'].placement_allowed(book,candidates[0],actual_ms))))
 
 
 def _t1_creation_boundary(book,candidate,actual_ms):
@@ -1131,8 +1442,15 @@ def _t1_creation_boundary(book,candidate,actual_ms):
             report.update(status='HOLD_T1_CREATION_INSUFFICIENT_KNOWN_TOP_VOLUME');return False
     except (ValueError,TypeError,KeyError,ArithmeticError):
         report.update(status='HOLD_T1_CREATION_INVALID_DEPTH_OR_QUANTITY');return False
-    # Even a valid visible top quantity is NOT a live executable fill proof.
-    # No public env flag or caller callback can turn this fixture into a GO.
+    # Valid visible quantity is not an executed fill. Only the sealed real
+    # native rank/portfolio batch can reserve on its owned detached book.
+    batch=scope.get('batch')
+    if (type(batch) is _OwnedT1NativeBatch and batch.placement_allowed(book,candidate,actual_ms)
+        and scope.get('funding_receipt') is not None):
+        report.update(status='DETACHED_NATIVE_WOULD_CREATE',
+            unverified=(['synthetic_financial_mechanics_no_native_market_qualification','actual_exchange_fill','production_activation'] if batch.mechanical else ['actual_exchange_fill','production_activation']))
+        return True
+    # Standalone offline fixture never grants even a clone admission.
     return False
 
 
