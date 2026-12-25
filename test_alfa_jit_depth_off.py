@@ -119,6 +119,13 @@ class JITDepthOFF(unittest.TestCase):
             with self.assertRaises(ValueError):fx.p.size(c,fx.book,primary_final=True,decision_asof_ms=actual)
             with native.open_t1_size_fixture(fx.book,c,actual,fixture_transport=frozen) as (c1,b1,r):
                 self.assertTrue(r['t1_sizing_clock_known']);self.assertIsNone(r['native_admission'])
+                for bad in ({**c1,'target_kind':'SMC_PLACEHOLDER'},{**c1,'v167_route':'OTHER_ROUTE'}):
+                    with self.assertRaises(ValueError):fx.p.size(bad,b1,primary_final=True,decision_asof_ms=actual)
+                with self.assertRaises(ValueError):fx.p.size(c1,deepcopy(b1),primary_final=True,decision_asof_ms=actual)
+                b1['tamper_fixture']=True
+                with self.assertRaises(ValueError):fx.p.size(c1,b1,primary_final=True,decision_asof_ms=actual)
+                b1.pop('tamper_fixture')
+                with self.assertRaises(ValueError):fx.p.size(c1,b1,fx.p.budget(b1),primary_final=True,decision_asof_ms=actual)
                 z=fx.p.size(c1,b1,primary_final=True,decision_asof_ms=actual)
                 self.assertIsNotNone(z,c1.get('alpha_execution_reason'))
                 for key in ('contracts','portfolio_reserved_risk_usd','v168_net_tp_usd','v168_net_rr_usd','v168_leverage'):

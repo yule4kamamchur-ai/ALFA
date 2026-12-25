@@ -758,7 +758,7 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
     decision_args={}
     if decision_asof_ms is not None:
         from alfa_jit_depth_native import _t1_sizing_allowed
-        if research or target10_override is not None or not primary_final or not _t1_sizing_allowed(book,decision_asof_ms,c):
+        if cap is not None or research or target10_override is not None or not primary_final or not _t1_sizing_allowed(book,decision_asof_ms,c):
             raise ValueError('Actual decision asof requires detached native t1 sizing scope')
         decision_args={'decision_asof_ms':decision_asof_ms}
     # Legacy, explicit TARGET10 and isolated Shadow retain their old leverage.
@@ -828,7 +828,7 @@ def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,ta
     now=int(book.get('_v168_asof',0))
     if decision_asof_ms is not None:
         from alfa_jit_depth_native import _t1_sizing_allowed
-        if research or target10_override is not None or not primary_final or not _t1_sizing_allowed(book,decision_asof_ms,c):
+        if cap is not None or research or target10_override is not None or not primary_final or not _t1_sizing_allowed(book,decision_asof_ms,c):
             raise ValueError('Actual decision asof requires detached native t1 sizing scope')
         now=decision_asof_ms
     target10=not research and (target10_enabled() if target10_override is None else target10_override is True)

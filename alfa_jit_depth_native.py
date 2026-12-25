@@ -457,14 +457,14 @@ def open_parallel_fixture(sc,root,state,inputs,deals,*,fixture_transport,
 
 
 _T1_SIZE_SCOPE=ContextVar('alfa_native_t1_size_fixture',default=None)
-_T1_FIELDS=('symbol','side','entry','stop','tp','risk','tick','order_type','signal_id','signal_event_key','signal_known_ts',
-            'primary_target_origin','primary_target_frozen','primary_alt_horizon_sha256','bid','ask','quote_ts',
-            'fee_rate','slippage_rate','entry_fee_rate','exit_fee_rate','entry_slip_rate','exit_slip_rate','spread_cost_rate',
-            'funding_rate','contract_spec','liquidation_mark','liquidation_metadata','v171_runner')
-
-
 def _identity_digest(c):
-    return hashlib.sha256(json.dumps([c.get(k) for k in _T1_FIELDS],sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+    # Entire frozen native candidate. Only the native failure-output field may
+    # change during leverage trials; all decision inputs/metadata stay exact.
+    return hashlib.sha256(json.dumps({k:v for k,v in c.items() if k!='alpha_execution_reason'},sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+
+
+def _book_digest(book):
+    return hashlib.sha256(json.dumps(book,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 
 
 def _t1_sizing_allowed(book,decision_ms,candidate):
@@ -472,7 +472,8 @@ def _t1_sizing_allowed(book,decision_ms,candidate):
     try:
         return bool(scope and id(book)==scope['book_id'] and book.get('_v168_asof')==scope['nominal_ms']
                     and type(decision_ms) is int and decision_ms==scope['actual_ms']==time.time_ns()//1000000
-                    and scope['size_clock_known'] and _identity_digest(candidate)==scope['candidate_sha256'])
+                    and scope['size_clock_known'] and _book_digest(book)==scope['book_sha256']
+                    and _identity_digest(candidate)==scope['candidate_sha256'])
     except (ValueError,TypeError,OverflowError):return False
 
 
@@ -522,7 +523,7 @@ def open_t1_size_fixture(book,candidate,actual_ms,*,fixture_transport):
             and not p.is_quiet_hours(nominal) and not p.is_quiet_hours(actual_ms)
             and not p.positions(b) and not b.get('v168_probes') and not (b.get('v178_pairs') or {}).get('active'))
         token=_T1_SIZE_SCOPE.set({'book_id':id(b),'nominal_ms':nominal,'actual_ms':actual_ms,
-                                  'candidate_sha256':_identity_digest(c),'size_clock_known':size_ok})
+                                  'candidate_sha256':_identity_digest(c),'book_sha256':_book_digest(b),'size_clock_known':size_ok})
         try:
             receipt={'status':'T1_SIBLING_PROOF_AND_NATIVE_SIZE_ONLY_HOLD_FULL_GATES',
                      'management_asof_ms':nominal,'decision_asof_ms':actual_ms,
