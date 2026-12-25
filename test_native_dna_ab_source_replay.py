@@ -113,7 +113,7 @@ class SourceReplayTests(unittest.TestCase):
             self.assertEqual(replay_journal['paired_complete'],0)
             self.assertEqual(state['main_summary']['trades'],0)
             self.assertEqual(state['main_summary']['realised_usdt'],0)
-            self.assertEqual(len(list(root/'snapshots')),2)
+            self.assertEqual(len(list((root/'snapshots').iterdir())),2)
             self.assertFalse((top/'alfa-private'/src.SOURCE_NAME).exists())
             self.assertFalse((top/'alfa-private'/src.META_NAME).exists())
             print(f"AB_STAGE_NATIVE status={replay_journal['status']} market_requests={len(counts)} capture_ms={state['main_summary']['decision_audit']['native_dna_ab_source']['capture_ms']}; generated fixture only")
