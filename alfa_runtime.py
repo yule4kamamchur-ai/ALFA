@@ -294,6 +294,17 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
                     raise ValueError('Bootstrap did not create a new independent ALFA PAPER ledger')
             else:
                 validate_transition(previous_state, previous_memory, state, staged_memory, archive_dir=stage/'research_archive', prior_runtime_sha=os.getenv('ALFA_RESET_PRIOR_RUNTIME_SHA'))
+            # Detached optional native replay reads only the already-written
+            # verified stage and prior snapshot. One ordinary atomic persist;
+            # research failure is never a reason to block PAPER.
+            try:
+                from alfa_native_dna_ab_source import after_stage
+                after_stage(previous,stage,state,previous_state)
+            except Exception:
+                if previous_state and 'native_dna_ab_replay' in previous_state:
+                    state['native_dna_ab_replay']=previous_state['native_dna_ab_replay']
+                elif os.getenv('ALFA_NATIVE_DNA_AB_SOURCE_CAPTURE')=='true':
+                    state['native_dna_ab_replay']={'version':'ALFA_NATIVE_DNA_AB_JOURNAL_V1','status':'HOLD_STAGE_ERROR','paired_complete':0,'pair_report_threshold':30}
             state['alfa_runtime'] = identity
             _write_json(stage / STATE, state)
             _write_json(stage / EVENTS, event_index(state))

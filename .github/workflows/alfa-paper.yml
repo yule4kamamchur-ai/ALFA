@@ -125,6 +125,7 @@ jobs:
           ALFA_CAT_A_RELATIVE_OPPOSED: 'false'
           ALFA_CAT_A_MIN_NET_RR: 'disabled'
           ALFA_PRIMARY_DEPTH_LAST: 'true'
+          ALFA_NATIVE_DNA_AB_SOURCE_CAPTURE: ${{ !inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.ref_protected && github.ref == 'refs/heads/main' }}
           ALFA_AUDITED_NEW_SEGMENT_CAPTURE: ${{ !inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS') }}
           ALFA_RESET_PRIOR_RUNTIME_SHA: ${{ steps.restore.outputs.runtime_sha }}
           ALFA_OWNER_SESSION_RESET_V2_APPROVED: ${{ inputs.reset_session_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected }}

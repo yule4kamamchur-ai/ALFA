@@ -1,0 +1,537 @@
+"""Detached offline native PAPER replay evidence. No scanner invocation or I/O.
+
+Caller must run actual native par.update in a separate process over exact
+immutable prior inputs. These helpers never submit, cancel or advance an
+order, install a live hook, change env, calculate substitute sizing, or
+treat a selected receipt as a confirmed exchange fill.
+"""
+import hashlib
+import json
+import math
+from copy import deepcopy
+import mexc_profit_v168 as p
+import mexc_signal_gate_v176 as gate
+
+VERSION='ALFA_DNA_NATIVE_REPLAY_RECEIPTS_V1'
+UNKNOWN='UNKNOWN'
+_ID=('symbol','side','signal_event_key','signal_id','trade_id','model_schema','v167_route',
+     'order_type','entry','initial_stop','tp','placed_ts')
+_QUALITY=frozenset(('OBSERVED_M1','PARTIAL_ENTRY_BAR','AMBIGUOUS_LIMIT_FILL','AMBIGUOUS_OHLC',
+                    'QUOTE_EXIT_UNOBSERVED_INTRABAR'))
+_CANCELED_QUALITY=_QUALITY|{'ADMIN_CANCEL'}
+
+
+def _num(x):
+    return type(x) in (int,float) and math.isfinite(x)
+
+
+def _digest(x):
+    return hashlib.sha256(json.dumps(x,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+
+
+def _id(a):
+    return {k:a.get(k) for k in _ID}
+
+
+def _known_id(a):
+    return (all(type(a.get(k)) is str and a[k] for k in ('symbol','signal_event_key','signal_id','trade_id','model_schema','v167_route','order_type'))
+            and a['order_type'] in ('MARKET','LIMIT') and type(a.get('side')) is int and a['side'] in (-1,1)
+            and all(_num(a.get(k)) and a[k]>0 for k in ('entry','initial_stop','tp'))
+            and type(a.get('placed_ts')) is int and a['placed_ts']>0)
+
+
+def native_limit_expiry(candidate,now):
+    """Exact native TTL and quiet-hours operations on a detached pending shell.
+
+    Requires a generated native LIMIT, not a project-wide default. Later
+    native activation/expiry differences must be checked at actual placement.
+    """
+    if type(now) is not int or now<=0 or type(candidate) is not dict or candidate.get('order_type')!='LIMIT':
+        return None
+    if not _num(candidate.get('limit_ttl_min')) or candidate['limit_ttl_min']<=0:return None
+    c=gate.apply_ttl(deepcopy(candidate))
+    ttl=c.get('limit_ttl_min')
+    if not _num(ttl) or ttl<=0:return None
+    expires=now+int(ttl)*60000
+    activation=(c.get('v167_expected') or {}).get('v180_activation') or {}
+    if 'expires_ts' in activation:
+        if type(activation['expires_ts']) is not int:return None
+        expires=min(expires,activation['expires_ts'])
+    shell={'phase':'PENDING_LIMIT','opened_ts':None,'placed_ts':now,'expires_ts':expires}
+    p.cap_night_limit(shell)
+    end=shell['expires_ts']
+    return end if type(end) is int and end>now else None
+
+
+def native_reachability_displaced(original_displaced,c,series,zones,now,receipt):
+    """Explicit B-only offline caller, never a process-wide environment switch.
+
+    Native pre-cap LIMIT variants provide the actual TTL policy and are not
+    treated as final economic contenders. The actual selected expiry must
+    equal this prediction before a B screen can be counted.
+    """
+    receipt.clear()
+    receipt.update(version=VERSION,status='NOT_EVALUATED',expected_expiry_ms=None,
+                   native_gate_receipt=False)
+    baseline,why=original_displaced(c,series,zones,now)
+    if not baseline:return baseline,why
+    if not all(type(c.get(k)) is str and c[k] for k in ('symbol','signal_event_key','signal_id','v167_route')) or type(c.get('side')) is not int or c['side'] not in (-1,1):
+        receipt['status']='UNKNOWN_NATIVE_EVENT_IDENTITY';return baseline,why
+    if not p._primary_budget_enabled():
+        receipt['status']='NOT_PRIMARY';return baseline,why
+    ends={native_limit_expiry(v,now) for v in baseline}
+    if None in ends or len(ends)!=1:
+        receipt['status']='UNKNOWN_NATIVE_TTL';return baseline,why
+    expiry=next(iter(ends))
+    screen={'ttl_seconds':(expiry-now)//1000}
+    alternatives,reason=original_displaced(c,series,zones,now,reachability_research=screen)
+    receipt.update(screen)
+    receipt['expected_expiry_ms']=expiry
+    receipt['event_identity']={k:c[k] for k in ('symbol','side','signal_event_key','signal_id','v167_route')}
+    # Actual downstream TP is rebuilt by native potential_targets. Bind the
+    # natural entry and stop only; never bind the provisional placeholder TP.
+    receipt['natural_levels']=[{k:v.get(k) for k in ('symbol','side','signal_event_key','signal_id','v167_route','order_type','entry','stop')} for v in alternatives]
+    # Explicitly refuse a silently divergent native TTL among alternative
+    # natural levels (the final actual placement is verified separately).
+    if any(native_limit_expiry(v,now)!=expiry for v in alternatives):
+        receipt['status']='UNKNOWN_ALTERNATIVE_TTL';return baseline,why
+    return alternatives,reason
+
+
+def placement_ttl_status(screen,admission):
+    if (type(screen) is not dict or type(admission) is not dict
+            or screen.get('status')!='CONDITIONAL_HISTORICAL_SCREEN'
+            or admission.get('status')!='NATIVE_PLACEMENT_OBSERVED'
+            or admission.get('identity',{}).get('order_type')!='LIMIT'
+            or type(screen.get('expected_expiry_ms')) is not int):
+        return UNKNOWN
+    ident=admission['identity'];event=screen.get('event_identity') or {}
+    if not all(ident.get(k)==event.get(k) for k in ('symbol','side','signal_event_key','v167_route')):return UNKNOWN
+    levels=screen.get('natural_levels') or []
+    exact=[v for v in levels if all(v.get(k)==ident.get(k) for k in ('symbol','side','signal_event_key','signal_id','v167_route','order_type','entry'))
+           and v.get('stop')==ident.get('initial_stop')]
+    if len(exact)!=1:return UNKNOWN
+    return 'MATCH' if screen['expected_expiry_ms']==admission.get('expires_ts') else 'MISMATCH'
+
+
+def _portfolio(book,now):
+    """Use exact native risk/exposure verification, not detached fake funds."""
+    cap=p.budget(book)
+    risk,notional,margin=p.reservations(book,now)
+    slots=p.risk_slots(book,now,cap)
+    values=(risk,notional,margin,cap.get('risk_usd'),cap.get('deposit_usdt'),cap.get('notional_usd'),slots.get('unprotected_count'))
+    ok=(all(_num(v) and v>=0 for v in values)
+        and risk<=cap['risk_usd']+1e-6 and notional<=cap['notional_usd']+1e-6
+        and margin<=cap['deposit_usdt']+1e-6 and slots['unprotected_count']<=p.MAX_UNPROTECTED)
+    if not ok:return None
+    return dict(reserved_risk_usdt=risk,reserved_notional_usdt=notional,reserved_margin_usdt=margin,
+                risk_cap_usdt=cap['risk_usd'],funded_capital_usdt=cap['deposit_usdt'],notional_cap_usdt=cap['notional_usd'],
+                free_slots=slots['free_slots'],unprotected_count=slots['unprotected_count'])
+
+
+def capture_native_placements(prior_book,after_book,nominal_ms):
+    """Read only actual new placements from an exact native update result.
+
+    A placement shows that the executed native pipeline selected the row;
+    it is NOT a list of individually observed gate outcomes, nor a fill.
+    Caller supplies the independently verified frozen-input/native-path receipt.
+    """
+    out=dict(version=VERSION,status=UNKNOWN,placements=[],unknown_count=0,portfolio=None)
+    if type(prior_book) is not dict or type(after_book) is not dict or type(nominal_ms) is not int or not p._primary_budget_enabled():return out
+    try:
+        old={(a.get('trade_id'),a.get('placed_ts')) for a in p.positions(prior_book)}
+        portfolio=_portfolio(after_book,nominal_ms)
+        out['portfolio']=portfolio
+        seen=set()
+        for a in p.positions(after_book):
+            if a.get('placed_ts')!=nominal_ms:continue
+            ident=_id(a)
+            row=dict(version=VERSION,status=UNKNOWN,identity=ident,reason='NATIVE_PLACEMENT_WITNESS_UNKNOWN')
+            z=a.get('sizing')
+            key=(a.get('trade_id'),a.get('placed_ts'))
+            if (portfolio is not None and _known_id(ident) and key not in old and key not in seen
+                and a.get('alpha_profile')==p.PROFILE and a.get('phase') in ('PENDING_LIMIT','OPEN')
+                and ((ident['order_type']=='LIMIT' and a.get('phase')=='PENDING_LIMIT' and a.get('opened_ts') is None
+                      and type(a.get('expires_ts')) is int and a['expires_ts']>nominal_ms)
+                     or (ident['order_type']=='MARKET' and a.get('phase')=='OPEN' and a.get('opened_ts')==nominal_ms))
+                and type(z) is dict and p._valid_primary_leverage_record(a,z)):
+                fields=('portfolio_reserved_risk_usd','v168_net_tp_usd','v168_net_rr_usd',
+                        'v168_reserved_margin_usd','v168_leverage','position_usdt','risk_usd','contracts','contract_size','contract_step')
+                if all(_num(z.get(k)) and z[k]>0 for k in fields):
+                    r=z['portfolio_reserved_risk_usd'];tp=z['v168_net_tp_usd']
+                    w=z['primary_leverage_witness'];c=w['candidate']
+                    source_ok=(c['symbol']==ident['symbol'] and c['side']==ident['side']
+                               and c['signal_event_key']==ident['signal_event_key'] and c['signal_id']==ident['signal_id']
+                               and c['entry']==ident['entry'] and c['stop']==ident['initial_stop'] and c['tp']==ident['tp']
+                               and c['order_type']==ident['order_type']
+                               and w.get('max_net_rr')==p.PRIMARY_MAX_NET_RR and w.get('min_gross_rr')==p.PRIMARY_MIN_GROSS_RR
+                               and w.get('funded_economics_policy')==p.PRIMARY_FUNDED_ECONOMICS_POLICY)
+                    if (source_ok and r<=p.TRADE_RISK+1e-8 and tp>=p.PRIMARY_MIN_NET_TP
+                            and not p._primary_final_gross_reason(ident['entry'],ident['initial_stop'],ident['tp'],ident['side'])
+                            and not p._primary_final_rr_reason(r,tp)
+                            and z['v168_net_rr_usd']==tp/r
+                            and 1<=z['v168_leverage']<=p.PRIMARY_MAX_LEVERAGE):
+                        row.update(status='NATIVE_PLACEMENT_OBSERVED',reason=None,
+                                   identity_sha256=_digest(ident),witness_sha256=z['primary_leverage_witness_sha256'],
+                                   economics={k:z[k] for k in fields},expires_ts=a.get('expires_ts'),
+                                   phase=a['phase'],opened_ts=a.get('opened_ts'),
+                                   individually_observed_gates=False,execution_confirmed=False)
+            if row['status']==UNKNOWN:out['unknown_count']+=1
+            out['placements'].append(row)
+            seen.add(key)
+        if out['unknown_count']==0 and portfolio is not None:out['status']='OBSERVED_NATIVE_PLACEMENTS'
+    except (AttributeError,KeyError,TypeError,ValueError,OverflowError,ArithmeticError):
+        return dict(version=VERSION,status=UNKNOWN,placements=[],unknown_count=None,portfolio=None)
+    return out
+
+
+def _match(row,ident,closed=False):
+    if type(row) is not dict:return False
+    same=('symbol','side','signal_event_key','placed_ts','entry','model_schema','v167_route')
+    if not all(row.get(k)==ident[k] for k in same):return False
+    if closed:
+        return row.get('trade_id')==ident['trade_id'] and row.get('route')==ident['order_type']
+    return row.get('signal_id')==ident['signal_id'] and row.get('order_type')==ident['order_type']
+
+
+def terminal_receipt(admission,book,asof):
+    """Exact native ledger outcome; never reconstruct an absent trade.
+
+    Native net is the simulator's ledger result incl. its settled funding
+    proxy and native cost method. Ambiguous native paths are marked, not
+    promoted to confirmed exchange execution. Unfilled terminal is separate
+    from a realised trade. Missing/archived rows remain UNKNOWN.
+    """
+    unknown=dict(version=VERSION,status=UNKNOWN,terminal=False,cost_complete=False,
+                 net_usdt=None,opportunity_net_usdt=None,exchange_execution_confirmed=False)
+    try:
+        if (type(admission) is not dict or admission.get('status')!='NATIVE_PLACEMENT_OBSERVED'
+                or type(book) is not dict or type(asof) is not int):return unknown
+        ident=admission['identity'];eco=admission['economics']
+        if not _known_id(ident) or _digest(ident)!=admission.get('identity_sha256') or asof<ident['placed_ts']:return unknown
+        candidates=[h for h in p.rows(book,'_history') if _match(h,ident,closed=True)]
+        unfilled=[h for h in p.rows(book,'_unfilled') if _match(h,ident)]
+        active=[a for a in p.positions(book) if _match(a,ident) and a.get('trade_id')==ident['trade_id']]
+        if len(candidates)+len(unfilled)+len(active)!=1:return unknown
+        if active:
+            return {**unknown,'status':'PENDING_NATIVE_LIFECYCLE'}
+        if unfilled:
+            h=unfilled[0];ts=h.get('ts');reason=h.get('reason');quality=h.get('quality')
+            if (ident['order_type']!='LIMIT' or type(ts) is not int or not ident['placed_ts']<ts<=asof
+                or type(reason) is not str or not reason.startswith('LIMIT_') or 'MANUAL' in reason
+                or quality not in _CANCELED_QUALITY or h.get('stop',ident['initial_stop'])!=ident['initial_stop']
+                or h.get('tp',ident['tp'])!=ident['tp']):return unknown
+            return {**unknown,'status':'NATIVE_LIMIT_UNFILLED','terminal':True,'cost_complete':True,
+                    'opportunity_net_usdt':0.,'reason':reason,'quality':quality,'terminal_ts':ts,
+                    'strict_observed_m1':quality=='OBSERVED_M1'}
+        h=candidates[0];opened=h.get('opened_ts');closed=h.get('closed_ts')
+        if (type(opened) is not int or type(closed) is not int or not ident['placed_ts']<=opened<=closed<=asof
+            or h.get('initial_stop')!=ident['initial_stop'] or h.get('tp')!=ident['tp']
+            or h.get('cost_status')!=p.GOOD_FUND or h.get('quality') not in _QUALITY
+            or type(h.get('reason')) is not str or not h['reason']
+            or h.get('close_origin')!='BOT' or h.get('tp1_hit') is not False
+            or any(h.get(k)!=eco.get(k) for k in ('contracts','contract_size','contract_step','risk_usd'))
+            or any(not _num(h.get(k)) for k in ('gross_r','cost_r_estimate','funding_r','net_r','net_usd','risk_usd'))
+            or h['risk_usd']<=0 or h['cost_r_estimate']<0
+            or h['net_usd']!=round(h['net_r']*h['risk_usd'],2)):
+            return unknown
+        return {**unknown,'status':'NATIVE_MODEL_CLOSED','terminal':True,'cost_complete':True,
+                'net_usdt':h['net_usd'],'opportunity_net_usdt':h['net_usd'],'net_r':h['net_r'],
+                'gross_r':h['gross_r'],'cost_r':h['cost_r_estimate'],'funding_r':h['funding_r'],
+                'cost_status':h['cost_status'],'reason':h.get('reason'),'quality':h['quality'],
+                'terminal_ts':closed,'strict_observed_m1':h['quality']=='OBSERVED_M1'}
+    except (AttributeError,KeyError,TypeError,ValueError,OverflowError,ArithmeticError):
+        return unknown
+
+
+# ---------------------------------------------------------------- bounded B continuation
+DELTA_VERSION='ALFA_DNA_NATIVE_MODEL_BOOK_DELTA_V1'
+DELTA_MAX_OPS=256
+DELTA_MAX_BYTES=65536
+DELTA_MAX_VALUE_BYTES=16384
+DELTA_MAX_DEPTH=24
+_DELTA_FORBIDDEN=frozenset(('authorization','api_key','api_secret','private_key','password','access_token','secret','token','pem',
+    'candles_1m','candles_5m','candles_15m','_trend_h1','_trend_h4','_potential_series','raw_bars',
+    'raw_market','prepared_input','market_receipts','execution_payload','closed_m1','closed_m5','closed_m15','closed_h1','closed_h4',
+    'closed_bars','_v164_inputs','_v164_flow','orderbook','order_book','trade_tape','raw_trades','raw_depth','raw_orderbook'))
+_DELTA_SAFE_REASONS=frozenset(('DELTA_FORBIDDEN_PATH','DELTA_RAW_SOURCE_SHAPE','DELTA_VALUE_CAP','DELTA_VALUE_DEPTH','DELTA_VALUE_SHAPE',
+    'DELTA_OP_CAP','DELTA_BYTE_CAP','DELTA_PATH','DELTA_PATH_DEPTH','DELTA_RESTORE_MISMATCH','DELTA_SCOPE_UNKNOWN','BOOK_SHAPE'))
+_DELTA_RAW_ALIASES=frozenset(('closedbars','closedcandles','closedohlc','closedohlcv','marketdata','rawdata','rawsource',
+    'preparedinput','executionpayload','marketreceipts','sourceframe','inputframe','rawframe','v164inputs','v164flow',
+    'orderbook','orderbookdepth','orderbookbids','orderbookasks','depthlevels','depthbids','depthasks','bids','asks',
+    'tradetape','tradeprints','rawtrades','rawdepth','raworderbook','tradedata','rawbars','rawmarket','ohlc','ohlcv',
+    'bars','candles','klines','kline','series','frames','potentialseries','candledataseries'))
+_DELTA_SECRET_ALIASES=frozenset(('apikey','apisecret','privatekey','password','accesstoken','authorization','secret','token','pem',
+    'clientsecret','refreshtoken','sessiontoken','bearertoken','authheader','secretkey','privatepem'))
+
+
+def _json_bytes(v):
+    return json.dumps(v,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode()
+
+
+def _ordered_hash(v):
+    return hashlib.sha256(_json_bytes(v)).hexdigest()
+
+
+def _normalized_book(v):
+    # Follow the native runtime's JSON boundary (tuples become lists).
+    if type(v) is not dict:raise ValueError('BOOK_SHAPE')
+    result=json.loads(_json_bytes(v))
+    if type(result) is not dict:raise ValueError('BOOK_SHAPE')
+    return result
+
+
+def _sha40(v):
+    return type(v) is str and len(v)==40 and all(x in '0123456789abcdef' for x in v)
+
+
+def _normalized_key(k):
+    return ''.join(c for c in k.lower() if c.isascii() and c.isalnum()) if type(k) is str else ''
+
+
+def _check_key(k):
+    normalized=_normalized_key(k)
+    # Native ALT proof stores nested complete closed_m15/closed_h1 bars.
+    # Alias normalization is punctuation-insensitive, not a raw-key-only deny.
+    closed_frame=(normalized.startswith('closed') and normalized[6:] in
+                  ('m1','m3','m5','m15','m30','h1','h4','d1','1m','3m','5m','15m','30m','1h','4h','1d','60m','240m'))
+    if (type(k) is not str or not k or len(k)>220 or k.lower() in _DELTA_FORBIDDEN
+        or normalized in _DELTA_SECRET_ALIASES or normalized in _DELTA_RAW_ALIASES
+        or normalized.startswith(('candles','rawbars','rawtrades','rawdepth','raworderbook','orderbook','tradetape'))
+        or closed_frame):
+        raise ValueError('DELTA_FORBIDDEN_PATH')
+
+
+_DELTA_MODEL_ROOTS=frozenset(('_v167_slots','_v168_asof','admissions','archived','archived_last_closed_ts',
+    'cat_a_counts','cat_a_cycle','cat_a_rejections','consumed_signals','cycles','last_run_ts','last_summary',
+    'mdd','peak','started_ts','v168_probe_history','v168_probe_seen','v168_probe_unfilled','v168_probes',
+    'v168_quota_cancelled_total','v1712_restore_cancelled','v1718_archived_asset_stats','v178_pairs',
+    'v176_gate','v175_pressure','v172_capital','v179_contexts','v180_rehabilitation'))
+
+
+def _check_root(k):
+    slots=tuple(p.slot(sym) for sym in (*p.universe.ACTIVE_SYMBOLS,*p.universe.RETIRED_SYMBOLS))
+    if (k not in _DELTA_MODEL_ROOTS and k not in (p.paper_session.KEY,p.CAPITAL_KEY)
+        and not any(k==slot+suffix for slot in slots for suffix in ('_active','_history','_unfilled','_daily','_prior_daily'))):
+        raise ValueError('DELTA_SCOPE_UNKNOWN')
+
+
+def _check_path(path):
+    if type(path) is not list or not path or len(path)>DELTA_MAX_DEPTH:
+        raise ValueError('DELTA_PATH')
+    if type(path[0]) is not str:raise ValueError('DELTA_PATH')
+    _check_key(path[0]);_check_root(path[0])
+    for i,k in enumerate(path):
+        if type(k) is int:
+            if k<0:raise ValueError('DELTA_PATH')
+        else:
+            _check_key(k)
+            if i<len(path)-1 and _normalized_key(k) in ('trades','deals','depth','book','tape','volumelevels','pricelevels','market'):
+                raise ValueError('DELTA_RAW_SOURCE_SHAPE')
+
+
+def _check_value(value):
+    if len(_json_bytes(value))>DELTA_MAX_VALUE_BYTES:
+        raise ValueError('DELTA_VALUE_CAP')
+    def walk(v,depth):
+        if depth>DELTA_MAX_DEPTH:raise ValueError('DELTA_VALUE_DEPTH')
+        if type(v) is dict:
+            names={_normalized_key(k) for k in v}
+            # Defense in depth against raw OHLC rows hidden under an alias.
+            if {'o','h','l','c'}<=names or {'open','high','low','close'}<=names:
+                raise ValueError('DELTA_RAW_SOURCE_SHAPE')
+            if ({'price','quantity'}<=names or {'price','qty'}<=names) and names&{'timestamp','ts','side','bid','ask'}:
+                raise ValueError('DELTA_RAW_SOURCE_SHAPE')
+            for k,x in v.items():
+                _check_key(k)
+                if _normalized_key(k) in ('trades','deals','depth','book','tape','volumelevels','pricelevels','market') and type(x) in (dict,list):
+                    raise ValueError('DELTA_RAW_SOURCE_SHAPE')
+                walk(x,depth+1)
+        elif type(v) is list:
+            # Candle tuple with epoch timestamp and four numeric prices.
+            if len(v)>=5 and _num(v[0]) and 1e9<=v[0]<=1e14 and all(_num(x) for x in v[1:5]):
+                raise ValueError('DELTA_RAW_SOURCE_SHAPE')
+            for x in v:walk(x,depth+1)
+        elif v is not None and type(v) not in (str,bool,int,float):
+            raise ValueError('DELTA_VALUE_SHAPE')
+    walk(value,0)
+
+
+def _same(a,b):
+    # JSON exact, incl. integer vs float and signed zero.
+    if type(a) is not type(b):return False
+    if type(a) is float:return _json_bytes(a)==_json_bytes(b)
+    if type(a) in (dict,list):return a==b and _json_bytes(a)==_json_bytes(b)
+    return a==b
+
+
+def make_model_book_delta(baseline_after,model_after,build_sha,anchor_runtime_sha,*,source_frame_sha256,nominal_asof):
+    """Bounded deterministic continuation; never a standalone order model.
+
+    Call after both actual native detached updates on the same sealed source.
+    Store the result only outside the primary book. No frame/book dump,
+    truncated operation list, root replacement, or assumed next-state hash.
+    """
+    unknown=dict(version=DELTA_VERSION,status=UNKNOWN,reason='DELTA_SOURCE_IDENTITY_UNKNOWN')
+    if not (_sha40(build_sha) and _sha40(anchor_runtime_sha) and type(source_frame_sha256) is str and len(source_frame_sha256)==64
+            and all(c in '0123456789abcdef' for c in source_frame_sha256) and type(nominal_asof) is int and nominal_asof>0):return unknown
+    try:
+        a=_normalized_book(baseline_after);b=_normalized_book(model_after)
+        ops=[]
+        def emit(op,path,**fields):
+            if op!='dict_order' or path:_check_path(path)
+            if len(ops)>=DELTA_MAX_OPS:raise ValueError('DELTA_OP_CAP')
+            for v in fields.values():_check_value(v)
+            if op=='dict_order':
+                for k in fields['keys']:
+                    _check_key(k)
+                    if not path:_check_root(k)
+            ops.append(dict(op=op,path=list(path),**fields))
+        def diff(x,y,path):
+            if _same(x,y):return
+            if len(path)>DELTA_MAX_DEPTH:raise ValueError('DELTA_PATH_DEPTH')
+            if type(x) is dict and type(y) is dict:
+                for k in x:
+                    if k not in y:emit('delete',path+[k])
+                for k in y:
+                    if k not in x:emit('set',path+[k],value=y[k])
+                    else:diff(x[k],y[k],path+[k])
+                projected=[k for k in x if k in y]+[k for k in y if k not in x]
+                if projected!=list(y):emit('dict_order',path,keys=list(y))
+            elif type(x) is list and type(y) is list:
+                if len(x)==len(y):
+                    for i,(u,v) in enumerate(zip(x,y)):diff(u,v,path+[i])
+                else:
+                    left=0;limit=min(len(x),len(y))
+                    while left<limit and _same(x[left],y[left]):left+=1
+                    right=0
+                    while right<limit-left and _same(x[len(x)-1-right],y[len(y)-1-right]):right+=1
+                    emit('splice',path,index=left,remove=len(x)-left-right,
+                         values=y[left:len(y)-right if right else len(y)])
+            else:
+                emit('set',path,value=y)
+        diff(a,b,[])
+        body=dict(version=DELTA_VERSION,status='READY_EXACT_MODEL_DELTA',
+                  build_sha=build_sha,anchor_runtime_sha=anchor_runtime_sha,source_frame_sha256=source_frame_sha256,nominal_asof=nominal_asof,
+                  baseline_book_sha256=_ordered_hash(a),model_book_sha256=_ordered_hash(b),
+                  op_count=len(ops),ops=ops)
+        result={**body,'delta_sha256':_ordered_hash(body)}
+        if len(_json_bytes(result))>DELTA_MAX_BYTES:raise ValueError('DELTA_BYTE_CAP')
+        # Never publish a delta which cannot reproduce the complete exact B.
+        check=restore_model_book_delta(a,result,build_sha,anchor_runtime_sha,source_frame_sha256=source_frame_sha256,nominal_asof=nominal_asof)
+        if check is None or _ordered_hash(check)!=body['model_book_sha256']:
+            raise ValueError('DELTA_RESTORE_MISMATCH')
+        return result
+    except (AttributeError,KeyError,TypeError,ValueError,OverflowError,ArithmeticError) as exc:
+        # Never serialize path, offending key, raw values or exception repr.
+        reason=str(exc) if str(exc) in _DELTA_SAFE_REASONS else 'DELTA_SOURCE_OR_CAP_UNKNOWN'
+        return {**unknown,'reason':reason}
+
+
+def restore_model_book_delta(baseline_prior,record,build_sha,anchor_runtime_sha,*,source_frame_sha256,nominal_asof):
+    """Return an owned exact B book, or None. No fallback to baseline."""
+    try:
+        keys={'version','status','build_sha','anchor_runtime_sha','source_frame_sha256','nominal_asof','baseline_book_sha256','model_book_sha256','op_count','ops','delta_sha256'}
+        if (type(record) is not dict or set(record)!=keys or record['version']!=DELTA_VERSION
+            or record['status']!='READY_EXACT_MODEL_DELTA' or not _sha40(build_sha) or not _sha40(anchor_runtime_sha)
+            or record['build_sha']!=build_sha or record['anchor_runtime_sha']!=anchor_runtime_sha
+            or type(source_frame_sha256) is not str or len(source_frame_sha256)!=64 or not all(c in '0123456789abcdef' for c in source_frame_sha256)
+            or type(nominal_asof) is not int or nominal_asof<=0 or record['source_frame_sha256']!=source_frame_sha256 or record['nominal_asof']!=nominal_asof
+            or len(_json_bytes(record))>DELTA_MAX_BYTES or type(record['ops']) is not list
+            or type(record['op_count']) is not int or record['op_count']!=len(record['ops']) or record['op_count']>DELTA_MAX_OPS):
+            return None
+        body={k:v for k,v in record.items() if k!='delta_sha256'}
+        if _ordered_hash(body)!=record['delta_sha256']:return None
+        model=_normalized_book(baseline_prior)
+        if _ordered_hash(model)!=record['baseline_book_sha256']:return None
+        def child(parent,key):
+            if type(parent) is dict and type(key) is str and key in parent:return parent[key]
+            if type(parent) is list and type(key) is int and 0<=key<len(parent):return parent[key]
+            raise ValueError('DELTA_PATH_UNKNOWN')
+        for op in record['ops']:
+            if type(op) is not dict:raise ValueError('DELTA_OP')
+            path=op.get('path');kind=op.get('op')
+            if kind!='dict_order' or path!=[]:_check_path(path)
+            if kind=='dict_order':
+                if set(op)!={'op','path','keys'} or type(op['keys']) is not list:raise ValueError('DELTA_DICT_ORDER')
+                node=model
+                for k in path:node=child(node,k)
+                keys=op['keys'];_check_value(keys)
+                for k in keys:
+                    _check_key(k)
+                    if not path:_check_root(k)
+                if type(node) is not dict or any(type(k) is not str for k in keys) or len(keys)!=len(node) or set(keys)!=set(node):raise ValueError('DELTA_DICT_ORDER')
+                if len(set(keys))!=len(keys):raise ValueError('DELTA_DICT_ORDER')
+                # Order-only operation; no root value replacement or new keys.
+                ordered={k:node[k] for k in keys};node.clear();node.update(ordered)
+            elif kind=='splice':
+                if set(op)!={'op','path','index','remove','values'}:raise ValueError('DELTA_OP')
+                node=model
+                for k in path:node=child(node,k)
+                i,n,v=op['index'],op['remove'],op['values']
+                if (type(node) is not list or type(i) is not int or type(n) is not int or i<0 or n<0
+                    or i>len(node) or i+n>len(node) or type(v) is not list):raise ValueError('DELTA_SPLICE')
+                _check_value(v);node[i:i+n]=deepcopy(v)
+            elif kind=='set':
+                if set(op)!={'op','path','value'}:raise ValueError('DELTA_OP')
+                node=model
+                for k in path[:-1]:node=child(node,k)
+                key=path[-1];v=op['value'];_check_value(v)
+                if type(node) is dict and type(key) is str:node[key]=deepcopy(v)
+                elif type(node) is list and type(key) is int and key<len(node):node[key]=deepcopy(v)
+                else:raise ValueError('DELTA_SET')
+            elif kind=='delete':
+                if set(op)!={'op','path'}:raise ValueError('DELTA_OP')
+                node=model
+                for k in path[:-1]:node=child(node,k)
+                key=path[-1]
+                if type(node) is not dict or type(key) is not str or key not in node:raise ValueError('DELTA_DELETE')
+                del node[key]
+            else:raise ValueError('DELTA_OP')
+        return model if _ordered_hash(model)==record['model_book_sha256'] else None
+    except (AttributeError,KeyError,TypeError,ValueError,OverflowError,ArithmeticError):
+        return None
+
+
+def recover_admission(placement_meta,prior_book):
+    """Recover exact original native admission from a still-active prior row.
+
+    Public journal stores only the original identity/witness digest and funded
+    scalars. No invented identity from a terminal history row, no new sizing,
+    no new mark lookup. Runner's current mutable stop/TP never replaces the
+    frozen original admission geometry.
+    """
+    try:
+        if (type(placement_meta) is not dict or type(prior_book) is not dict
+                or placement_meta.get('status') not in ('DETACHED_MODEL_PLACEMENT','EXACT_ACTUAL_PAPER_PLACEMENT')
+                or type(placement_meta.get('economics')) is not dict
+                or placement_meta.get('phase') not in ('PENDING_LIMIT','OPEN')):
+            return None
+        matches=[]
+        for a in p.positions(prior_book):
+            z=a.get('sizing')
+            if (type(z) is not dict or z.get('primary_leverage_witness_sha256')!=placement_meta.get('witness_sha256')
+                or not p._valid_primary_leverage_record(a,z)):continue
+            w=z['primary_leverage_witness'];c=w['candidate']
+            ident=_id(a);ident['tp']=c['tp']
+            if not _known_id(ident) or _digest(ident)!=placement_meta.get('identity_sha256'):continue
+            eco=placement_meta['economics']
+            fields=('portfolio_reserved_risk_usd','v168_net_tp_usd','v168_net_rr_usd',
+                    'v168_reserved_margin_usd','v168_leverage','position_usdt','risk_usd','contracts','contract_size','contract_step')
+            if set(eco)!=set(fields) or any(not _num(eco[k]) or eco[k]!=z.get(k) for k in fields):continue
+            if w.get('verified_ts')!=ident['placed_ts'] or w.get('funded_economics_policy')!=p.PRIMARY_FUNDED_ECONOMICS_POLICY:continue
+            if ident['order_type']=='LIMIT':
+                expiry=placement_meta.get('expires_ts');actual=a.get('expires_ts')
+                if (type(expiry) is not int or type(actual) is not int or
+                    not ident['placed_ts']<actual<=expiry or placement_meta['phase']!='PENDING_LIMIT'):continue
+            elif placement_meta['phase']!='OPEN':continue
+            if a.get('phase') not in ('PENDING_LIMIT','OPEN'):continue
+            matches.append(dict(version=VERSION,status='NATIVE_PLACEMENT_OBSERVED',reason=None,
+                identity=ident,identity_sha256=placement_meta['identity_sha256'],witness_sha256=placement_meta['witness_sha256'],
+                economics=deepcopy(eco),expires_ts=placement_meta.get('expires_ts'),phase=placement_meta['phase'],
+                opened_ts=ident['placed_ts'] if ident['order_type']=='MARKET' else None,
+                individually_observed_gates=False,execution_confirmed=False,
+                current_model_tp=a.get('tp'),current_model_stop=a.get('stop')))
+        return matches[0] if len(matches)==1 else None
+    except (AttributeError,KeyError,TypeError,ValueError,OverflowError,ArithmeticError):
+        return None
