@@ -106,6 +106,42 @@ class PrimaryFinalDepthTests(unittest.TestCase):
         self.assertEqual(self.book['consumed_signals'],consumed)
         self.assertEqual(self.book['admissions'],1)
 
+    def test_native_update_default_routes_final_pool_to_actual_wall_gate(self):
+        # Seed one structurally approved synthetic contender at the genuine
+        # final eligible pool boundary. Keep actual p.update wiring, native
+        # ranking, size/CatA/floor and scanner creation guard unmocked.
+        import alfa_runtime as runtime
+        with patch.dict(os.environ),patch('time.time',return_value=self.now/1000),patch('time.time_ns',return_value=(self.now+1)*1000000):
+            runtime._paper_environment()
+            os.environ['ALFA_PAPER_CAT_A_GUARDS']='false'
+            os.environ.pop('GITHUB_RUN_ID',None)
+            state=sc.run_scan(fetcher=stock.fixture,now_ms=self.now,memory={},apply_locks=False,primary_profit=True)
+            inputs=state.pop('_v164_inputs');flow=state.pop('_v164_flow')
+            candidate=self.candidate('LIMIT')
+            flow[candidate['symbol']]=self.snapshot()
+            original=p.admit_ranked
+            calls=[]
+            def seed(sc_,book,eligible,now,diag,cancels,replaceable=None,final_rejections=None,**kw):
+                self.assertIs(kw.get('primary_depth_required'),True)
+                self.assertEqual(kw['primary_depth_snapshots'][candidate['symbol']],self.snapshot())
+                calls.append(now)
+                # Exactly one fixture nomination is used; this does not
+                # assert profitability or the natural detector's eligibility.
+                eligible.clear();eligible.append(candidate)
+                return original(sc_,book,eligible,now,diag,cancels,replaceable,final_rejections,**kw)
+            with patch.object(p,'admit_ranked',side_effect=seed):
+                result=p.update(sc,self.book,state,inputs,allow_new=True,flow=flow)
+            self.assertEqual(calls,[self.now])
+            self.assertFalse(p.positions(self.book))
+            report=result['primary_depth_final_gate']
+            self.assertEqual(report['attempts'],1)
+            self.assertEqual(report['counts'],{'PASS':0,'STALE':1,'UNKNOWN':0})
+            self.assertEqual(report['records'][0]['reason'],dg.STALE)
+            self.assertEqual(report['records'][0]['age_ms'],2001)
+            self.assertEqual(report['records'][0]['checked_ms'],self.now+1)
+            self.assertEqual(report['records'][0]['variant_sha256'],dg.variant_id(candidate))
+            self.assertEqual(result['admissions'],0)
+
 
 if __name__=='__main__':
     unittest.main()
