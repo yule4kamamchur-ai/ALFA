@@ -30,6 +30,9 @@ def generated_series():
     h1=bars(30,3600000,h1bar)
     h1[-8]=sc.Bar(h1[-8].ts,.5880,.5940,.5814,.5908,1000.)
     h1[-18]=sc.Bar(h1[-18].ts,.5780,.6380,.5750,.5800,1000.)
+    # Separate generated structural high within the native BASE band; retain
+    # the more distant structural high as an EXT rejection test.
+    h1[-13]=sc.Bar(h1[-13].ts,.5840,.6310,.5810,.5850,1000.)
     h4=bars(20,14400000,lambda i:(.5850,.6200,.5600,.5900))
     h4[-8]=sc.Bar(h4[-8].ts,.5850,.6380,.5600,.5900,1000.)
     return m1,m5,m15,h1,h4
@@ -89,6 +92,26 @@ class DetectorContinuationRetestOff(unittest.TestCase):
         self.assertEqual(dna.detector_continuation_retest_proposal(sc,c,(self.series[0]+[future],*self.series[1:]),[],NOW,base=self.base,consumed={},spec=self.spec),result)
         self.assertEqual(dna.detector_continuation_retest_proposal(sc,c,(self.series[0],self.series[1],self.series[2],[],self.series[4]),[],NOW,base=self.base,consumed={},spec=self.spec)['status'],'HOLD_NATIVE_H1_UNKNOWN')
 
+    def test_short_mirror_and_consumed_gap_fail_closed(self):
+        # Mirror generated inputs, not market history. Exact native detector
+        # must independently confirm the SHORT retest before any proposal.
+        def mirror(b):
+            return sc.Bar(b.ts,round(1.2-b.open,7),round(1.2-b.low,7),round(1.2-b.high,7),round(1.2-b.close,7),b.volume)
+        series=tuple([mirror(b) for b in rows] for rows in self.series)
+        base={**self.base,'bid':.6030,'ask':.6031,'price':.6030}
+        rows,reasons,_=early.select(sc,base,{},NOW,m1=series[0],m5=series[1],m15=series[2],h1=series[3],spec=self.spec)
+        hits=[r for r in rows if r['setup']==early.CONTINUATION and r['side']==-1 and r['order_type']=='LIMIT']
+        self.assertEqual(len(hits),1,reasons)
+        raw=hits[0];c={**raw,'v167_route':raw['setup']}
+        out=dna.detector_continuation_retest_proposal(sc,c,series,[],NOW,base=base,consumed={},spec=self.spec)
+        self.assertEqual(out['status'],'NATIVE_ORIGIN_CANDIDATE_ONLY',out)
+        self.assertEqual(out['additional'][0]['entry'],raw['entry'])
+        self.assertGreaterEqual(out['additional'][0]['stop'],raw['structural_stop'])
+        consumed={raw['signal_event_key']:NOW}
+        self.assertEqual(dna.detector_continuation_retest_proposal(sc,c,series,[],NOW,base=base,consumed=consumed,spec=self.spec)['status'],'HOLD_NATIVE_DETECTOR_NOT_CONFIRMED')
+        broken=(series[0][:-1],*series[1:])
+        self.assertEqual(dna.detector_continuation_retest_proposal(sc,c,broken,[],NOW,base=base,consumed={},spec=self.spec)['status'],'HOLD_NATIVE_DETECTOR_NOT_CONFIRMED')
+
     def test_native_generated_alternative_economics_and_gate_pipeline(self):
         with patch('time.time',return_value=NOW/1000),patch('time.time_ns',return_value=(NOW+100)*1000000):
             calls=[]
@@ -116,12 +139,12 @@ class DetectorContinuationRetestOff(unittest.TestCase):
         def target(c,series,now,zones=()):
             out=native_targets(c,series,now,zones)
             if c.get('v167_route')==early.CONTINUATION and (c.get('v171_entry') or {}).get('kind')=='ORIGIN_RETEST':
-                targets.extend((v['entry'],v['stop'],v['tp']) for v in out)
+                targets.extend((v['entry'],v['stop'],v['tp'],v.get('primary_target_origin')) for v in out)
             return out
         def size(c,book,cap=None,**kw):
             out=native_size(c,book,cap,**kw)
             if c.get('v167_route')==early.CONTINUATION and (c.get('v171_entry') or {}).get('kind')=='ORIGIN_RETEST' and not kw.get('research'):
-                funded.append((c.get('entry'),c.get('stop'),c.get('tp'),c.get('limit_ttl_min'),p._primary_funded_preview_money_ok(c,out),out))
+                funded.append((c.get('entry'),c.get('stop'),c.get('tp'),c.get('limit_ttl_min'),p._primary_funded_preview_money_ok(c,out),out,c.get('alpha_execution_reason'),c.get('primary_target_origin')))
             return out
         results=[];before_calls=len(calls)
         for proposed in (False,True):
@@ -132,10 +155,12 @@ class DetectorContinuationRetestOff(unittest.TestCase):
         self.assertEqual(len(calls),before_calls)
         self.assertTrue(any(v['additional'] for v in seen),seen)
         self.assertTrue(targets,targets)
+        self.assertTrue(any(v[3] in ('NATIVE_BASE','NATIVE_DETECTOR') for v in targets),targets)
         self.assertTrue(funded,funded)
-        passed=[row for row in funded if row[4] and row[5]]
-        self.assertTrue(passed,[(r[:5],None if r[5] is None else (r[5].get('v168_net_tp_usd'),r[5].get('portfolio_reserved_risk_usd'))) for r in funded])
-        for e,sl,tp,ttl,ok,z in passed:
+        passed=[row for row in funded if row[4] and row[5] and row[7] in ('NATIVE_BASE','NATIVE_DETECTOR')]
+        self.assertTrue(passed,[(r[:5],r[6:],None if r[5] is None else (r[5].get('v168_net_tp_usd'),r[5].get('portfolio_reserved_risk_usd'))) for r in funded])
+        for e,sl,tp,ttl,ok,z,reason,origin in passed:
+            self.assertIn(origin,('NATIVE_BASE','NATIVE_DETECTOR'))
             self.assertGreaterEqual((tp-e)/(e-sl),2-1e-9)
             self.assertGreaterEqual(z['v168_net_tp_usd'],10)
             self.assertLessEqual(z['portfolio_reserved_risk_usd'],7.5+1e-8)
@@ -148,7 +173,7 @@ class DetectorContinuationRetestOff(unittest.TestCase):
                 self.assertLessEqual(active['sizing']['portfolio_reserved_risk_usd'],7.5+1e-7)
                 self.assertLessEqual(active['expires_ts']-active['placed_ts'],900000)
         print('CONTINUATION_RETEST_GENERATED_NATIVE_TARGETS',targets)
-        print('CONTINUATION_RETEST_GENERATED_FUNDED_PREVIEW',[(r[:5],None if r[5] is None else (r[5]['v168_net_tp_usd'],r[5]['portfolio_reserved_risk_usd'])) for r in funded])
+        print('CONTINUATION_RETEST_GENERATED_FUNDED_PREVIEW',[(r[:5],r[6:],None if r[5] is None else (r[5]['v168_net_tp_usd'],r[5]['portfolio_reserved_risk_usd'])) for r in funded])
         print('CONTINUATION_RETEST_GENERATED_NATIVE_ADMISSIONS',[x[1]['admissions'] for x in results])
 
 if __name__=='__main__':unittest.main()
