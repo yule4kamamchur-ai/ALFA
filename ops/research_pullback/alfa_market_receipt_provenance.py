@@ -1,0 +1,388 @@
+"""Private, passive actual MEXC kline receipt clocks; default OFF.
+No network, disk, account state, order calls, or public-state mutation.
+Receipt means native fetcher returned decoded payload, not socket arrival.
+No theoretical close-time timestamp is ever substituted for known time.
+"""
+from contextlib import contextmanager
+from contextvars import ContextVar
+from threading import Lock
+from urllib.parse import urlsplit, parse_qs
+import hashlib
+import json
+import math
+import re
+import time
+
+VERSION = "ALFA_PRIVATE_MARKET_RECEIPTS_V1"
+STEPS = {"Min1": 60000, "Min5": 300000, "Min15": 900000,
+         "Min60": 3600000, "Hour4": 14400000}
+CAPS = {"Min1": 120, "Min5": 100, "Min15": 100, "Min60": 100, "Hour4": 50}
+_SCOPE = ContextVar("alfa_market_receipts", default=None)
+MAX_RECORDS = 30000
+MAX_BYTES = 6 * 1024 * 1024
+
+def encoded(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+def sha(value):
+    return hashlib.sha256(encoded(value)).hexdigest()
+
+def _now():
+    return (time.time_ns() // 1000000, time.monotonic_ns())
+
+def _clock(value):
+    if (type(value) not in (tuple,list) or len(value) != 2 or
+        any(type(x) is not int or x <= 0 for x in value) or
+        not 10**12 <= value[0] < 10**13):
+        raise ValueError("INVALID_ACTUAL_CLOCK")
+    return list(value)
+
+def _ordered(before, after):
+    return before[0] <= after[0] and before[1] <= after[1]
+
+def bar_tuple(bar):
+    values = [bar.ts, float(bar.open), float(bar.high), float(bar.low),
+              float(bar.close), float(bar.volume)]
+    if (type(values[0]) is not int or values[0] <= 0 or
+        not all(math.isfinite(v) for v in values[1:]) or
+        not 0 < values[3] <= min(values[1],values[4]) <= max(values[1],values[4]) <= values[2] or values[5] < 0):
+        raise ValueError("INVALID_BAR")
+    return values
+
+def _source(url, symbol, tf):
+    if not re.fullmatch(r"[A-Z0-9]+_USDT", symbol) or tf not in STEPS:
+        raise ValueError("INVALID_SOURCE")
+    u = urlsplit(url)
+    q = parse_qs(u.query, strict_parsing=True)
+    if (u.scheme != "https" or u.netloc != "api.mexc.com" or u.fragment or
+        u.path != "/api/v1/contract/kline/" + symbol or
+        set(q) != {"interval","start","end"} or any(len(x)!=1 for x in q.values()) or
+        q["interval"] != [tf] or not all(x.isascii() and x.isdecimal() for x in (q["start"][0],q["end"][0]))):
+        raise ValueError("UNVERIFIED_MEXC_ROUTE")
+    start, end = int(q["start"][0]), int(q["end"][0])
+    if not 0 < start < end:
+        raise ValueError("INVALID_REQUEST_WINDOW")
+    return start, end
+
+def _native_timestamp(raw):
+    # The public parser truncates floats and accepts booleans. Neither is an
+    # unambiguous exchange timestamp; receipt provenance is deliberately stricter.
+    if type(raw) is str:
+        if not re.fullmatch(r"[1-9][0-9]{0,12}", raw):
+            raise ValueError("AMBIGUOUS_RAW_TIMESTAMP")
+        raw = int(raw)
+    if type(raw) is not int or raw <= 0:
+        raise ValueError("AMBIGUOUS_RAW_TIMESTAMP")
+    ts = raw * 1000 if raw < 10**10 else raw
+    if not 10**12 <= ts < 10**13:
+        raise ValueError("AMBIGUOUS_RAW_TIMESTAMP")
+    return ts
+
+def _native_number(raw):
+    if type(raw) is str:
+        if len(raw) > 80 or not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?",raw):
+            raise ValueError("AMBIGUOUS_RAW_NUMBER")
+    elif type(raw) not in (int,float):
+        raise ValueError("AMBIGUOUS_RAW_NUMBER")
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError("AMBIGUOUS_RAW_NUMBER")
+    return value
+
+def _bind_raw_rows(payload, tf, cutoff, rows):
+    """Prove each consumed parser bar has exactly one valid raw source row.
+    This validator only affects private evidence. Do not repair or reinterpret
+    native parser input, including its treatment of malformed/duplicate rows.
+    """
+    data = payload.get("data")
+    if type(data) is not dict:
+        raise ValueError("RAW_KLINE_SCHEMA")
+    arrays = [data.get(k) for k in ("time","open","high","low","close","vol")]
+    if any(type(a) is not list for a in arrays):
+        raise ValueError("RAW_KLINE_SCHEMA")
+    lengths = {len(a) for a in arrays}
+    if len(lengths)!=1 or len(arrays[0])>MAX_RECORDS:
+        raise ValueError("RAW_KLINE_ARRAY_LENGTH")
+    step = STEPS[tf]
+    expected = {}
+    seen = set()
+    for t,o,h,l,c,v in zip(*arrays):
+        ts = _native_timestamp(t)
+        if ts % step or ts in seen:
+            raise ValueError("RAW_KLINE_DUPLICATE_OR_UNALIGNED")
+        seen.add(ts)
+        o,h,l,c,v = map(_native_number,(o,h,l,c,v))
+        if not 0 < l <= min(o,c) <= max(o,c) <= h or v < 0:
+            raise ValueError("RAW_KLINE_GEOMETRY_OR_VOLUME")
+        if ts+step <= cutoff:
+            # Normalize signed zero exactly as the native max(0.0,v), never
+            # turn a negative volume or missing raw field into a known zero.
+            expected[ts] = [ts,o,h,l,c,max(0.0,v)]
+    if [sha(bar_tuple(b)) for b in rows] != [sha(expected[t]) for t in sorted(expected)]:
+        raise ValueError("RAW_PARSED_MISMATCH")
+
+def _safe(observer, action, *args):
+    if observer is None:
+        return None
+    try:
+        return action(*args)
+    except Exception:
+        observer.failed = True
+        return None
+
+def current():
+    return _SCOPE.get()
+
+@contextmanager
+def capture(build, run, *, clock=_now):
+    obs = Observer(build, run, clock)
+    token = _SCOPE.set(obs)
+    try:
+        yield obs
+    finally:
+        _SCOPE.reset(token)
+
+def stamp(observer):
+    if observer is not None:
+        return _safe(observer, lambda: _clock(observer.clock()))
+    return None
+
+def batch(observer, symbol, tf, url, cutoff, payload, rows, receive, known):
+    if observer is not None:
+        _safe(observer, observer.batch, symbol, tf, url, cutoff, payload, rows, receive, known)
+
+def derived(observer, symbol, src, dst, children, rows, known):
+    if observer is not None:
+        _safe(observer, observer.derived, symbol, src, dst, children, rows, known)
+
+def selected(observer, data):
+    if observer is not None:
+        _safe(observer, observer.selected, data)
+
+def context_frame(symbol, bars, cutoff, frame):
+    obs = current()
+    if obs is not None:
+        known = stamp(obs)
+        _safe(obs, obs.context_frame, symbol, bars, cutoff, frame, known)
+
+def target(audit, candidate):
+    obs = current()
+    if obs is not None:
+        known = stamp(obs)
+        _safe(obs, obs.target, audit, candidate, known)
+
+class Observer:
+    def __init__(self, build, run, clock):
+        if not re.fullmatch(r"[a-f0-9]{40}", build) or type(run) is not int or run <= 0:
+            raise ValueError("INVALID_IDENTITY")
+        self.build, self.run, self.clock = build, run, clock
+        self.capture_started = _clock(clock())
+        self.lock = Lock()
+        self.failed = False
+        self.done = False
+        self.batches = {}
+        self.records = {}
+        self.refs = {}
+        self.selection = None
+        self.contexts = {}
+        self.targets = {}
+    def _add(self, symbol, tf, bar, evidence):
+        values = bar_tuple(bar)
+        if values[0] % STEPS[tf] or len(self.records) >= MAX_RECORDS or id(bar) in self.refs:
+            raise ValueError("BAR_IDENTITY")
+        item = dict(symbol=symbol, tf=tf, open_ms=values[0], bar_sha256=sha(values), **evidence)
+        rid = sha(item)
+        self.records[rid] = item
+        self.refs[id(bar)] = (bar, rid)
+        return rid
+    def batch(self, symbol, tf, url, cutoff, payload, rows, receive, known):
+        receive, known = _clock(receive), _clock(known)
+        if not (_ordered(self.capture_started, receive) and _ordered(receive, known)):
+            raise ValueError("CLOCK_REVERSED")
+        start, end = _source(url, symbol, tf)
+        if type(cutoff) is not int or cutoff // 1000 != end or cutoff > receive[0] or type(payload) is not dict:
+            raise ValueError("REQUEST_BINDING")
+        # Successful native decoded payload only; omit nonconforming responses.
+        if payload.get("success") is not True or type(payload.get("code")) is not int or payload["code"] != 0:
+            return
+        _bind_raw_rows(payload,tf,cutoff,rows)
+        hashes = [sha(bar_tuple(b)) for b in rows]
+        if any(b.ts + STEPS[tf] > cutoff or b.ts < start*1000 or b.ts + STEPS[tf] > receive[0] for b in rows):
+            raise ValueError("CLOSED_BAR_BINDING")
+        rec = dict(symbol=symbol, tf=tf, venue="MEXC_FUTURES_REST", request_sha256=sha(url),
+                   start_sec=start, end_sec=end, native_cutoff_ms=cutoff,
+                   decoded_payload_sha256=sha(payload), parsed_bar_hashes_sha256=sha(hashes),
+                   parsed_count=len(hashes), receive=receive, known=known)
+        bid = sha(rec)
+        with self.lock:
+            if self.done or bid in self.batches:
+                raise ValueError("DUPLICATE_BATCH")
+            self.batches[bid] = rec
+            for b in rows:
+                self._add(symbol, tf, b, dict(batch_id=bid, child_ids=[], known=known))
+    def derived(self, symbol, src, dst, children, rows, known):
+        known = _clock(known)
+        step, span = STEPS[src], STEPS[dst]
+        by = {b.ts:b for b in children}
+        if len(by) != len(children) or span <= step or span % step:
+            raise ValueError("DERIVED_INTERVAL")
+        with self.lock:
+            for bar in rows:
+                parts = [by.get(t) for t in range(bar.ts, bar.ts+span, step)]
+                refs = [self.refs.get(id(part)) for part in parts]
+                # Unproven children remain UNKNOWN, never gain a derived clock.
+                if any(x is None for x in refs):
+                    continue
+                ids = [x[1] for x in refs]
+                recs = [self.records[i] for i in ids]
+                if any(r["symbol"] != symbol or r["tf"] != src or not _ordered(r["known"], known)
+                       for r in recs):
+                    raise ValueError("DERIVED_CLOCK")
+                expected = [bar.ts, parts[0].open, max(p.high for p in parts),
+                            min(p.low for p in parts), parts[-1].close, sum(p.volume for p in parts)]
+                if bar_tuple(bar) != expected or bar.ts + span > known[0]:
+                    raise ValueError("DERIVED_GEOMETRY")
+                self._add(symbol,dst,bar,dict(batch_id=None,child_ids=ids,known=known))
+    def selected(self, data):
+        # Native final rows after retry/refresh; object binding prevents a refresh
+        # from inheriting an older timestamp even if its OHLCV is identical.
+        if self.selection is not None:
+            raise ValueError("MULTIPLE_NATIVE_SCANS")
+        self.selection = {}
+        for (sym,tf),rows in data.items():
+            if tf not in STEPS:
+                continue
+            for bar in rows:
+                key = (sym,tf,bar.ts,sha(bar_tuple(bar)))
+                ref = self.refs.get(id(bar))
+                rid = ref[1] if ref is not None else None
+                if key in self.selection:
+                    raise ValueError("DUPLICATE_SELECTION")
+                if rid is not None and (self.records[rid]["symbol"],self.records[rid]["tf"]) != (sym,tf):
+                    raise ValueError("SELECTION_SOURCE")
+                self.selection[key] = rid
+    def _match(self, sym, tf, bar):
+        if self.selection is None:
+            return None
+        return self.selection.get((sym,tf,bar.ts,sha(bar_tuple(bar))))
+    def context_frame(self, symbol, bars, cutoff, frame, known):
+        known = _clock(known)
+        if symbol in self.contexts:
+            raise ValueError("DUPLICATE_CONTEXT")
+        if type(frame) is not dict or frame.get("status") != "OBSERVED":
+            self.contexts[symbol] = dict(status="UNKNOWN", theoretical_asof=None, computed=known, known=None, input_ids=[], frame_sha256=None)
+            return
+        # Exact window used by native market_frame (H1 derived from M15).
+        step, hour = STEPS["Min15"], STEPS["Min60"]
+        end = cutoff // step * step
+        anchor = end - 3*step
+        start = min(anchor//hour*hour - 4*hour, anchor - 9*step)
+        by = {b.ts:b for b in bars if start <= b.ts < end}
+        ids = [self._match(symbol,"Min15",by[t]) if t in by else None for t in range(start,end,step)]
+        if frame.get("asof") != end or None in ids or any(not _ordered(self.records[r]["known"],known) for r in ids):
+            self.contexts[symbol] = dict(status="UNKNOWN", theoretical_asof=frame.get("asof"), computed=known, known=None, input_ids=ids, frame_sha256=sha(frame))
+            return
+        self.contexts[symbol] = dict(status="OBSERVED", theoretical_asof=end, computed=known, known=known, input_ids=ids, frame_sha256=sha(frame))
+    def target(self, audit, candidate, known):
+        known = _clock(known)
+        if audit.private is None or not audit.targets or audit.targets[-1][1] is not candidate:
+            return
+        sid = candidate.get("symbol")
+        if type(sid) is not str or not re.fullmatch(r"[A-Z0-9]+_USDT",sid):
+            raise ValueError("TARGET_IDENTITY")
+        tid = f"{audit.now}:{sid}:target:{len(audit.targets)}"
+        if tid in self.targets or len(self.targets) >= 10000:
+            raise ValueError("DUPLICATE_TARGET")
+        # Target assembled before admission, not exchange execution nor final decision time.
+        self.targets[tid] = dict(symbol=sid, target_known=known)
+    def seal(self, feed, primary_state):
+        if self.done:
+            return None
+        self.done = True
+        if (self.failed or self.selection is None or len(feed)!=1 or
+            primary_state.get("health",{}).get("run_id")!=str(self.run)):
+            return None
+        _,state,_,_=feed[0]
+        finished = _clock(self.clock())
+        if (not _ordered(self.capture_started, finished) or
+            state["updated_ts"] != primary_state["updated_ts"] or
+            state.get("health",{}).get("run_id")!=str(self.run) or
+            state.get("health",{}).get("run_attempt")!="1" or
+            primary_state.get("health",{}).get("run_attempt")!="1" or
+            primary_state.get("alfa_runtime",{}).get("mode")!="PAPER" or
+            primary_state.get("alfa_runtime",{}).get("project")!="ALFA"):
+
+            return None
+        series, used = {}, set()
+        # Bind actual frame (not public truncation) by exact normalized bar tuple.
+        from types import SimpleNamespace
+        for row in state["instruments"]:
+            sym = row["symbol"]
+            series[sym] = {}
+            potential = row.get("_potential_series") or {}
+            for tf,cap in CAPS.items():
+                bars = potential.get(tf)
+                if type(bars) is not list:
+                    continue
+                entries = []
+                for raw in bars[-cap:]:
+                    # Unlike native fallback, missing volume cannot become zero.
+                    if type(raw.get("v")) not in (int,float):
+                        entries.append(dict(open_ms=raw["t"]*1000, bar_sha256=None, receipt_id=None))
+                        continue
+                    b = SimpleNamespace(ts=raw["t"]*1000,open=raw["o"],high=raw["h"],low=raw["l"],close=raw["c"],volume=raw["v"])
+                    rid = self._match(sym,tf,b)
+                    entries.append(dict(open_ms=b.ts,bar_sha256=sha(bar_tuple(b)),receipt_id=rid))
+                    if rid: used.add(rid)
+                series[sym][tf] = entries
+        for ctx in self.contexts.values():
+            used.update(x for x in ctx["input_ids"] if x)
+        records = {}
+        while used:
+            rid = used.pop()
+            if rid in records:
+                continue
+            records[rid] = self.records[rid]
+            used.update(records[rid]["child_ids"])
+        batches = {r["batch_id"]:self.batches[r["batch_id"]] for r in records.values() if r["batch_id"]}
+        clocks = [r["known"] for r in records.values()] + [r["receive"] for r in batches.values()] + [r["computed"] for r in self.contexts.values()] + [r["target_known"] for r in self.targets.values()]
+        if any(not (_ordered(self.capture_started,c) and _ordered(c,finished)) for c in clocks):
+            return None
+        obj = dict(version=VERSION,source_build=self.build,source_run=self.run,
+                   capture_started=self.capture_started,capture_finished=finished,
+                   native_asof=state["updated_ts"],clock_semantics="DECODE_RETURN_AND_PARSE_COMPLETE",
+                   series=series,records=records,batches=batches,contexts=self.contexts,targets=self.targets)
+        if len(encoded(obj)) > MAX_BYTES:
+            return None
+        return obj
+
+class PrivateStageWitness:
+    """Optional host adapter: annotate only the existing private stage.
+    Preserve the legacy per-symbol ticker entries; new schema explicitly names
+    the bar receipt envelope. No private data enters primary state or log.
+    """
+    def __init__(self, observer, ticker_witness=None):
+        self.observer = observer
+        self.ticker_witness = ticker_witness
+    def annotate(self, feed, state):
+        try:
+            ticker = self.ticker_witness.annotate(feed,state) if self.ticker_witness else {}
+        except Exception:
+            ticker = {}
+        receipt = _safe(self.observer,self.observer.seal,feed,state)
+        return {**ticker, "bar_receipts_v1":receipt}
+
+def capture_stage(capture_one, runner, args, kwargs, ident, *, ticker_witness=None, **capture_options):
+    """Explicit private integration adapter; not called by default or any scheduler.
+    The caller still owns exact source authentication/allowlist and custody.
+    Never retry a primary runner if it has been called.
+    """
+    try:
+        ctx = capture(ident["build"], ident["run"])
+        obs = ctx.__enter__()
+    except Exception:
+        return capture_one(runner,args,kwargs,ident,market_witness=ticker_witness,**capture_options)
+    try:
+        return capture_one(runner,args,kwargs,ident,market_witness=PrivateStageWitness(obs,ticker_witness),**capture_options)
+    finally:
+        ctx.__exit__(None,None,None)
