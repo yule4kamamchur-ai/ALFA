@@ -89,11 +89,54 @@ def _pivots(rows,side,step,depth=2):
         if any(side*((x.low if side==1 else x.high)-level)<0 for x in rows[i+depth+1:]):continue
         yield level,b.ts+step*(depth+1)
 
-def displaced(c,series,zones,now):
+def ttl_reach_budget(five, side, atr_m5, now, ttl_seconds):
+    """Conditional offline screen only; not an executable fill probability.
+
+    ttl_seconds must be the observed native final LIMIT expiry interval for
+    this candidate, never the preliminary DNA 45m or an assumed default.
+    Use only complete M5 windows no longer than TTL; UNKNOWN is not a veto.
+    """
+    unknown=dict(status='UNKNOWN',budget=None,windows=0,window_seconds=None)
+    if (type(side) is not int or side not in (-1,1) or
+            type(now) is not int or type(ttl_seconds) is not int or
+            not 300<=ttl_seconds<=5400 or
+            not isinstance(atr_m5,(int,float)) or isinstance(atr_m5,bool) or
+            not math.isfinite(atr_m5) or atr_m5<=0):
+        return unknown
+    horizon=ttl_seconds//300
+    rows=list(five[-30:])
+    if len(rows)<horizon+4 or not rows:
+        return unknown
+    for row in rows:
+        try:
+            if type(row.ts) is not int or row.ts+300000>now:
+                return unknown
+            o,h,l,cl=(row.open,row.high,row.low,row.close)
+            if not all(type(v) in (int,float) and math.isfinite(v) and v>0 for v in (o,h,l,cl)) or not l<=min(o,cl)<=max(o,cl)<=h:
+                return unknown
+        except (AttributeError,TypeError):
+            return unknown
+    if not contiguous(rows,300000,len(rows)) or not 0<=now-rows[-1].ts-300000<300000:
+        return unknown
+    excursions=[]
+    for i in range(len(rows)-horizon+1):
+        w=rows[i:i+horizon]
+        ref=w[0].open
+        excursions.append(max(0.,ref-min(b.low for b in w)) if side==1 else max(0.,max(b.high for b in w)-ref))
+    if len(excursions)<4:return unknown
+    excursions.sort()
+    budget=min(4.*atr_m5,excursions[int(.75*(len(excursions)-1))])
+    return dict(status='CONDITIONAL_HISTORICAL_SCREEN',budget=budget,windows=len(excursions),window_seconds=horizon*300)
+
+
+def displaced(c,series,zones,now,*,reachability_research=None):
     """Rest behind confirmed M5 liquidity or a live OB distal edge. H1 stop
     must be beyond a confirmed, unbroken swing in the requested 1.2--3.0% band.
     No invented H1 anchor or widening just to meet a dollar risk target.
     """
+    if reachability_research is not None:
+        if not isinstance(reachability_research,dict):raise TypeError('research receipt required')
+        reachability_research.update(status='NOT_EVALUATED',budget=None,windows=0,window_seconds=None,screened=0,native_valid_examined=0)
     s=int(c['side']);tick=float(c['tick']);bid=float(c['bid']);ask=float(c['ask'])
     five=complete(series[1],300000,now);hour=complete(series[3],3600000,now)
     if not contiguous(five,300000,16) or len(hour)<12 or not contiguous(hour,3600000,12) or now-hour[-1].ts-3600000>=3600000:return [],'V171_H1_STRUCTURE_UNAVAILABLE'
@@ -121,6 +164,12 @@ def displaced(c,series,zones,now):
         for z in zones:
             if z.get('kind')=='ORDER_BLOCK' and z.get('side')==s and z.get('known',now+1)<=now:
                 levels.append((z['low'] if s==1 else z['high'],z['low'] if s==1 else z['high'],z['known'],'OB_DISTAL'))
+    # No environment switch or native call-site: explicit OFF research API.
+    # Caller supplies observed final TTL from the frozen native decision.
+    screen=None;screened=0
+    if reachability_research is not None:
+        screen=ttl_reach_budget(five,s,a,now,reachability_research.get('ttl_seconds'))
+        reachability_research.update(screen,screened=0,native_valid_examined=0)
     anchors=list(_pivots(hour[-96:],s,3600000));out=[];seen=set()
     for price,level,known,kind in sorted(levels,key=lambda x:abs(quote-x[0])):
         e=directional_round(price,tick,-s)
@@ -137,8 +186,18 @@ def displaced(c,series,zones,now):
         if ask-bid>.20*d:continue
         # The old target is not evidence for the new geometry. Search anew.
         r=rates(c['symbol'],'LIMIT');x={**c,**r,'entry':e,'stop':stop,'risk':d,'tp':e+s*d,'target_kind':'SMC_PLACEHOLDER','order_type':'LIMIT','maker_pullback':True,'alpha_limit_strict':True,'limit_ttl_min':45,'fee_rate':(r['entry_fee_rate']+r['exit_fee_rate'])/2,'slippage_rate':(r['entry_slip_rate']+r['exit_slip_rate'])/2,'spread_cost_rate':.0004+(ask-bid)/(2*e),'signal_id':str(c['signal_id'])+':DNA:'+str(e),'v171_entry':{'kind':kind,'level':level,'known':known,'h1_anchor':anchor,'h1_known':anchor_known,'offset_atr':.65 if kind=='M5_SWEEP_PROXY' else None},'v1684_entry_optimizer':True,'structural_anchor':anchor}
+        if screen is not None:
+            reachability_research['native_valid_examined']+=1
+            executable_quote=ask if s==1 else bid
+            distance=s*(executable_quote-e)
+            if screen['status']=='CONDITIONAL_HISTORICAL_SCREEN' and distance>screen['budget']+1e-12:
+                screened+=1
+                reachability_research['screened']=screened
+                seen.add(e);continue
         seen.add(e);out.append(x)
         if len(out)>=2:break
+    if not out and screened:
+        return [],'V171_REACHABILITY_RESEARCH_SCREENED'
     return out,'V171_NO_DISPLACED_STRUCTURE' if not out else 'V171_DISPLACED_LIMIT'
 
 def market_variant_reason(c,series,now):
