@@ -1845,6 +1845,21 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                         funded_pre_cap.record_funding(dna_source_ref['raw_id'],c,book,candidate_book,cap,replaceable,now,prepared_candidate_sha256=dna_source_ref['prepared_candidate_sha256'])
                 entry_variants,why=dna.displaced(c,series,smc_zones,now)
                 market,mkt_why=dna.market_variant_reason(c,series,now)
+                # Native detector-owned LIMIT alternative only. The frozen
+                # generic pre-cap seam above is unchanged; never replace its
+                # baseline, reuse the private B scope, or bypass final gates.
+                if (name==early.CONTINUATION and c.get('order_type')=='LIMIT'
+                        and any(rawc is r for r in early_new)
+                        and _primary_budget_enabled() and cat_a.guards_enabled()
+                        and dna.detector_continuation_retest_enabled()
+                        and replaceable is None and not book.get(slot(sym)+'_active')):
+                    proposal=dna.detector_continuation_retest_proposal(sc,c,series,smc_zones,now,
+                        base=base,consumed=book['consumed_signals'],spec=specs[sym])
+                    if (proposal['status']=='NATIVE_ORIGIN_CANDIDATE_ONLY'
+                            and proposal['baseline']==entry_variants and proposal['baseline_reason']==why):
+                        entry_variants=entry_variants+[{**x,'v178_context':{
+                            **(x.get('v178_context') or {}),'entry_model':dna.CONTINUATION_RETEST_MODEL}}
+                            for x in proposal['additional']]
                 if audit.market_cycle is not None:audit.dna_variant(audit_id,entry_variants,market,mkt_why)
                 if market is not None:entry_variants.append(market)
                 if not entry_variants:
@@ -2044,11 +2059,15 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     for sym,record in limit_cancellations.items():
         diag.setdefault(sym,{})['limit_cancelled']={k:record[k] for k in ('reason','ts','entry','replacement_symbol','distance_r','distance_atr') if k in record}
 
-    # Fair bounded probe allocation: one per policy per symbol and no duplicate episode.
-    for c in quota.fair_candidates(watch_pool,RESEARCH_ROUTES):
+    # Additional detector-owned variants may enter the ordinary primary
+    # pool, not fresh legacy hypothetical quotas or paired evidence.
+    def legacy_enrollment(c):
+        return (c.get('v178_context') or {}).get('entry_model') != dna.CONTINUATION_RETEST_MODEL
+    legacy_watch_pool=[c for c in watch_pool if legacy_enrollment(c)]
+    for c in quota.fair_candidates(legacy_watch_pool,RESEARCH_ROUTES):
         if all(c is not pick for pick in selected):probe_start(book,c,now)
     if allow_new and not quiet_hours and paired.enabled():
-        paired.register_candidates(book,selected,quota.fair_candidates(watch_pool,RESEARCH_ROUTES),now)
+        paired.register_candidates(book,[c for c in selected if legacy_enrollment(c)],quota.fair_candidates(legacy_watch_pool,RESEARCH_ROUTES),now)
     book['last_run_ts']=now;book['cycles']=book.get('cycles',0)+1
     cancelled=book.get('v1712_restore_cancelled',[])
     if len(cancelled)>240:
