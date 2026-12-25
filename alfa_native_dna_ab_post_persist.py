@@ -205,7 +205,12 @@ def evaluate(frame,prior_book,actual_book,actual_baseline,meta=None,previous=Non
             actual=native.capture_native_placements(prior_book,actual_book,now)
         if actual.get('status')!='OBSERVED_NATIVE_PLACEMENTS' or actual!=a['placements']:
             return _hold('BASELINE_NATIVE_PLACEMENT_PARITY_MISMATCH')
-        model_prior,genesis=_model_prior(frame,prior_book,previous,previous_asof)
+        failed_epoch=(isinstance(previous,dict) and previous.get('model_epoch_started') is True
+            and previous.get('model_failure')=='DELTA_RAW_SOURCE_SHAPE' and previous.get('model_delta') is None)
+        cap_diagnostic=(failed_epoch and (previous.get('continuity_privacy_diagnostic') or {}).get('reason')=='DELTA_OP_CAP'
+            and previous.get('continuity_cap_diagnostic') is None)
+        diagnostic_only=(failed_epoch and (previous.get('continuity_privacy_diagnostic') is None or cap_diagnostic))
+        model_prior,genesis=(prior_book,False) if diagnostic_only else _model_prior(frame,prior_book,previous,previous_asof)
         b=_arm(frame,model_prior,True)
         ga,ua=_gate_groups(a,session);gb,ub=_gate_groups(b,session)
         pa,pb=_placements_map(a,session),_placements_map(b,session)
@@ -250,8 +255,21 @@ def evaluate(frame,prior_book,actual_book,actual_baseline,meta=None,previous=Non
             # native trading state, not a reconstructed risk proxy.
             if source.digest({k:v for k,v in a['book'].items() if k!='last_summary'})!=source.digest({k:v for k,v in actual_book.items() if k!='last_summary'}):
                 return _hold('BASELINE_TRADING_BOOK_PARITY_MISMATCH')
+            operations={}
             delta=native.make_model_book_delta(actual_book,b['book'],frame['code_build_sha'],frame['prior_runtime_sha'],
-                source_frame_sha256=meta['frame_sha256'],nominal_asof=now)
+                source_frame_sha256=meta['frame_sha256'],nominal_asof=now,operation_measure=operations)
+            if diagnostic_only:
+                # One fresh detached decision-only check; NEVER resume, reseed,
+                # publish B delta, or enroll new events in the failed epoch.
+                diagnostic=dict(version='DNA_DELTA_CAP_DIAG_V1' if cap_diagnostic else 'DNA_DELTA_PRIVACY_DIAG_V1',
+                    status=delta.get('status'),reason=delta.get('reason'),
+                    privacy_diagnostic=delta.get('privacy_diagnostic'),asof_ts=now,
+                    frame_sha256=meta['frame_sha256'],code_build_sha=frame['code_build_sha'],
+                    prior_runtime_sha=frame['prior_runtime_sha'],historic_continuity_restored=False)
+                if cap_diagnostic:
+                    diagnostic['operation_diagnostic']=delta.get('operation_diagnostic') or operations or None
+                return dict(version=VERSION,status='HOLD',reason='ORIGINAL_B_CONTINUITY_UNRECOVERABLE',asof_ts=now,
+                    **{'continuity_cap_diagnostic' if cap_diagnostic else 'continuity_privacy_diagnostic':diagnostic})
             # Terminal paired evidence is only eligible while exact B
             # continuation is sealed. No fake result from a broken delta.
             if delta.get('status')=='READY_EXACT_MODEL_DELTA':

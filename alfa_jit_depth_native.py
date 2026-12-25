@@ -409,7 +409,7 @@ def consume_prepared_t1(packet,book,eligible,nominal):
     if packet.eligible_indexes:
         for c,actual in zip(eligible,packet.candidate_snapshots):
             for key in ('sizing','v167_expected','v176_gate','v178_context','alpha_execution_reason',
-                        'rejection_codes','status_ua','reason_ua'):
+                        'rejection_codes','status_ua','reason_ua','primary_depth_admission'):
                 if key in actual:c[key]=deepcopy(actual[key])
     # Exact owned management clone; the gate.observe/native filters already
     # ran once. The paused body must never recompute them a second time.
@@ -615,7 +615,9 @@ class FixturePrimaryContinuation:
                 # owned book; the second funded cap is after the first
                 # actual clone-local native reservation, never independent.
                 try:
-                    selected,rejects,batch_receipts=_run_owned_t1_native_batch(self,owned,final,flow,depth_receipts,funding_receipts,actual_ms,diag)
+                    selected,rejects,batch_receipts=_run_owned_t1_native_batch(self,owned,final,flow,depth_receipts,funding_receipts,actual_ms,diag,native_snapshots=snaps)
+                except _NativePrimaryDepthBatchHold as exc:
+                    report.update(status='HOLD_T1_NATIVE_PRIMARY_FINAL_DEPTH',native_primary_depth_rejection=exc.receipt);return report
                 except (ValueError,TypeError,RuntimeError,KeyError,ArithmeticError):
                     report.update(status='HOLD_T1_NATIVE_SEQUENTIAL_SCOPE_OR_CREATION_UNKNOWN');return report
                 indexes={id(c):i for i,c in enumerate(candidates)}
@@ -1069,9 +1071,9 @@ def open_parallel_fixture(sc,root,state,inputs,deals,*,fixture_transport,
 
 _T1_SIZE_SCOPE=ContextVar('alfa_native_t1_size_fixture',default=None)
 def _identity_digest(c):
-    # Entire frozen native candidate. Only the native failure-output field may
+    # Entire frozen native candidate. Only known native final output fields may
     # change during leverage trials; all decision inputs/metadata stay exact.
-    return hashlib.sha256(json.dumps({k:v for k,v in c.items() if k!='alpha_execution_reason'},sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+    return hashlib.sha256(json.dumps({k:v for k,v in c.items() if k not in ('alpha_execution_reason','primary_depth_admission')},sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 
 
 def _book_digest(book):
@@ -1185,6 +1187,12 @@ def open_t1_size_fixture(book,candidate,actual_ms,*,fixture_transport):
             yield c,b,receipt
 
 
+class _NativePrimaryDepthBatchHold(ValueError):
+    def __init__(self,receipt):
+        super().__init__('Native primary Depth final gate held detached batch')
+        self.receipt=deepcopy(receipt)
+
+
 _T1_BATCH_SCOPE=ContextVar('alfa_owned_t1_native_batch',default=None)
 _T1_MECHANICS_SCOPE=ContextVar('alfa_native_t1_financial_mechanics_fixture',default=None)
 
@@ -1206,7 +1214,7 @@ class _OwnedT1NativeBatch:
     required; the native loop itself recomputes remaining cap after each
     actual clone-local reservation.
     """
-    def __init__(self,session,book,eligible,flow,depths,funds,actual_ms):
+    def __init__(self,session,book,eligible,flow,depths,funds,actual_ms,native_snapshots):
         import mexc_profit_v168 as p
         from alfa_jit_live_adapter import _live_arm_allowed,_bind_live_receipts
         nominal=session._checkpoint['nominal_ms'];live=session._live_scope
@@ -1228,6 +1236,8 @@ class _OwnedT1NativeBatch:
         self.pool_digest=_book_digest([_identity_digest(c) for c in eligible])
         self.identity={id(c):_identity_digest(c) for c in eligible}
         self.depths=deepcopy(depths);self.funds=deepcopy(funds);self.flow=deepcopy(flow)
+        if type(native_snapshots) is not dict or set(native_snapshots)!=set(flow):raise ValueError('Owned native depth roster changed')
+        self.native_snapshots=deepcopy(native_snapshots)
         self.expected_book=_book_digest(book);self.active={};self.attempt=None;self.receipts=[]
         self.placement_proof=None
 
@@ -1248,9 +1258,8 @@ class _OwnedT1NativeBatch:
             or wall-pick['quote_ts']>60000 or type(pick.get('signal_known_ts')) is not int
             or not 0<pick['signal_known_ts']<=self.nominal):
             raise ValueError('Owned native batch candidate source or final priority unavailable')
-        stamp,_,_=depth._book(raw['payload'],sym)
-        age=depth._age(stamp,raw['receive_ms'],wall)
-        if age is None or not age['fresh']:raise ValueError('Owned native batch candidate Depth stale')
+        # Do not duplicate the final age gate before sizing. PR99 owns the
+        # actual checked wall timestamp at the native creation boundary.
         active={a['symbol']:_book_digest(a) for a in p.positions(book)}
         if active!=self.active:raise ValueError('Owned native batch prior reservation changed')
         self.attempt={'symbol':sym,'cap_before':deepcopy(cap),
@@ -1260,9 +1269,10 @@ class _OwnedT1NativeBatch:
             'candidate_sha256':_identity_digest(pick),'book_sha256':_book_digest(book),
             'size_clock_known':True,'live_scope':self.live,'batch':self})
 
-    def place(self,sc,book,pick,k,cap,now,funded):
+    def place(self,sc,book,pick,k,cap,now,funded,native_snapshot):
         if (_T1_BATCH_SCOPE.get() is not self or self.attempt is None or self.attempt['symbol']!=pick['symbol']
-            or id(book)!=self.book_id or now!=self.actual_ms or _T1_SIZE_SCOPE.get().get('batch') is not self):
+            or id(book)!=self.book_id or now!=self.actual_ms or _T1_SIZE_SCOPE.get().get('batch') is not self
+            or native_snapshot!=self.native_snapshots.get(pick.get('symbol'))):
             raise ValueError('Owned native placement scope unavailable')
         prior=_T1_SIZE_SCOPE.get()
         token=_T1_SIZE_SCOPE.set({**prior,'candidate_sha256':_identity_digest(pick),'book_sha256':_book_digest(book)})
@@ -1273,8 +1283,13 @@ class _OwnedT1NativeBatch:
         create=_T1_CREATION_SCOPE.set(scope)
         try:
             sc._advance_single_slot(k,sc._slot_group(pick['cluster']),{'instruments':[pick]},book,
-                now_ms=now,budget=cap,detached_t1=True)
+                now_ms=now,budget=cap,primary_depth_required=True,primary_depth_snapshot=native_snapshot,detached_t1=True)
             self.attempt['boundary']=deepcopy(scope['boundary'])
+            native_receipt=pick.get('primary_depth_admission')
+            if type(native_receipt) is dict and native_receipt.get('status')!='PASS':
+                # Native actual final gate owns the rejection. No detached
+                # fallback or second candidate after an unpaired result.
+                raise _NativePrimaryDepthBatchHold(native_receipt)
             if not scope['boundary'] or scope['boundary']['status']!='DETACHED_NATIVE_WOULD_CREATE':
                 # A native rejection is not a lost market order; full pair
                 # evidence must hold rather than approve another candidate on stale source.
@@ -1303,7 +1318,7 @@ class _OwnedT1NativeBatch:
             cap=p.budget(book);used,notional,margin=p.reservations(book,self.actual_ms)
             if used>cap['risk_usd']+1e-8 or notional>cap['notional_usd']+1e-8 or margin>cap['deposit_usdt']+1e-8:
                 raise ValueError('Owned native sequential reservation cap exceeded')
-            self.receipts.append({**self.attempt,'would_reserve':placed,'reservations_after':(used,notional,margin),
+            self.receipts.append({**self.attempt,'would_reserve':placed,'native_final_depth_receipt':deepcopy(pick.get('primary_depth_admission')),'reservations_after':(used,notional,margin),
                 'slots_after':p.risk_slots(book,self.actual_ms,cap),'owned_book_sha256':_book_digest(book)})
             self.active=after;self.expected_book=_book_digest(book);self.attempt=None
         finally:_T1_SIZE_SCOPE.reset(token)
@@ -1357,14 +1372,18 @@ def run_t1_native_financial_mechanics_fixture(book,candidates,flow,depths,funds,
     finally:_T1_MECHANICS_SCOPE.reset(token)
 
 
-def _run_owned_t1_native_batch(session,book,eligible,flow,depths,funds,actual_ms,diag):
+def _run_owned_t1_native_batch(session,book,eligible,flow,depths,funds,actual_ms,diag,*,native_snapshots=None):
     import mexc_profit_v168 as p
     import mexc_multi_scanner as sc
     if _T1_BATCH_SCOPE.get() is not None:raise ValueError('Nested owned native batch')
-    batch=_OwnedT1NativeBatch(session,book,eligible,flow,depths,funds,actual_ms)
+    if native_snapshots is None:
+        if type(session) is not _FinancialMechanicsSession:raise ValueError('Native t1 final snapshot missing')
+        native_snapshots={sym:p.flow_fresh(snap,actual_ms) for sym,snap in flow.items()}
+    batch=_OwnedT1NativeBatch(session,book,eligible,flow,depths,funds,actual_ms,native_snapshots)
     rejects={};token=_T1_BATCH_SCOPE.set(batch)
     try:
-        selected=p.admit_ranked(sc,book,eligible,actual_ms,diag,{},None,rejects,_detached_t1_batch=batch)
+        selected=p.admit_ranked(sc,book,eligible,actual_ms,diag,{},None,rejects,
+            primary_depth_required=True,primary_depth_snapshots=native_snapshots,_detached_t1_batch=batch)
         return selected,rejects,deepcopy(batch.receipts)
     finally:_T1_BATCH_SCOPE.reset(token)
 
@@ -1393,7 +1412,7 @@ def _t1_creation_entry_allowed(book,state,cap,actual_ms,slot_key,group_name):
                  and _T1_CREATION_SCOPE.get()['batch'].placement_allowed(book,candidates[0],actual_ms))))
 
 
-def _t1_creation_boundary(book,candidate,actual_ms):
+def _t1_creation_boundary(book,candidate,actual_ms,witness,native_snapshot):
     """Actual native insertion boundary, after its second size call.
 
     The current fixture-only scope cannot issue an order approval. A
@@ -1409,9 +1428,12 @@ def _t1_creation_boundary(book,candidate,actual_ms):
         'unverified':['actual_funding_boundary','actual_mark_and_cost_witness',
             'full_live_native_V171_rank','actual_portfolio_lifecycle','actual_executable_volume']}
     scope['boundary']=report
-    now=time.time_ns()//1000000
+    # Reuse the ordinary PR99 check's exact actual wall sample; no second
+    # independent age gate or second time basis for detached creation.
+    now=witness.get('checked_ms') if type(witness) is dict else None
     report['placement_clock_ms']=now
-    if (not _t1_clock_allowed(_T1_SIZE_SCOPE.get() or {},actual_ms) or not _t1_creation_size_allowed(book,candidate,scope['cap'],actual_ms)
+    report['native_primary_depth_gate']=deepcopy(witness)
+    if (type(now) is not int or not _t1_clock_allowed(_T1_SIZE_SCOPE.get() or {},actual_ms) or not _t1_creation_size_allowed(book,candidate,scope['cap'],actual_ms)
         or _book_digest(candidate.get('sizing'))!=scope['funded_sha256']):
         report.update(status='HOLD_T1_NATIVE_RESIZE_OR_CLOCK_CHANGED');return False
     report['native_second_size_matches']=True
@@ -1423,11 +1445,20 @@ def _t1_creation_boundary(book,candidate,actual_ms):
             or type(frozen.get('http_status')) is not int or frozen['http_status']!=200
             or frozen.get('decision_ms')!=actual_ms):
             raise ValueError('Receipt binding')
+        from alfa_primary_depth_gate import variant_id,VERSION
         stamp,bid,ask=depth._book(frozen['payload'],sym)
-        age=depth._age(stamp,frozen.get('receive_ms'),now)
-        if age is None or not age['fresh']:
-            report.update(status='HOLD_T1_CREATION_DEPTH_STALE_OR_UNKNOWN',depth_age_ms=age);return False
-        report['depth_age_ms']=age
+        receive=frozen.get('receive_ms')
+        if (candidate.get('primary_depth_admission') is not witness
+            or witness.get('version')!=VERSION or witness.get('status')!='PASS'
+            or witness.get('variant_sha256')!=variant_id(candidate) or witness.get('nominal_ms')!=actual_ms
+            or witness.get('source_ts')!=stamp or witness.get('receive_ts')!=receive
+            or not _native_depth_flow_receipt_matches(frozen,native_snapshot,sym,actual_ms)
+            or not 0<stamp<=receive<=actual_ms<=now or witness.get('age_ms')!=now-stamp):
+            report.update(status='HOLD_T1_NATIVE_DEPTH_WITNESS_MISMATCH');return False
+        # This is a projection of the existing native receipt, not another
+        # source-age decision. Native check alone established PASS <=2000.
+        report['depth_age_ms']={'source_to_receive_ms':receive-stamp,'receive_to_decision_ms':now-receive,
+            'source_to_decision_ms':witness['age_ms'],'fresh':witness['status']=='PASS'}
         if scope.get('funding_receipt') is not None:
             funding=_native_funding_witness(candidate,json.loads(scope['funding_receipt']),frozen,_T1_SIZE_SCOPE.get()['nominal_ms'],now)
             report['funding_source_check']=funding
@@ -1485,7 +1516,8 @@ def evaluate_native_creation_boundary_fixture(candidate,book,actual_ms,depth_rec
     create_token=_T1_CREATION_SCOPE.set(scope)
     try:
         result=sc._advance_single_slot(p.slot(candidate['symbol']),sc._slot_group(candidate['cluster']),
-            {'instruments':[candidate]},book,now_ms=actual_ms,budget=cap,detached_t1=True)
+            {'instruments':[candidate]},book,now_ms=actual_ms,budget=cap,primary_depth_required=True,
+            primary_depth_snapshot=__import__('mexc_microstructure_v164').parse_depth(depth_receipt['payload'],depth_receipt['receive_ms']),detached_t1=True)
         if p.positions(book) or result.get('occupied'):
             raise RuntimeError('Detached t1 incomplete witness created native reservation')
         return {'status':'HOLD_T1_NATIVE_CREATION_BOUNDARY','native_admission':None,'funded':deepcopy(funded),

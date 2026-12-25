@@ -516,7 +516,7 @@ class NativeDepthJITTests(unittest.TestCase):
         for c in candidates:
             sym=c['symbol']
             c.update(bid=99.99,ask=100.,quote_ts=nominal,signal_known_ts=nominal-1000,
-                signal_event_key=sym+':'+str(c['side'])+':MECHANICS:1',funding_rate=0.,
+                signal_event_key=sym+':'+str(c['side'])+':MECHANICS:1',funding_rate=0.,model_schema=p.schema_for(c['v167_route'],'BASE'),
                 liquidation_mark=liq.capture_mark({'symbol':sym,'timestamp':nominal,'bid1':99.99,
                     'ask1':100.,'fairPrice':100.},nominal))
             c['primary_target_frozen']=[c.get(k) for k in h.FIELDS]
@@ -560,11 +560,16 @@ class NativeDepthJITTests(unittest.TestCase):
                 self.assertTrue(r['would_reserve'])
                 self.assertEqual(r['boundary']['status'],'DETACHED_NATIVE_WOULD_CREATE')
                 self.assertEqual(r['boundary']['placement_clock_ms'],actual)
+                self.assertEqual(r['native_final_depth_receipt']['status'],'PASS')
+                self.assertEqual(r['native_final_depth_receipt']['checked_ms'],actual)
+                self.assertEqual(r['boundary']['native_primary_depth_gate']['checked_ms'],actual)
+                self.assertEqual(r['native_final_depth_receipt']['age_ms'],350)
             self.assertEqual(out['book'][p.slot('SOL_USDT')+'_active']['phase'],'PENDING_LIMIT')
             self.assertLessEqual(p.reservations(out['book'],actual)[0],15.)
             self.assertLessEqual(p.reservations(out['book'],actual)[2],100.)
             bad=deepcopy(depths);bad['LINK_USDT']['payload']['data']['timestamp']=nominal-2200
-            with self.assertRaises(ValueError):trial(bad,funds)
+            with self.assertRaises(native._NativePrimaryDepthBatchHold) as stale:trial(bad,funds)
+            self.assertEqual(stale.exception.receipt['reason'],'ALFA_PRIMARY_DEPTH_STALE_2000')
             bad=deepcopy(funds);bad['LINK_USDT']['payload']['data']['fundingRate']=.0001
             with self.assertRaises(ValueError):trial(depths,bad)
             bad=deepcopy(depths);bad['LINK_USDT']['http_status']=429

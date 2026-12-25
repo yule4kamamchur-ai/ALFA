@@ -45,6 +45,58 @@ class SourceReplayTests(unittest.TestCase):
             self.assertEqual(j2['head_sha256'],j['head_sha256']);self.assertEqual(j2['duplicate_events_this_cycle'],1)
             corrupt=deepcopy(j);corrupt['decisions'][0]['decision']['paired_complete']=True
             with self.assertRaisesRegex(ValueError,'DIGEST'):src.append_decisions(corrupt,result,meta)
+    def test_failed_epoch_diagnostic_is_not_continuation(self):
+        meta=dict(asof_ts=100,frame_sha256='a'*64,prior_book_sha256='b'*64,baseline_receipt_sha256='c'*64,code_build_sha='d'*40,prior_runtime_sha='e'*40)
+        event=dict(event_sha256='f'*64,paired_complete=False,terminal_status='NOT_EVALUATED')
+        first=dict(status='OBSERVED_NATIVE_PAIRED_DECISIONS',asof_ts=100,records=[event],
+            model_epoch_started=True,model_delta=dict(status='UNKNOWN',reason='DELTA_RAW_SOURCE_SHAPE'))
+        old=src.append_decisions(None,first,meta)
+        self.assertEqual(old['decision_count'],1);self.assertIsNone(old['model_delta'])
+        meta2={**meta,'asof_ts':200}
+        diag=dict(version='DNA_DELTA_PRIVACY_DIAG_V1',status='READY_EXACT_MODEL_DELTA',reason=None,
+            privacy_diagnostic=None,asof_ts=200,frame_sha256=meta2['frame_sha256'],
+            code_build_sha=meta2['code_build_sha'],prior_runtime_sha=meta2['prior_runtime_sha'],
+            historic_continuity_restored=False)
+        result=dict(status='HOLD',reason='ORIGINAL_B_CONTINUITY_UNRECOVERABLE',continuity_privacy_diagnostic=diag)
+        nextj=src.append_decisions(old,result,meta2)
+        self.assertEqual(nextj['continuity_privacy_diagnostic'],diag)
+        self.assertEqual(nextj['head_sha256'],old['head_sha256'])
+        self.assertEqual(nextj['decisions'],old['decisions'])
+        self.assertEqual(nextj['model_failure'],'DELTA_RAW_SOURCE_SHAPE')
+        self.assertEqual(nextj['paired_complete'],0);self.assertIsNone(nextj['model_delta'])
+        self.assertEqual(nextj['model_continuity_status'],'MODEL_CONTINUITY_HOLD')
+        j3=src.append_decisions(nextj,dict(status='HOLD',reason='MODEL_CONTINUITY_HOLD'),{**meta2,'asof_ts':300})
+        self.assertEqual(j3['continuity_privacy_diagnostic'],diag)
+
+    def test_cap_diagnostic_preserves_failed_epoch_and_original_receipt(self):
+        meta=dict(asof_ts=100,frame_sha256='a'*64,prior_book_sha256='b'*64,baseline_receipt_sha256='c'*64,code_build_sha='d'*40,prior_runtime_sha='e'*40)
+        first=dict(status='OBSERVED_NATIVE_PAIRED_DECISIONS',asof_ts=100,records=[
+            dict(event_sha256='f'*64,paired_complete=False,terminal_status='NOT_EVALUATED')],
+            model_epoch_started=True,model_delta=dict(status='UNKNOWN',reason='DELTA_RAW_SOURCE_SHAPE'))
+        old=src.append_decisions(None,first,meta)
+        meta2={**meta,'asof_ts':200}
+        privacy=dict(version='DNA_DELTA_PRIVACY_DIAG_V1',status='UNKNOWN',reason='DELTA_OP_CAP',
+            privacy_diagnostic=None,asof_ts=200,frame_sha256=meta2['frame_sha256'],code_build_sha=meta2['code_build_sha'],
+            prior_runtime_sha=meta2['prior_runtime_sha'],historic_continuity_restored=False)
+        blocked=src.append_decisions(old,dict(status='HOLD',continuity_privacy_diagnostic=privacy),meta2)
+        meta3={**meta,'asof_ts':300}
+        cap=dict(version='DNA_DELTA_CAP_DIAG_V1',status='READY_EXACT_MODEL_DELTA',reason=None,
+            privacy_diagnostic=None,asof_ts=300,frame_sha256=meta3['frame_sha256'],code_build_sha=meta3['code_build_sha'],
+            prior_runtime_sha=meta3['prior_runtime_sha'],historic_continuity_restored=False,
+            operation_diagnostic=dict(observed_operations=24,histogram={'DISPLAY_NATIVE_RECEIPTS':24},cap_class=None,
+                compacted_display_rows=24,prefix_only=False))
+        result=dict(status='HOLD',reason='ORIGINAL_B_CONTINUITY_UNRECOVERABLE',continuity_cap_diagnostic=cap)
+        got=src.append_decisions(blocked,result,meta3)
+        self.assertEqual(got['continuity_privacy_diagnostic'],privacy)
+        self.assertEqual(got['continuity_cap_diagnostic'],cap)
+        self.assertEqual(got['head_sha256'],old['head_sha256'])
+        self.assertEqual(got['decisions'],old['decisions'])
+        self.assertEqual(got['model_failure'],'DELTA_RAW_SOURCE_SHAPE')
+        self.assertIsNone(got['model_delta']);self.assertEqual(got['paired_complete'],0)
+        malformed=deepcopy(cap);malformed['operation_diagnostic']['histogram']={'RAW_PRIVATE_PATH':24}
+        self.assertIsNone(src.append_decisions(blocked,dict(status='HOLD',continuity_cap_diagnostic=malformed),meta3)['continuity_cap_diagnostic'])
+        self.assertEqual(src.append_decisions(got,dict(status='HOLD',continuity_cap_diagnostic=malformed),meta3)['continuity_cap_diagnostic'],cap)
+
     def test_off_no_extra_file_and_capture_cap(self):
         with TemporaryDirectory() as tmp,patch.dict(os.environ):
             root=Path(tmp);self.cfg(root)

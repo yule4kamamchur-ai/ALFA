@@ -91,7 +91,7 @@ class JITDepthOFF(unittest.TestCase):
         import alfa_primary_liquidation as liq
         fx=runtime.TwoRiskSlotsTests(methodName='runTest');fx.setUp();self.addCleanup(fx.doCleanups)
         c=fx.floor_candidate('SOL_USDT')
-        c.update(bid=99.99,ask=100.,signal_event_key='synthetic-native',signal_known_ts=T-1000,quote_ts=T,
+        c.update(bid=99.99,ask=100.,signal_event_key='synthetic-native',signal_known_ts=T-1000,quote_ts=T,model_schema=fx.p.schema_for(c['v167_route'],'BASE'),
                  context={'htf_state':'BULL','local_move_atr':1.,'alt_trend_v1':{'h1_side':1,'m15_side':1,'confirmation':'RETEST'}})
         c['liquidation_mark']=liq.capture_mark(dict(symbol=c['symbol'],timestamp=T,bid1=c['bid'],ask1=c['ask'],fairPrice=100.),T)
         c[fx.p.PRIMARY_TARGET_FROZEN]=[c.get(k) for k in fx.p.PRIMARY_TARGET_ID_FIELDS]
@@ -137,6 +137,8 @@ class JITDepthOFF(unittest.TestCase):
                 self.assertEqual(boundary['status'],'HOLD_T1_CREATION_INSUFFICIENT_KNOWN_TOP_VOLUME')
                 self.assertTrue(boundary['native_second_size_matches'])
                 self.assertEqual(boundary['depth_age_ms']['source_to_decision_ms'],250)
+                self.assertEqual(boundary['native_primary_depth_gate']['checked_ms'],actual)
+                self.assertEqual(boundary['native_primary_depth_gate']['age_ms'],250)
                 self.assertEqual(boundary['known_top_contracts'],11.)
                 self.assertGreater(boundary['planned_contracts'],boundary['known_top_contracts'])
                 self.assertFalse(fx.p.positions(b1))

@@ -1077,12 +1077,14 @@ def _advance_single_slot(
     candidate_order=None,
     advance_only=False,
     manual_request=None,
+    primary_depth_required=False,
+    primary_depth_snapshot=None,
     detached_t1=False,
 ) -> dict[str, Any]:
     """Advance one paper slot, then admit a new candidate within shared budget."""
     if detached_t1 is not False:
         from alfa_jit_depth_native import _t1_creation_entry_allowed
-        if (detached_t1 is not True or admission_observer is not None or candidate_order is not None
+        if (detached_t1 is not True or primary_depth_required is not True or admission_observer is not None or candidate_order is not None
             or advance_only or manual_request is not None or not split_metal
             or not _t1_creation_entry_allowed(memory,state,budget,now_ms,slot_key,group_name)):
             raise ValueError('Actual t1 creation requires a detached empty native slot')
@@ -1213,13 +1215,6 @@ def _advance_single_slot(
             pick=eligible[0]
             risk = abs(float(pick["entry"]) - float(pick["stop"]))
             if risk > 0:
-                if detached_t1:
-                    from alfa_jit_depth_native import _t1_creation_boundary
-                    # After the native second sizing and before ANY native
-                    # observer/creation side effect. Current fixture scope
-                    # never grants actual admission from incomplete evidence.
-                    if not _t1_creation_boundary(memory,pick,now_ms):
-                        return {'occupied':False,'active':None,'status':'DETACHED_T1_HOLD'}
                 if admission_observer is not None:
                     try:
                         admission_observer(pick, memory, budget, group_name, now_ms, split_metal)
@@ -1238,8 +1233,6 @@ def _advance_single_slot(
                     }
                 target10_observation=target10_audit.observe(pick,memory,budget)
                 adaptive_cohort=target10_adaptive.capture(pick,memory,budget,now_ms)
-                if detached_t1 and not _t1_creation_boundary(memory,pick,now_ms):
-                    return {'occupied':False,'active':None,'status':'DETACHED_T1_HOLD'}
                 active = {
                     **({target10_adaptive.COHORT:adaptive_cohort} if adaptive_cohort is not None else {}),
                     **({target10_audit.OBS:target10_observation} if target10_observation is not None else {}),
@@ -1295,11 +1288,34 @@ def _advance_single_slot(
                 if pending:
                     from mexc_pending_priority import capture_placement_snapshot as _snap_lim
                     _snap_lim(active, pick, by_sym.get(pick["symbol"]), now_ms)
+                # Actual creation boundary, AFTER native second sizing and
+                # local preparation, BEFORE any persistent active/reservation
+                # or consumed-signal mutation. Existing active lifecycle is
+                # completely outside this check.
+                if primary_depth_required:
+                    from alfa_primary_depth_gate import check as _depth_check
+                    witness=_depth_check(pick,primary_depth_snapshot,now_ms,time.time_ns()//1000000)
+                    pick["primary_depth_admission"]=witness
+                    if witness["status"]!="PASS":
+                        pick.update(status="WATCH",status_ua="DEPTH НЕСВІЖИЙ АБО НЕПІДТВЕРДЖЕНИЙ",
+                                    alpha_execution_reason=witness["reason"])
+                        pick.setdefault("rejection_codes",[]).append(witness["reason"])
+                        active=None
+                    else:
+                        active["primary_depth_admission"]=witness
+                if detached_t1 and active is not None:
+                    from alfa_jit_depth_native import _t1_creation_boundary
+                    # The ordinary primary gate above is the only final
+                    # freshness decision. Bind its exact actual clock and
+                    # receipt to detached source/volume/funding verification.
+                    if not _t1_creation_boundary(memory,pick,now_ms,witness,primary_depth_snapshot):
+                        return {'occupied':False,'active':None,'status':'DETACHED_T1_HOLD'}
                 # New trades use the restored v17.1.2 lifecycle; no later policy seed.
-                if pick.get("signal_id"):
-                    memory.setdefault("consumed_signals",{})[pick["signal_id"]]=now_ms
-                if pick.get("signal_event_key"):
-                    memory.setdefault("consumed_signals",{})[pick["signal_event_key"]]=now_ms
+                if active is not None:
+                    if pick.get("signal_id"):
+                        memory.setdefault("consumed_signals",{})[pick["signal_id"]]=now_ms
+                    if pick.get("signal_event_key"):
+                        memory.setdefault("consumed_signals",{})[pick["signal_event_key"]]=now_ms
 
     if closed_this_cycle and not v167:
         for row in state.get("instruments",[]):
