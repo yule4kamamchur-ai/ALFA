@@ -185,8 +185,22 @@ def update(sc,root,state,inputs,flow,allow_new=True,legacy_ledger=(),primary_pro
     v168_on=(primary_allow and os.getenv("BZU_V168_PAPER","true").lower() in ("true","1","yes")) if primary_profit else allow_new and v168.enabled()
     if primary_profit or v168_on or v168.PROFILE in books:
         try:
-            book=deepcopy(books.get(v168.PROFILE,{}))
-            summary=v168.update(sc,book,state,inputs,v168.transfer_rows(books,legacy_ledger),allow_new=v168_on,flow=flow,**({"manual_requests":manual_requests} if primary_profit and manual_requests else {}))
+            prior_primary=books.get(v168.PROFILE,{})
+            book=deepcopy(prior_primary)
+            transfers=v168.transfer_rows(books,legacy_ledger)
+            # Exact native source, before primary decisions, bounded ephemeral
+            # capture only. The prior native object remains unchanged; its
+            # digest is taken after decisions, not on the hot depth path.
+            ab_source=None
+            try:
+                if primary_profit:
+                    from alfa_native_dna_ab_source import before as ab_source_before, finish as ab_source_finish
+                    ab_source=ab_source_before(state,inputs,flow,transfers,v168_on,manual_requests)
+            except Exception:pass
+            summary=v168.update(sc,book,state,inputs,transfers,allow_new=v168_on,flow=flow,**({"manual_requests":manual_requests} if primary_profit and manual_requests else {}))
+            if ab_source is not None:
+                try:ab_source_finish(ab_source,prior_primary,summary)
+                except Exception:pass
             import json
             json.dumps(book,allow_nan=False);json.dumps(summary,allow_nan=False)
             books[v168.PROFILE]=book;result[v168.PROFILE]=summary
