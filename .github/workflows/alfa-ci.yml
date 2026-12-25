@@ -3,10 +3,6 @@ on:
   workflow_dispatch:
   pull_request:
   push:
-    # Exact verification-only draft branch: PR triggers the single offline CI.
-    # Remove this branch-only exception before any independently reviewed merge.
-    branches-ignore:
-      - 'research/dna-native-v2-owner-off-20261225'
     paths:
       - '**.py'
       - 'dashboard/**'
