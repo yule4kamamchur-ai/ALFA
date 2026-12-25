@@ -335,23 +335,46 @@ def _native_receipt_row(v):
     # Exact public producer alfa_native_dna_ab_receipts.NativeABReceipts.record,
     # no raw event ID or source frame; do not generalize to arbitrary records.
     import re
-    def scalar(x):return x is None or type(x) is bool or _num(x) or (type(x) is str and 0<len(x)<=220 and x.isprintable())
+    def text(q):return type(q) is str and re.fullmatch(r'[A-Za-z0-9_.:/+\-]{1,220}',q) is not None
+    def sha(q,n):return type(q) is str and re.fullmatch(r'[a-f0-9]{'+str(n)+'}',q) is not None
+    def positive(q):return _num(q) and q>0
     if type(v) is not dict or set(v)!=_NATIVE_RECEIPT_ROW_FIELDS:return False
-    if not all(scalar(v[k]) for k in _NATIVE_RECEIPT_ROW_FIELDS-{'baseline','alternative'}):return False
-    if not all(type(v[k]) is str and re.fullmatch('[a-f0-9]{64}',v[k]) for k in
-               ('event_sha256','variant_sha256','signal_sha256','frozen_sha256','observation_sha256')):return False
-    if v['order_type']!='LIMIT' or v['origin'] not in ('NATIVE_BASE','ALTERNATIVE_BASE'):return False
-    if v['decision_state_sha256'] is not None or v['prepared_input_sha256'] is not None:return False
+    if not all(sha(v[k],64) for k in ('event_sha256','variant_sha256','signal_sha256','frozen_sha256','observation_sha256')):return False
+    if (type(v['symbol']) is not str or not re.fullmatch(r'[A-Z0-9]{1,24}_USDT',v['symbol'])
+        or type(v['side']) is not int or v['side'] not in (-1,1)
+        or not all(positive(v[k]) for k in ('entry','stop','tp','tick'))
+        or v['side']*(v['entry']-v['stop'])<=0 or v['side']*(v['tp']-v['entry'])<=0
+        or type(v['signal_known_ts']) is not int or type(v['asof_ts']) is not int
+        or not 0<v['signal_known_ts']<=v['asof_ts']
+        or not all(text(v[k]) for k in ('route','model_schema','session_id'))
+        or v['order_type']!='LIMIT' or v['origin'] not in ('NATIVE_BASE','ALTERNATIVE_BASE')
+        or (v['native_nominal_ttl_min'] is not None and not positive(v['native_nominal_ttl_min']))
+        or (v['source_build_sha'] is not None and not sha(v['source_build_sha'],40))
+        or v['decision_state_sha256'] is not None or v['prepared_input_sha256'] is not None):return False
     z=v['baseline'];a=v['alternative']
     if (type(z) is not dict or set(z)!=_NATIVE_RECEIPT_BASE_FIELDS
-        or not all(scalar(z[k]) for k in _NATIVE_RECEIPT_BASE_FIELDS-{'sizing','costs','execution'})
+        or z['stage'] not in ('NATIVE_SELECTED','FINAL_REJECTED','FINAL_NOT_SELECTED','POST_PRESSURE_FILTER',
+            'BTC_PRESSURE_FILTER','SIGNAL_GATE_FILTER','ADMISSION_UNAVAILABLE')
+        or not text(z['outcome'])
+        or not all(type(z[k]) is bool for k in ('pool','available','signal_gate_pass','btc_pressure_pass','post_pilot_weak_pass'))
+        or z['pool'] is not True
+        or z['final_gate_status'] not in ('SELECTED_NOT_EXECUTION','REJECTED','NOT_EVALUATED')
+        or z['sizing_status'] not in ('NATIVE_SELECTED_SIZING','UNVERIFIED_FINAL_OR_PREVIEW')
         or type(z['sizing']) is not dict or set(z['sizing'])!=_NATIVE_RECEIPT_SIZING_FIELDS
-        or not all(scalar(q) for q in z['sizing'].values())
+        or not all(z['sizing'][k] is None or _num(z['sizing'][k]) for k in _NATIVE_RECEIPT_SIZING_FIELDS-{'primary_leverage_witness_sha256'})
+        or (z['sizing']['primary_leverage_witness_sha256'] is not None and not sha(z['sizing']['primary_leverage_witness_sha256'],64))
         or type(z['costs']) is not dict or set(z['costs'])!=_NATIVE_RECEIPT_COST_FIELDS
         or not all(q is None or _num(q) for q in z['costs'].values())
         or type(z['execution']) is not dict or set(z['execution']) not in ({'status'},_NATIVE_RECEIPT_EXEC_FIELDS)
-        or not all(scalar(q) for q in z['execution'].values())
         or a!={'status':'NOT_EVALUATED','reason':'EXACT_DETACHED_NATIVE_REPLAY_NOT_AVAILABLE'}):return False
+    e=z['execution']
+    if set(e)=={'status'}:
+        if e['status'] not in ('UNKNOWN','NOT_EVALUATED') or z['sizing_status']!='UNVERIFIED_FINAL_OR_PREVIEW':return False
+    elif (e['status']!='NATIVE_LIMIT_PLACED' or e['terminal_status']!='PENDING' or z['stage']!='NATIVE_SELECTED'
+          or z['sizing_status']!='NATIVE_SELECTED_SIZING' or z['final_gate_status']!='SELECTED_NOT_EXECUTION'
+          or not all(type(e[k]) is int for k in ('placed_ts','expires_ts','actual_ttl_ms'))
+          or not (e['placed_ts']==v['asof_ts']<e['expires_ts'] and e['actual_ttl_ms']==e['expires_ts']-e['placed_ts'])
+          or not sha(e['order_join_sha256'],64) or (e['trade_sha256'] is not None and not sha(e['trade_sha256'],64))):return False
     return v['observation_sha256']==hashlib.sha256(json.dumps({k:q for k,q in v.items() if k!='observation_sha256'},
         sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 

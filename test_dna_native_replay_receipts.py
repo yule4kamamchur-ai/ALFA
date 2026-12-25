@@ -211,7 +211,8 @@ class NativeReplayReceiptTests(unittest.TestCase):
                 c['sizing'].update(contracts=10+n,v168_net_tp_usd=13+n,v168_net_rr_usd=1.76+n*.001,
                     portfolio_reserved_risk_usd=7.49-n*.001,v168_reserved_margin_usd=84+n)
                 c['primary_target_frozen']=[c[k] for k in ('symbol','signal_event_key','signal_id','side','entry','stop','tp','order_type')]
-                report.record(c,{},f'REASON_{n}',rf.pools(c),{},[])
+                selected=i>=22
+                report.record(c,{},f'REASON_{n}',rf.pools(c,selected),{},[rf.active(c)] if selected else [])
             return report.report()['records']
         arows,brows=rows(0),rows(30)
         self.assertEqual(len(arows),24);self.assertEqual(len(brows),24)
@@ -242,6 +243,14 @@ class NativeReplayReceiptTests(unittest.TestCase):
         self.assertIsNone(r.restore_model_book_delta(a,corrupt,'1'*40,'2'*40,**opts))
         stale=copy.deepcopy(brows[0]);stale['entry']+=.0001
         self.assertFalse(r._native_receipt_row(stale))
+        from alfa_native_dna_ab_receipts import _hash as observation_hash
+        for field,bad in (('entry','NUMERIC_SECRET'),('symbol','arbitrary symbol'),('side',True),('tick',0),('signal_known_ts',rf.NOW+1)):
+            invalid=copy.deepcopy(brows[0]);invalid[field]=bad
+            invalid['observation_sha256']=observation_hash({k:v for k,v in invalid.items() if k!='observation_sha256'})
+            self.assertFalse(r._native_receipt_row(invalid))
+        invalid=copy.deepcopy(brows[0]);invalid['baseline']['sizing']['contracts']='NOT_NUMERIC'
+        invalid['observation_sha256']=observation_hash({k:v for k,v in invalid.items() if k!='observation_sha256'})
+        self.assertFalse(r._native_receipt_row(invalid))
 
     def test_exact_market_counter_compaction_only(self):
         from alfa_market_diagnostics import MarketCycle
