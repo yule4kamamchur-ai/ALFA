@@ -184,6 +184,6 @@ class NativeDepthJITTests(unittest.TestCase):
         report=state['health']['jit_depth_trial']
         self.assertEqual(report['status'],'PRECURSOR_ONLY_NOT_FINAL_RANK')
         self.assertIsNone(report['eligible_final_count'])
-        self.assertEqual(report['actual_gets'],7)
+        self.assertEqual(report['fixture_fetch_attempts'],7)
 
 if __name__=='__main__':unittest.main()
