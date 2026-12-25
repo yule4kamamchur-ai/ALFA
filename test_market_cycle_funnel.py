@@ -126,24 +126,44 @@ class TestMarketCycleFunnel(unittest.TestCase):
         import mexc_parallel_v164 as par
         import mexc_profit_v168 as profit
         base=profit.CycleAudit
-        def run(enable):
-            def factory(*args,**kw):
-                kw['market_diagnostics']=enable and kw.get('market_diagnostics',False)
-                return base(*args,**kw)
-            with patch.dict(os.environ),patch('time.time',return_value=NOW/1000),patch('time.time_ns',return_value=(NOW-1)*1000000),patch.object(profit,'CycleAudit',side_effect=factory):
-                runtime._paper_environment()
-                os.environ.pop('GITHUB_RUN_ID',None)
-                state=sc.run_scan(fetcher=fixture,now_ms=NOW,memory={},apply_locks=False,primary_profit=True)
-                state['health']['timings']={}
-                root={}
-                out=par.update(sc,root,state,state.pop('_v164_inputs'),state.pop('_v164_flow'),
-                               allow_new=True,primary_profit=True,allow_new_primary=True)
-                return root,out
-        on,report=run(True);off,baseline=run(False)
+        with patch.dict(os.environ),patch('time.time',return_value=NOW/1000),patch('time.time_ns',return_value=(NOW-1)*1000000):
+            runtime._paper_environment()
+            os.environ.pop('GITHUB_RUN_ID',None)
+            state=sc.run_scan(fetcher=fixture,now_ms=NOW,memory={},apply_locks=False,primary_profit=True)
+            state['health']['timings']={}
+            # Stock fixture has no raw nominations. Seed an explicit WATCH
+            # input at the genuine native raw-candidate boundary, not the
+            # audit itself. Native revalidation must reject both types.
+            row=next(r for r in state['instruments'] if r['symbol']=='SOL_USDT')
+            self.assertTrue(row.get('contract_spec') and 0<float(row['bid'])<=float(row['ask']))
+            self.assertTrue(all(row.get(k) for k in ('candles_1m','candles_5m','candles_15m','_trend_h1','_trend_h4')))
+            # Synthetic frozen quote/analysis fixture is explicitly fresh;
+            # this does not alter production eligibility.
+            row.update(quote_valid=True,analysis_fresh=True,trend_tick_valid=True,quote_ts=NOW)
+            source=state['_v164_inputs']['SOL_USDT']
+            extra=[]
+            for i,kind in enumerate(('MARKET','LIMIT')):
+                extra.append(dict(symbol='SOL_USDT',side=1,setup='SUPERTREND_M15_M1_PULLBACK' if kind=='MARKET' else 'SMC_ORDER_BLOCK',
+                    order_type=kind,status='WATCH',rejection_codes=['FIXTURE_NO_ENTRY'],
+                    signal_id=f'FIXTURE_WATCH_{i}',signal_event_key=f'SOL_USDT:1:EVENT:{99990000+i}',
+                    signal_known_ts=NOW-60000,entry=100.-i,stop=97.,tp=106.))
+            source['_alpha_candidates']=list(source.get('_alpha_candidates',[]))+extra
+            def run(enable):
+                def factory(*args,**kw):
+                    kw['market_diagnostics']=enable and kw.get('market_diagnostics',False)
+                    return base(*args,**kw)
+                with patch.object(profit,'CycleAudit',side_effect=factory):
+                    x=copy.deepcopy(state);root={}
+                    out=par.update(sc,root,x,x.pop('_v164_inputs'),x.pop('_v164_flow'),
+                                   allow_new=True,primary_profit=True,allow_new_primary=True)
+                    return root,out
+            on,report=run(True);off,baseline=run(False)
         primary=report['accounts']['V168_PROFIT_5_7']
-        audit=primary['decision_audit'];self.assertGreater(audit['raw_candidates'],0)
+        audit=primary['decision_audit'];self.assertGreaterEqual(audit['raw_candidates'],2)
         funnel=audit['market_limit_funnel'];self.assertEqual(funnel['scope'],'PRIMARY_PAPER_ONLY')
         self.assertEqual(sum(g['raw_observations'] for g in funnel['by_raw_and_target_order'].values())+funnel['excluded_research_raw_observations'],audit['raw_candidates'])
+        for kind in ('MARKET','LIMIT'):
+            self.assertGreaterEqual(funnel['by_raw_and_target_order'][kind]['raw_outcomes'].get('V168_ROUTE_REVALIDATION',0),1)
         def remove(x):
             if isinstance(x,dict):
                 return {k:remove(v) for k,v in x.items() if k!='market_limit_funnel'}
