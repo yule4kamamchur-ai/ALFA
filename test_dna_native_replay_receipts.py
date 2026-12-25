@@ -134,22 +134,52 @@ class NativeReplayReceiptTests(unittest.TestCase):
 
     def test_delta_splice_exact_and_no_large_raw_or_secret_state(self):
         opts=dict(source_frame_sha256='a'*64,nominal_asof=self.now)
-        a={'history':[{'x':1},{'x':2},{'x':3}],'slots':{'x':1},'type':1}
-        b={'history':[{'x':1},{'x':4},{'x':5},{'x':3}],'slots':{'y':2},'type':1.0}
+        a={'v168_probe_history':[{'x':1},{'x':2},{'x':3}],'consumed_signals':{'x':1},'mdd':1}
+        b={'v168_probe_history':[{'x':1},{'x':4},{'x':5},{'x':3}],'consumed_signals':{'y':2},'mdd':1.0}
         d=r.make_model_book_delta(a,b,'1'*40,'2'*40,**opts)
         self.assertEqual(d['status'],'READY_EXACT_MODEL_DELTA')
         self.assertTrue(any(o['op']=='splice' for o in d['ops']))
         self.assertEqual(r.restore_model_book_delta(a,d,'1'*40,'2'*40,**opts),b)
-        order_a={'zed':{'a':1,'b':2},'first':3};order_b={'first':3,'zed':{'b':2,'a':1}}
+        order_a={'consumed_signals':{'a':1,'b':2},'cycles':3};order_b={'cycles':3,'consumed_signals':{'b':2,'a':1}}
         q=r.make_model_book_delta(order_a,order_b,'1'*40,'2'*40,**opts)
         self.assertEqual(q['status'],'READY_EXACT_MODEL_DELTA')
         self.assertTrue(any(op['op']=='dict_order' and op['path']==[] for op in q['ops']))
         replay=r.restore_model_book_delta(order_a,q,'1'*40,'2'*40,**opts)
         self.assertEqual(r._json_bytes(replay),r._json_bytes(order_b))
         self.assertIsNone(r.restore_model_book_delta(order_b,q,'1'*40,'2'*40,**opts))
-        for bad in ({'candles_1m':[1]}, {'x':{'apiKey':'not-a-real-key'}}, {'x':'x'*20000},
-                    {str(i):i for i in range(r.DELTA_MAX_OPS+1)}):
-            self.assertEqual(r.make_model_book_delta({},bad,'1'*40,'2'*40,**opts)['status'],'UNKNOWN')
+        for bad,reason in (
+            ({'candles_1m':[1]},'DELTA_FORBIDDEN_PATH'),
+            ({'consumed_signals':{'apiKey':'not-a-real-key'}},'DELTA_FORBIDDEN_PATH'),
+            ({'consumed_signals':'x'*20000},'DELTA_VALUE_CAP'),
+            ({'consumed_signals':{str(i):i for i in range(r.DELTA_MAX_OPS+1)}},'DELTA_SOURCE_OR_CAP_UNKNOWN'),
+            ({'unreviewed_native_key':1},'DELTA_SCOPE_UNKNOWN')):
+            result=r.make_model_book_delta({},bad,'1'*40,'2'*40,**opts)
+            # A new mapping may be one set operation; exercise op cap via
+            # an existing mapping instead.
+            if reason=='DELTA_SOURCE_OR_CAP_UNKNOWN':
+                result=r.make_model_book_delta({'consumed_signals':{}},bad,'1'*40,'2'*40,**opts)
+                reason='DELTA_OP_CAP'
+            self.assertEqual(result['status'],'UNKNOWN')
+            self.assertEqual(result['reason'],reason)
+            self.assertNotIn('ops',result)
+
+    def test_nested_native_alt_proof_raw_source_privacy(self):
+        opts=dict(source_frame_sha256='a'*64,nominal_asof=self.now)
+        slot=p.slot('LINK_USDT')+'_active'
+        for alias in ('closed_m15','Closed-H1','closed.h4','closed_bars','_v164_inputs','order_book','trade-tape','raw-depth'):
+            raw={slot:{'sizing':{'primary_leverage_witness':{'candidate':{'primary_alt_horizon_proof':{
+                alias:[{'t':1798182972,'o':1.,'h':2.,'l':.5,'c':1.5}]
+            }}}}}}
+            result=r.make_model_book_delta({},raw,'1'*40,'2'*40,**opts)
+            self.assertEqual(result['status'],'UNKNOWN')
+            self.assertEqual(result['reason'],'DELTA_FORBIDDEN_PATH')
+            self.assertNotIn('ops',result)
+            self.assertNotIn(alias,str(result))
+        disguised={slot:{'unexpected':[[1798182972000,1.,2.,.5,1.5]]}}
+        result=r.make_model_book_delta({},disguised,'1'*40,'2'*40,**opts)
+        self.assertEqual(result['reason'],'DELTA_RAW_SOURCE_SHAPE')
+        safe={'archived':{'trades':1,'closed_ts':self.now,'net':0.}}
+        self.assertEqual(r.make_model_book_delta({},safe,'1'*40,'2'*40,**opts)['status'],'READY_EXACT_MODEL_DELTA')
 
     def test_recover_original_witness_after_native_runner_move(self):
         _,a=self.native_admission('MARKET')

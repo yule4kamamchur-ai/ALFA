@@ -252,7 +252,17 @@ DELTA_MAX_VALUE_BYTES=16384
 DELTA_MAX_DEPTH=24
 _DELTA_FORBIDDEN=frozenset(('authorization','api_key','api_secret','private_key','password','access_token','secret','token','pem',
     'candles_1m','candles_5m','candles_15m','_trend_h1','_trend_h4','_potential_series','raw_bars',
-    'raw_market','prepared_input','market_receipts','execution_payload'))
+    'raw_market','prepared_input','market_receipts','execution_payload','closed_m1','closed_m5','closed_m15','closed_h1','closed_h4',
+    'closed_bars','_v164_inputs','_v164_flow','orderbook','order_book','trade_tape','raw_trades','raw_depth','raw_orderbook'))
+_DELTA_SAFE_REASONS=frozenset(('DELTA_FORBIDDEN_PATH','DELTA_RAW_SOURCE_SHAPE','DELTA_VALUE_CAP','DELTA_VALUE_DEPTH','DELTA_VALUE_SHAPE',
+    'DELTA_OP_CAP','DELTA_BYTE_CAP','DELTA_PATH','DELTA_PATH_DEPTH','DELTA_RESTORE_MISMATCH','DELTA_SCOPE_UNKNOWN','BOOK_SHAPE'))
+_DELTA_RAW_ALIASES=frozenset(('closedbars','closedcandles','closedohlc','closedohlcv','marketdata','rawdata','rawsource',
+    'preparedinput','executionpayload','marketreceipts','sourceframe','inputframe','rawframe','v164inputs','v164flow',
+    'orderbook','orderbookdepth','orderbookbids','orderbookasks','depthlevels','depthbids','depthasks','bids','asks',
+    'tradetape','tradeprints','rawtrades','rawdepth','raworderbook','tradedata','rawbars','rawmarket','ohlc','ohlcv',
+    'bars','candles','klines','kline','series','frames','potentialseries','candledataseries'))
+_DELTA_SECRET_ALIASES=frozenset(('apikey','apisecret','privatekey','password','accesstoken','authorization','secret','token','pem',
+    'clientsecret','refreshtoken','sessiontoken','bearertoken','authheader','secretkey','privatepem'))
 
 
 def _json_bytes(v):
@@ -275,21 +285,49 @@ def _sha40(v):
     return type(v) is str and len(v)==40 and all(x in '0123456789abcdef' for x in v)
 
 
+def _normalized_key(k):
+    return ''.join(c for c in k.lower() if c.isascii() and c.isalnum()) if type(k) is str else ''
+
+
 def _check_key(k):
-    normalized=k.lower().replace('_','').replace('-','') if type(k) is str else ''
+    normalized=_normalized_key(k)
+    # Native ALT proof stores nested complete closed_m15/closed_h1 bars.
+    # Alias normalization is punctuation-insensitive, not a raw-key-only deny.
+    closed_frame=(normalized.startswith('closed') and normalized[6:] in
+                  ('m1','m3','m5','m15','m30','h1','h4','d1','1m','3m','5m','15m','30m','1h','4h','1d','60m','240m'))
     if (type(k) is not str or not k or len(k)>220 or k.lower() in _DELTA_FORBIDDEN
-        or normalized in ('apikey','apisecret','privatekey','password','accesstoken','authorization','secret','token','pem')
-        or normalized.startswith('candles')):
+        or normalized in _DELTA_SECRET_ALIASES or normalized in _DELTA_RAW_ALIASES
+        or normalized.startswith(('candles','rawbars','rawtrades','rawdepth','raworderbook','orderbook','tradetape'))
+        or closed_frame):
         raise ValueError('DELTA_FORBIDDEN_PATH')
+
+
+_DELTA_MODEL_ROOTS=frozenset(('_v167_slots','_v168_asof','admissions','archived','archived_last_closed_ts',
+    'cat_a_counts','cat_a_cycle','cat_a_rejections','consumed_signals','cycles','last_run_ts','last_summary',
+    'mdd','peak','started_ts','v168_probe_history','v168_probe_seen','v168_probe_unfilled','v168_probes',
+    'v168_quota_cancelled_total','v1712_restore_cancelled','v1718_archived_asset_stats','v178_pairs',
+    'v176_gate','v175_pressure','v172_capital','v179_contexts','v180_rehabilitation'))
+
+
+def _check_root(k):
+    slots=tuple(p.slot(sym) for sym in (*p.universe.ACTIVE_SYMBOLS,*p.universe.RETIRED_SYMBOLS))
+    if (k not in _DELTA_MODEL_ROOTS and k not in (p.paper_session.KEY,p.CAPITAL_KEY)
+        and not any(k==slot+suffix for slot in slots for suffix in ('_active','_history','_unfilled','_daily','_prior_daily'))):
+        raise ValueError('DELTA_SCOPE_UNKNOWN')
 
 
 def _check_path(path):
     if type(path) is not list or not path or len(path)>DELTA_MAX_DEPTH:
         raise ValueError('DELTA_PATH')
-    for k in path:
+    if type(path[0]) is not str:raise ValueError('DELTA_PATH')
+    _check_key(path[0]);_check_root(path[0])
+    for i,k in enumerate(path):
         if type(k) is int:
             if k<0:raise ValueError('DELTA_PATH')
-        else:_check_key(k)
+        else:
+            _check_key(k)
+            if i<len(path)-1 and _normalized_key(k) in ('trades','deals','depth','book','tape','volumelevels','pricelevels','market'):
+                raise ValueError('DELTA_RAW_SOURCE_SHAPE')
 
 
 def _check_value(value):
@@ -298,9 +336,21 @@ def _check_value(value):
     def walk(v,depth):
         if depth>DELTA_MAX_DEPTH:raise ValueError('DELTA_VALUE_DEPTH')
         if type(v) is dict:
+            names={_normalized_key(k) for k in v}
+            # Defense in depth against raw OHLC rows hidden under an alias.
+            if {'o','h','l','c'}<=names or {'open','high','low','close'}<=names:
+                raise ValueError('DELTA_RAW_SOURCE_SHAPE')
+            if ({'price','quantity'}<=names or {'price','qty'}<=names) and names&{'timestamp','ts','side','bid','ask'}:
+                raise ValueError('DELTA_RAW_SOURCE_SHAPE')
             for k,x in v.items():
-                _check_key(k);walk(x,depth+1)
+                _check_key(k)
+                if _normalized_key(k) in ('trades','deals','depth','book','tape','volumelevels','pricelevels','market') and type(x) in (dict,list):
+                    raise ValueError('DELTA_RAW_SOURCE_SHAPE')
+                walk(x,depth+1)
         elif type(v) is list:
+            # Candle tuple with epoch timestamp and four numeric prices.
+            if len(v)>=5 and _num(v[0]) and 1e9<=v[0]<=1e14 and all(_num(x) for x in v[1:5]):
+                raise ValueError('DELTA_RAW_SOURCE_SHAPE')
             for x in v:walk(x,depth+1)
         elif v is not None and type(v) not in (str,bool,int,float):
             raise ValueError('DELTA_VALUE_SHAPE')
@@ -322,7 +372,7 @@ def make_model_book_delta(baseline_after,model_after,build_sha,anchor_runtime_sh
     Store the result only outside the primary book. No frame/book dump,
     truncated operation list, root replacement, or assumed next-state hash.
     """
-    unknown=dict(version=DELTA_VERSION,status=UNKNOWN,reason='DELTA_SOURCE_OR_CAP_UNKNOWN')
+    unknown=dict(version=DELTA_VERSION,status=UNKNOWN,reason='DELTA_SOURCE_IDENTITY_UNKNOWN')
     if not (_sha40(build_sha) and _sha40(anchor_runtime_sha) and type(source_frame_sha256) is str and len(source_frame_sha256)==64
             and all(c in '0123456789abcdef' for c in source_frame_sha256) and type(nominal_asof) is int and nominal_asof>0):return unknown
     try:
@@ -333,7 +383,9 @@ def make_model_book_delta(baseline_after,model_after,build_sha,anchor_runtime_sh
             if len(ops)>=DELTA_MAX_OPS:raise ValueError('DELTA_OP_CAP')
             for v in fields.values():_check_value(v)
             if op=='dict_order':
-                for k in fields['keys']:_check_key(k)
+                for k in fields['keys']:
+                    _check_key(k)
+                    if not path:_check_root(k)
             ops.append(dict(op=op,path=list(path),**fields))
         def diff(x,y,path):
             if _same(x,y):return
@@ -370,8 +422,10 @@ def make_model_book_delta(baseline_after,model_after,build_sha,anchor_runtime_sh
         if check is None or _ordered_hash(check)!=body['model_book_sha256']:
             raise ValueError('DELTA_RESTORE_MISMATCH')
         return result
-    except (AttributeError,KeyError,TypeError,ValueError,OverflowError,ArithmeticError):
-        return unknown
+    except (AttributeError,KeyError,TypeError,ValueError,OverflowError,ArithmeticError) as exc:
+        # Never serialize path, offending key, raw values or exception repr.
+        reason=str(exc) if str(exc) in _DELTA_SAFE_REASONS else 'DELTA_SOURCE_OR_CAP_UNKNOWN'
+        return {**unknown,'reason':reason}
 
 
 def restore_model_book_delta(baseline_prior,record,build_sha,anchor_runtime_sha,*,source_frame_sha256,nominal_asof):
@@ -403,7 +457,9 @@ def restore_model_book_delta(baseline_prior,record,build_sha,anchor_runtime_sha,
                 node=model
                 for k in path:node=child(node,k)
                 keys=op['keys'];_check_value(keys)
-                for k in keys:_check_key(k)
+                for k in keys:
+                    _check_key(k)
+                    if not path:_check_root(k)
                 if type(node) is not dict or any(type(k) is not str for k in keys) or len(keys)!=len(node) or set(keys)!=set(node):raise ValueError('DELTA_DICT_ORDER')
                 if len(set(keys))!=len(keys):raise ValueError('DELTA_DICT_ORDER')
                 # Order-only operation; no root value replacement or new keys.
