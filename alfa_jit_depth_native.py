@@ -239,6 +239,76 @@ def inspect_predepth(frame):
             'active_slots':len(active),'active_probes':len(probes),'active_pairs':len(pairs)}
 
 
+
+def _native_tape_fields(snapshot):
+    return {k:v for k,v in snapshot.items() if not k.startswith('depth_') and k not in ('best_bid','best_ask')}
+
+
+def _native_depth_flow_receipt_matches(receipt,flow,symbol,actual_ms):
+    """Actual native parser, exact complete depth projection and receipt clocks."""
+    import mexc_microstructure_v164 as micro
+    try:
+        if (type(receipt) is not dict or type(flow) is not dict
+            or receipt.get('url')!=ORIGIN+'/api/v1/contract/depth/'+symbol+'?limit=10'
+            or receipt.get('decision_ms')!=actual_ms or type(receipt.get('receive_ms')) is not int):
+            return False
+        stamp,_,_=_book(receipt['payload'],symbol)
+        receive=receipt['receive_ms']
+        if not 0<stamp<=receive<=actual_ms:return False
+        parsed=micro.parse_depth(receipt['payload'],receive)
+        projection={k:v for k,v in flow.items() if k.startswith('depth_') or k in ('best_bid','best_ask')}
+        return parsed==projection
+    except (ValueError,TypeError,KeyError,AttributeError,OverflowError,ArithmeticError):return False
+
+
+def _native_funding_witness(candidate,receipt,depth_receipt,nominal_ms,actual_ms):
+    """Only the official current funding endpoint supplies the pair interval.
+
+    No inferred fixed 8h schedule, no fallback to historical settlement
+    frequency or current ticker rate alone. A parity receipt is not a
+    live trade/fill release; the caller still needs actual source custody.
+    """
+    from decimal import Decimal,InvalidOperation
+    out={'status':'FUNDING_SOURCE_UNKNOWN','collect_cycle_hours':None,'next_settle_ms':None}
+    try:
+        sym=candidate['symbol']
+        if (type(receipt) is not dict or type(depth_receipt) is not dict
+            or receipt.get('url')!=ORIGIN+'/api/v1/contract/funding_rate/'+sym
+            or receipt.get('redirected') is not False or type(receipt.get('attempts')) is not int or receipt['attempts']!=1
+            or type(receipt.get('http_status')) is not int or receipt['http_status']!=200):
+            return out
+        p=receipt['payload'];d=p['data']
+        if (type(p) is not dict or p.get('success') is not True or type(p.get('code')) is not int or p['code']!=0
+            or type(d) is not dict or d.get('symbol')!=sym):return out
+        source=d['timestamp'];recv=receipt['receive_ms'];wire=receipt['wire_ms'];queue=receipt['queue_ms']
+        next_ts=d['nextSettleTime'];cycle=d['collectCycle'];depth_wire=depth_receipt['wire_ms']
+        if (not all(type(x) is int and x>0 for x in (source,recv,wire,queue,next_ts,cycle,depth_wire,nominal_ms,actual_ms))
+            or not 1<=cycle<=24 or not queue<=wire<=recv<=depth_wire<=actual_ms
+            or not 0<source<=recv or actual_ms-source>60000 or not nominal_ms<actual_ms):return out
+        out.update(collect_cycle_hours=cycle,next_settle_ms=next_ts)
+        previous=next_ts-cycle*3600000
+        # MEXC documents a settlement batching window up to 15 seconds.
+        if not previous+15000<min(nominal_ms,source) or not actual_ms<next_ts-15000:
+            out.update(status='FUNDING_SETTLEMENT_BOUNDARY_HOLD');return out
+        def number(x):
+            if type(x) not in (int,float,str):raise ValueError('Invalid funding number')
+            n=Decimal(str(x))
+            if not n.is_finite():raise ValueError('Nonfinite funding number')
+            return n
+        rate=number(d['fundingRate']);fair=number(d['fairPrice'])
+        mark=candidate.get('liquidation_mark') or {}
+        import alfa_primary_liquidation as liq
+        mark_source=mark.get('exchange_ts');mark_receive=mark.get('received_ts')
+        if (fair<=0 or mark.get('source')!=liq.MARK_SOURCE or mark.get('symbol')!=sym
+            or type(mark_source) is not int or type(mark_receive) is not int
+            or not 0<mark_source<=mark_receive<=nominal_ms or actual_ms-mark_source>60000
+            or (number(mark['bid']),number(mark['ask']))!=(number(candidate['bid']),number(candidate['ask']))):return out
+        if rate!=number(candidate['funding_rate']) or fair!=number(mark['fair_price']):
+            out.update(status='FUNDING_OR_MARK_REBUILD_REQUIRED');return out
+        out.update(status='FUNDING_SOURCE_PARITY_ONLY',source_ms=source,receive_ms=recv)
+        return out
+    except (ValueError,TypeError,KeyError,AttributeError,OverflowError,ArithmeticError,InvalidOperation):return out
+
 _PRIMARY_FIXTURE_SCOPE=ContextVar('alfa_native_primary_fixture_stage',default=None)
 
 
@@ -248,7 +318,7 @@ def _staged_fixture_allowed(nominal_ms):
 
 class FixturePrimaryContinuation:
     """One suspended actual native primary body on an owned detached clone."""
-    def __init__(self,runner,book,state,checkpoint,context,preflow,fixture_transport):
+    def __init__(self,runner,book,state,checkpoint,context,preflow,fixture_transport,t0_deals):
         self._runner=runner
         self._context=context
         self._book=book
@@ -256,25 +326,26 @@ class FixturePrimaryContinuation:
         self._checkpoint=deepcopy(checkpoint)
         self._preflow=deepcopy(preflow)
         self._fixture_transport=fixture_transport
+        self._t0_deals=deepcopy(t0_deals)
         self._preview_done=False
         self._done=False
 
     def checkpoint(self):
         return deepcopy(self._checkpoint)
 
-    def evaluate_priority_batch_v2(self,flow,actual_ms,*,depth_receipts=None):
+    def evaluate_priority_batch_v2(self,flow,actual_ms,*,depth_receipts=None,funding_receipts=None):
         """Re-evaluate actual native V171, postflow and funded gates on a t1 clone.
 
         Cannot resume or create an order at t1: independent native funding,
         V171 ancestry and actual portfolio lifecycle remain unverified.
         The normal t0 continuation remains untouched.
         """
-        return self._context.run(self._preview_t1,flow,actual_ms,depth_receipts)
+        return self._context.run(self._preview_t1,flow,actual_ms,depth_receipts,funding_receipts)
 
     def preview_t1(self,flow,actual_ms):
         return self.evaluate_priority_batch_v2(flow,actual_ms)
 
-    def _preview_t1(self,flow,actual_ms,depth_receipts=None):
+    def _preview_t1(self,flow,actual_ms,depth_receipts=None,funding_receipts=None):
         import mexc_profit_v168 as p
         import alfa_primary_alt_horizon as h
         nominal=self._checkpoint['nominal_ms']
@@ -299,17 +370,33 @@ class FixturePrimaryContinuation:
         if type(flow) is not dict or set(flow)!=symbols:
             raise ValueError('Native t1 preview requires exact flow roster')
         priority=set(self._checkpoint['priority_symbols'])
-        if depth_receipts is not None:
-            if type(depth_receipts) is not dict or not set(depth_receipts)<=priority:
-                raise ValueError('Detached t1 receipts must bind only native priority symbols')
-            depth_receipts=deepcopy(depth_receipts)
+        # Every consumed depth field must be the actual native parser output
+        # from its exact receipt, including both imbalance fields and layout.
+        # Non-depth tape is the already-acquired causal frozen source.
+        if type(depth_receipts) is not dict or set(depth_receipts)!=symbols:
+            report.update(status='HOLD_T1_DEPTH_PROVENANCE_UNKNOWN');return report
+        depth_receipts=deepcopy(depth_receipts)
+        if type(self._t0_deals) is not dict or set(self._t0_deals)!=symbols:
+            report.update(status='HOLD_T1_TAPE_ANTECEDENT_UNKNOWN');return report
+        if funding_receipts is not None:
+            if type(funding_receipts) is not dict or not set(funding_receipts)<=priority:
+                report.update(status='HOLD_T1_FUNDING_RECEIPT_SCOPE_UNKNOWN');return report
+            funding_receipts=deepcopy(funding_receipts)
         for sym,snap in flow.items():
-            if type(snap) is not dict:raise ValueError('Invalid fixture flow')
+            if type(snap) is not dict:
+                report.update(status='HOLD_T1_INVALID_FLOW');return report
             stamp=snap.get('depth_ts');receive=snap.get('depth_received_ts')
             if type(stamp) is not int or type(receive) is not int or not 0<stamp<=receive<=actual_ms:
                 report.update(status='HOLD_T1_DEPTH_CLOCK_UNKNOWN');return report
             if actual_ms-stamp>(2000 if sym in priority else 30000):
                 report.update(status='HOLD_T1_DEPTH_STALE');return report
+            if not _native_depth_flow_receipt_matches(depth_receipts[sym],snap,sym,actual_ms):
+                report.update(status='HOLD_T1_DEPTH_FLOW_IDENTITY_UNKNOWN');return report
+            if _native_tape_fields(snap)!=self._t0_deals[sym]:
+                report.update(status='HOLD_T1_TAPE_ANCESTOR_CHANGED');return report
+        report['native_depth_parse_bound_count']=len(symbols)
+        report['frozen_tape_bound_count']=len(symbols)
+        report['funding_source_checks']=[]
         for c in eligible:
             snap=flow[c['symbol']]
             # No ticker/order geometry rewrite. A change calls for a new
@@ -324,6 +411,11 @@ class FixturePrimaryContinuation:
                 report.update(status='HOLD_T1_QUOTE_SIGNAL_CLOCK_UNKNOWN');return report
             if c.get('primary_target_frozen')!=[c.get(k) for k in h.FIELDS]:
                 report.update(status='HOLD_T1_FROZEN_TARGET_UNKNOWN');return report
+            if c['symbol'] in priority and funding_receipts is not None:
+                source=_native_funding_witness(c,funding_receipts.get(c['symbol']),depth_receipts[c['symbol']],nominal,actual_ms)
+                report['funding_source_checks'].append({'symbol':c['symbol'],**source})
+                if source['status']!='FUNDING_SOURCE_PARITY_ONLY':
+                    report.update(status='HOLD_T1_FUNDING_SOURCE_UNKNOWN_OR_CHANGED');return report
         # Every actual V171 pool member must have its exact native source
         # antecedent, not only a caller-supplied gate verdict. Other paths are
         # NOT_EVALUATED until their original estimator inputs can be replayed.
@@ -390,11 +482,7 @@ class FixturePrimaryContinuation:
                     rejection={}
                     raw=(depth_receipts or {}).get(pick['symbol'])
                     if raw is not None:
-                        import alfa_jit_depth_off as depth
-                        stamp,bid,ask=depth._book(raw['payload'],pick['symbol'])
-                        snap=flow[pick['symbol']]
-                        if (stamp!=snap['depth_ts'] or raw.get('receive_ms')!=snap['depth_received_ts']
-                            or (bid[0],ask[0])!=(depth._num(snap['best_bid']),depth._num(snap['best_ask']))):
+                        if not _native_depth_flow_receipt_matches(raw,flow[pick['symbol']],pick['symbol'],actual_ms):
                             report.update(status='HOLD_T1_RECEIPT_FLOW_IDENTITY_CHANGED');return report
                         boundary=evaluate_native_creation_boundary_fixture(c1,b1,actual_ms,raw)
                         report['native_creation_boundary']=boundary['boundary']
@@ -451,7 +539,7 @@ class FixturePrimaryContinuation:
 
 
 @contextmanager
-def open_primary_fixture(sc,book,state,inputs,transfers=(),*,fixture_transport,allow_new=True):
+def open_primary_fixture(sc,book,state,inputs,transfers=(),*,fixture_transport,allow_new=True,t0_deals=None):
     """Actual native resumable primary stage, only at a known fixture clock.
 
     Caller must provide independently prepared control transfer inputs; this is
@@ -488,7 +576,7 @@ def open_primary_fixture(sc,book,state,inputs,transfers=(),*,fixture_transport,a
     runner=driver()
     try:
         cp,preflow=context.run(next,runner)
-        session=FixturePrimaryContinuation(runner,b,x,cp,context,preflow,fixture_transport)
+        session=FixturePrimaryContinuation(runner,b,x,cp,context,preflow,fixture_transport,t0_deals)
         try:yield session
         finally:session.close()
     finally:context.run(runner.close)
@@ -614,7 +702,7 @@ def open_parallel_fixture(sc,root,state,inputs,deals,*,fixture_transport,
     import os
     v168_on=primary_allow and os.getenv('BZU_V168_PAPER','true').lower() in ('true','1','yes')
     with open_primary_fixture(sc,books.get(p.PROFILE,{}),x,raw,transfers,
-                              fixture_transport=fixture_transport,allow_new=v168_on) as primary:
+                              fixture_transport=fixture_transport,allow_new=v168_on,t0_deals=partial) as primary:
         session=FixtureParallelContinuation(sc,owned,x,raw,partial,setup,plan,staged_control,deepcopy(transfers),
                     primary,legacy,allow_new,allow_new_primary,closures)
         yield session

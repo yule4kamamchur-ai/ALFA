@@ -273,7 +273,15 @@ class NativeDepthJITTests(unittest.TestCase):
                     inputs=x.pop('_v164_inputs');flow=x.pop('_v164_flow')
                     if complete_preferred and arm==1:
                         before=deepcopy((book,x,inputs,flow))
-                        with native.open_primary_fixture(sc,book,x,inputs,fixture_transport=frozen,allow_new=True) as continuation:
+                        tape={sym:native._native_tape_fields(snap) for sym,snap in flow.items()}
+                        receipts={sym:{'url':native.ORIGIN+'/api/v1/contract/depth/'+sym+'?limit=10',
+                            'payload':captured[native.ORIGIN+'/api/v1/contract/depth/'+sym+'?limit=10'],
+                            'receive_ms':snap['depth_received_ts'],'decision_ms':now+100} for sym,snap in flow.items()}
+                        # Same actual native parser, mismatched imbalance and malformed receipt fail closed.
+                        sym='SOL_USDT';bad_flow={**flow[sym],'depth_qty_imbalance':.987654}
+                        self.assertFalse(native._native_depth_flow_receipt_matches(receipts[sym],bad_flow,sym,now+100))
+                        self.assertFalse(native._native_depth_flow_receipt_matches({'url':receipts[sym]['url']},flow[sym],sym,now+100))
+                        with native.open_primary_fixture(sc,book,x,inputs,fixture_transport=frozen,allow_new=True,t0_deals=tape) as continuation:
                             checkpoint=continuation.checkpoint()
                             self.assertEqual(checkpoint['stage'],'NATIVE_PRE_FLOW_FIXED_FIXTURE')
                             self.assertIsNone(checkpoint['final_eligible'])
@@ -285,10 +293,12 @@ class NativeDepthJITTests(unittest.TestCase):
                             # Isolate the t1 observer receipts from the t0 parity trace.
                             before_dna=len(dna_rows);before_evidence=len(evidence)
                             with patch('time.time_ns',return_value=(now+100)*1000000):
-                                preview=continuation.evaluate_priority_batch_v2(flow,now+100)
+                                preview=continuation.evaluate_priority_batch_v2(flow,now+100,depth_receipts=receipts)
                                 self.assertEqual(preview['status'],'HOLD_T1_NATIVE_FILTERS_ONLY')
                                 self.assertEqual(preview['stage_counts']['preflow'],1)
                                 self.assertEqual(preview['stage_counts']['after_V171'],1)
+                                self.assertEqual(preview['native_depth_parse_bound_count'],7)
+                                self.assertEqual(preview['frozen_tape_bound_count'],7)
                                 self.assertEqual(preview['V171_recheck'],[{'status':'V1711_ASSET_DNA_PAPER','eligible':True,'same_t0_status':True,'same_t0_rank':True,'same_t0_evidence':True,'same_t0_native_metadata':True}])
                                 self.assertIsNone(preview['native_admission'])
                                 self.assertIsNone(preview['native_final_eligible'])
@@ -319,6 +329,32 @@ class NativeDepthJITTests(unittest.TestCase):
                   'dna':[(row[1],row[2]) for row in dna_rows],'targets':[(row[1],row[2],row[3]) for row in target_rows],
                   'final_funded':len(funded),'final_category_a':len(cats),'liquidation_trials':len(liqs),
                   'status':'FIXTURE_FINAL_RANK_ONLY_NOT_LIVE' if trace.get('final_ranked') else 'NO_FINAL_ELIGIBLE_NOT_EVALUATED'})
+
+    def test_current_funding_source_requires_exact_interval_rate_mark_and_clock(self):
+        import alfa_primary_liquidation as liq
+        nominal=NOW+60000;actual=nominal+500;sym='SOL_USDT'
+        c={'symbol':sym,'bid':99.99,'ask':100.,'funding_rate':.0001,
+            'liquidation_mark':liq.capture_mark({'symbol':sym,'timestamp':nominal,
+                 'bid1':99.99,'ask1':100.,'fairPrice':100.},nominal)}
+        receipt={'url':native.ORIGIN+'/api/v1/contract/funding_rate/'+sym,'redirected':False,
+            'attempts':1,'http_status':200,'queue_ms':nominal+10,'wire_ms':nominal+20,
+            'receive_ms':nominal+100,'payload':{'success':True,'code':0,'data':{
+                'symbol':sym,'fundingRate':.0001,'fairPrice':100.,'collectCycle':8,
+                'nextSettleTime':NOW+8*3600000,'timestamp':nominal+50}}}
+        depth={'wire_ms':nominal+250}
+        out=native._native_funding_witness(c,receipt,depth,nominal,actual)
+        self.assertEqual(out['status'],'FUNDING_SOURCE_PARITY_ONLY')
+        self.assertEqual(out['collect_cycle_hours'],8)
+        for field,value,status in (
+            ('nextSettleTime',actual+100,'FUNDING_SETTLEMENT_BOUNDARY_HOLD'),
+            ('fundingRate',.0002,'FUNDING_OR_MARK_REBUILD_REQUIRED'),
+            ('fairPrice',101.,'FUNDING_OR_MARK_REBUILD_REQUIRED'),
+            ('timestamp',actual+100,'FUNDING_SOURCE_UNKNOWN'),
+            ('collectCycle',None,'FUNDING_SOURCE_UNKNOWN')):
+            bad=deepcopy(receipt);bad['payload']['data'][field]=value
+            self.assertEqual(native._native_funding_witness(c,bad,depth,nominal,actual)['status'],status)
+        self.assertEqual(native._native_funding_witness(c,receipt,{'wire_ms':nominal+50},nominal,actual)['status'],'FUNDING_SOURCE_UNKNOWN')
+        self.assertEqual(native._native_funding_witness(c,{},depth,nominal,actual)['status'],'FUNDING_SOURCE_UNKNOWN')
 
     def test_t1_ALT_sibling_keeps_t0_proof_and_audit(self):
         import test_alfa_primary_alt_horizon as existing
