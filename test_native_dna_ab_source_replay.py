@@ -97,6 +97,107 @@ class SourceReplayTests(unittest.TestCase):
         self.assertIsNone(src.append_decisions(blocked,dict(status='HOLD',continuity_cap_diagnostic=malformed),meta3)['continuity_cap_diagnostic'])
         self.assertEqual(src.append_decisions(got,dict(status='HOLD',continuity_cap_diagnostic=malformed),meta3)['continuity_cap_diagnostic'],cap)
 
+    def test_strict_actual_wall_proof_and_b_divergence_unknown(self):
+        import alfa_primary_depth_gate as gate
+        import test_native_dna_ab_receipts as rf
+        from mexc_microstructure_v164 import REST_DEPTH_LAYOUT
+        c=rf.candidate();now=rf.NOW
+        snapshot=dict(symbol=c['symbol'],depth_ts=now-1500,depth_received_ts=now-500,
+            depth_layout=REST_DEPTH_LAYOUT,best_bid=.3532,best_ask=.3533)
+        proof=gate.check(c,snapshot,now,now+500)
+        self.assertEqual(proof['status'],'PASS');self.assertEqual(proof['age_ms'],2000)
+        def report_for(proof):
+            p={**c,'primary_depth_admission':{**proof,'attempt_ordinal':1}}
+            return gate.report([p],[p] if proof['status']=='PASS' else [])
+        report=report_for(proof)
+        a=replay._DepthWallReplay(report,False,{},None,None,[])
+        # Frozen replay actual_ms is nominal, but proof is exact real check.
+        self.assertEqual(a.check(c,snapshot,now,now)['checked_ms'],now+500)
+        a.finish({'primary_depth_final_gate':report})
+        stale=gate.check(c,snapshot,now,now+501)
+        self.assertEqual(stale['status'],'STALE')
+        st=report_for(stale)
+        aa=replay._DepthWallReplay(st,False,{},None,None,[])
+        self.assertEqual(aa.check(c,snapshot,now,now)['status'],'STALE')
+        aa.finish({'primary_depth_final_gate':st})
+        before=[dict(depth_input_sha256='a'*64,depth_output_sha256='b'*64,depth_after_sha256='c'*64,event_sha256='d'*64)]
+        b=replay._DepthWallReplay(report,True,{'cycles':1},{'cycles':1},before,before)
+        self.assertEqual(b.check(c,snapshot,now,now)['age_ms'],2000)
+        b.finish({'primary_depth_final_gate':report})
+        novel=rf.candidate(event=5993943)
+        for prior,screens,variant in (({'cycles':2},before,c),({'cycles':1},[],c),({'cycles':1},before,novel)):
+            bad=replay._DepthWallReplay(report,True,prior,{'cycles':1},before,screens)
+            self.assertEqual(bad.check(variant,snapshot,now,now)['status'],'UNKNOWN')
+            with self.assertRaisesRegex(ValueError,'NATIVE_B_DEPTH_TIMING_UNKNOWN'):
+                bad.finish({'primary_depth_final_gate':report})
+        no_attempt=replay._DepthWallReplay(report,True,{'cycles':2},{'cycles':1},before,[])
+        no_attempt.finish({'primary_depth_final_gate':gate.report([],[])})
+        incomplete={**report,'status':'INCOMPLETE'}
+        with self.assertRaisesRegex(ValueError,'NATIVE_A_DEPTH_RECEIPT_INCOMPLETE'):
+            replay._DepthWallReplay(incomplete,False,{},None,None,[])
+        wrong=replay._DepthWallReplay(report,False,{},None,None,[])
+        self.assertEqual(wrong.check(c,{**snapshot,'depth_ts':now-1501},now,now)['status'],'UNKNOWN')
+        with self.assertRaisesRegex(ValueError,'NATIVE_A_DEPTH_PROOF_MISMATCH'):
+            wrong.finish({'primary_depth_final_gate':report})
+
+    def test_explicit_prospective_epoch_old_chain_global_dedup_three_ready(self):
+        import alfa_dna_native_replay_receipts as native
+        meta=dict(asof_ts=100,frame_sha256='a'*64,prior_book_sha256='b'*64,baseline_receipt_sha256='c'*64,
+                  code_build_sha='d'*40,prior_runtime_sha='e'*40,actual_depth_report_sha256='f'*64)
+        old_event={'event_sha256':'1'*64,'actual_paper_placement':None,'hypothetical_b_placement':None,
+                   'paired_complete':False,'terminal_status':'NOT_EVALUATED'}
+        old=src.append_decisions(None,dict(status='OBSERVED_NATIVE_PAIRED_DECISIONS',asof_ts=100,records=[old_event],
+            model_epoch_started=True,model_delta=dict(status='UNKNOWN',reason='DELTA_RAW_SOURCE_SHAPE')),meta)
+        meta2={**meta,'asof_ts':200}
+        privacy=dict(version='DNA_DELTA_PRIVACY_DIAG_V1',status='UNKNOWN',reason='DELTA_OP_CAP',privacy_diagnostic=None,
+            asof_ts=200,frame_sha256=meta2['frame_sha256'],code_build_sha=meta2['code_build_sha'],
+            prior_runtime_sha=meta2['prior_runtime_sha'],historic_continuity_restored=False)
+        old=src.append_decisions(old,dict(status='HOLD',continuity_privacy_diagnostic=privacy),meta2)
+        meta3={**meta,'asof_ts':300}
+        cap=dict(version='DNA_DELTA_CAP_DIAG_V1',status='READY_EXACT_MODEL_DELTA',reason=None,privacy_diagnostic=None,
+            asof_ts=300,frame_sha256=meta3['frame_sha256'],code_build_sha=meta3['code_build_sha'],
+            prior_runtime_sha=meta3['prior_runtime_sha'],historic_continuity_restored=False,
+            operation_diagnostic=dict(observed_operations=39,histogram={'DISPLAY_OTHER':39},cap_class=None,compacted_display_rows=1,prefix_only=False))
+        old=src.append_decisions(old,dict(status='HOLD',continuity_cap_diagnostic=cap),meta3)
+        old_copy=deepcopy(old)
+        opts={k:cap[k] for k in ('asof_ts','frame_sha256','code_build_sha','prior_runtime_sha')}
+        with patch.object(src,'CENSOR_OLD_HEAD',old['head_sha256']),patch.object(src,'CENSOR_OLD_COUNT',1),patch.object(src,'CENSOR_CAP_PROOF',opts):
+            current=old
+            for i in range(3):
+                m={**meta,'asof_ts':400+100*i,'frame_sha256':str(i+3)*64}
+                marker=src.prospective_epoch_transition(current,m,1,'9'*64) if i==0 else None
+                if i==0:self.assertIsNotNone(marker)
+                event={**old_event,'event_sha256':str(i+4)*64}
+                d=native.make_model_book_delta({'cycles':i},{'cycles':i+1},m['code_build_sha'],m['prior_runtime_sha'],
+                    source_frame_sha256=m['frame_sha256'],nominal_asof=m['asof_ts'])
+                result=dict(status='OBSERVED_NATIVE_PAIRED_DECISIONS',asof_ts=m['asof_ts'],records=[old_event,event],
+                    model_epoch_started=True,model_genesis=i==0,model_delta=d,depth_a_status='EXACT_ACTUAL_WALL_PROOF',
+                    depth_b_status='B_NO_FINAL_ATTEMPT',actual_depth_report_sha256=m['actual_depth_report_sha256'])
+                if marker is not None:result['model_epoch_transition']=marker
+                current=src.append_decisions(current,result,m)
+                self.assertEqual(current['decisions'][0],old_copy['decisions'][0])
+                self.assertEqual(current['decision_count'],i+2)
+                self.assertEqual(current['censored_old_decision_count'],1)
+                self.assertEqual(current['prospective_decision_count'],i+1)
+                self.assertEqual(current['duplicate_events_this_cycle'],1)
+                self.assertEqual(current['paired_complete'],0)
+                self.assertEqual(current['prospective_consecutive_ready'],i+1)
+                self.assertEqual(current['prospective_three_cycle_ready'],i==2)
+                self.assertEqual(len(src.active_epoch_rows(current)),i+1)
+                self.assertIsNone(src.prospective_epoch_transition(current,m,0,'9'*64))
+            self.assertEqual(old,old_copy)
+            # Old censored ID cannot become a future no-admission outcome.
+            m={**meta,'asof_ts':800,'frame_sha256':'8'*64}
+            d=native.make_model_book_delta({'cycles':3},{'cycles':4},m['code_build_sha'],m['prior_runtime_sha'],
+                source_frame_sha256=m['frame_sha256'],nominal_asof=m['asof_ts'])
+            bad=dict(status='OBSERVED_NATIVE_PAIRED_DECISIONS',asof_ts=800,records=[],model_epoch_started=True,model_delta=d,
+                depth_a_status='EXACT_ACTUAL_WALL_PROOF',depth_b_status='B_NO_FINAL_ATTEMPT',
+                actual_depth_report_sha256=m['actual_depth_report_sha256'],terminal_updates=[
+                    dict(event_sha256=old_event['event_sha256'],arm='A',observed_asof_ts=800,
+                        outcome=dict(status='NO_ADMISSION_AT_FROZEN_DECISION',terminal=True,cost_complete=True,net_usdt=None,opportunity_net_usdt=0.))])
+            with self.assertRaisesRegex(ValueError,'CENSORED_TERMINAL_ATTEMPT'):src.append_decisions(current,bad,m)
+            self.assertEqual(src.append_decisions(current,dict(status='HOLD',reason='MODEL_CONTINUITY_HOLD'),m)['prospective_consecutive_ready'],0)
+
     def test_off_no_extra_file_and_capture_cap(self):
         with TemporaryDirectory() as tmp,patch.dict(os.environ):
             root=Path(tmp);self.cfg(root)
@@ -216,7 +317,7 @@ class SourceReplayTests(unittest.TestCase):
             frame,error=src.load_exact(root/'alfa-private',meta,prior,summary['decision_audit']['native_dna_ab_receipts'])
             self.assertIsNone(error)
             replay._persist_shape(book)
-            report=replay.evaluate(frame,prior,book,summary['decision_audit']['native_dna_ab_receipts'],meta)
+            report=replay.evaluate(frame,prior,book,summary['decision_audit']['native_dna_ab_receipts'],meta,actual_depth_report=summary['primary_depth_final_gate'])
             self.assertEqual(prior,before);self.assertEqual(len(calls),n_calls)
             self.assertEqual(report['paired_complete'],0)
             self.assertFalse(report['actual_realised_from_counterfactual'])
@@ -245,7 +346,7 @@ class SourceReplayTests(unittest.TestCase):
                 s2=advance_a();src.finish(cap2,prior2,s2);replay._persist_shape(a2)
                 meta2=s2['decision_audit']['native_dna_ab_source']
                 frame2,error=src.load_exact(root/'alfa-private',meta2,prior2,s2['decision_audit']['native_dna_ab_receipts']);self.assertIsNone(error)
-                r2=replay.evaluate(frame2,prior2,a2,s2['decision_audit']['native_dna_ab_receipts'],meta2,journal,now)
+                r2=replay.evaluate(frame2,prior2,a2,s2['decision_audit']['native_dna_ab_receipts'],meta2,journal,now,s2['primary_depth_final_gate'])
                 self.assertEqual(r2['status'],'OBSERVED_NATIVE_PAIRED_DECISIONS',r2.get('reason'))
                 self.assertFalse(r2['model_genesis'])
                 self.assertEqual(r2['model_continuity_status'],'READY_EXACT_MODEL_DELTA',(r2.get('model_delta') or {}).get('reason'))

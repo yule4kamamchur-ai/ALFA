@@ -333,7 +333,9 @@ class NativeReplayReceiptTests(unittest.TestCase):
         d={'event_sha256':ev,'actual_paper_placement':{**place,'status':'EXACT_ACTUAL_PAPER_PLACEMENT'},
             'hypothetical_b_placement':{**place,'status':'DETACHED_MODEL_PLACEMENT'},
             'paired_complete':False,'terminal_status':'NOT_EVALUATED'}
-        previous={'decisions':[{'event_sha256':ev,'decision':d}],'terminals':[]}
+        meta=dict(asof_ts=end-1,frame_sha256='a'*64,prior_book_sha256='b'*64,baseline_receipt_sha256='c'*64,
+            code_build_sha='d'*40,prior_runtime_sha='e'*40)
+        previous=source.append_decisions(None,dict(status='OBSERVED_NATIVE_PAIRED_DECISIONS',asof_ts=end-1,records=[d]),meta)
         updates,unknown=replay._terminal_updates(previous,[],prior_a,after_a,prior_b,after_b,end)
         self.assertEqual(unknown,0)
         self.assertEqual([u['outcome']['status'] for u in updates],
