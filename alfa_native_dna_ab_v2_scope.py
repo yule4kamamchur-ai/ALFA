@@ -97,7 +97,8 @@ def owner_launch_context(previous,env=None,now_ms=None):
         inputs=event.get('inputs') or {}
         raw=inputs.get(INPUT,'')
         if raw=='':raise ValueError('V2_PERMIT_SCOPE')
-        if KEY in (previous or {}):raise ValueError('V2_PERMIT_ALREADY_USED')
+        if (KEY in (previous or {}) or
+            ((previous or {}).get('v2_launch_refusal') or {}).get('continuity_broken') is True):raise ValueError('V2_PERMIT_ALREADY_USED')
         if (type(raw) is not str or len(raw.encode())>MAX_PERMIT_BYTES or
             env.get('GITHUB_EVENT_NAME')!='workflow_dispatch' or env.get('GITHUB_REPOSITORY')!=REPO or
             env.get('GITHUB_REPOSITORY_ID')!=REPO_ID or env.get('GITHUB_ACTOR_ID')!=OWNER_ID or
@@ -180,8 +181,8 @@ def validate_context(previous,context,meta):
     return journal['permit'],journal,rows,excluded
 def continuation_context(previous):
     journal=(previous or {}).get(KEY)
-    if journal is None:return None
     if ((previous or {}).get('v2_launch_refusal') or {}).get('continuity_broken') is True:return dict(mode='HOLD')
+    if journal is None:return None
     if not _verified(journal) or journal.get('status')!='READY':return dict(mode='HOLD')
     return dict(mode='CONTINUE',journal_sha256=journal['record_sha256'])
 def _source(meta):

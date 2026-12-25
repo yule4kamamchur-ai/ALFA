@@ -732,6 +732,14 @@ def after_stage(previous_path,stage_path,state,previous_state):
                     if not f.is_symlink() and f.is_file():f.unlink()
                 except OSError:pass
     if context is not None:
+        # Clean both fixed ephemeral source files even when the stage/source
+        # was incomplete and the child never ran. No raw retain on V2 HOLD.
+        if root is not None:
+            for name in (SOURCE_NAME,META_NAME):
+                f=root/name
+                try:
+                    if not f.is_symlink() and f.is_file():f.unlink()
+                except OSError:pass
         try:
             state[RUNTIME_KEY]=v2.append(previous,result,meta or {},context)
         except Exception:

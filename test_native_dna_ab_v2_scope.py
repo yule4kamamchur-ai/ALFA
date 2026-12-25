@@ -73,6 +73,43 @@ class V2OwnerScopeTests(unittest.TestCase):
             self.assertEqual(v2.owner_launch_context(failed,env,now)['mode'],'REFUSED')
             self.assertEqual(v2._old_root(failed),old_before)
             self.assertEqual(old,old_before)
+    def test_missing_journal_failure_marker_permanently_denies_and_cleans(self):
+        from test_native_dna_ab_source_replay import SourceReplayTests
+        old,_,_=self.setup_generated_old();now=1800000000000;m=source(50,now)
+        with TemporaryDirectory() as tmp,patch.dict(os.environ),patch('time.time_ns',return_value=now*1000000):
+            root=Path(tmp);SourceReplayTests().cfg(root)
+            _,_,env,_=self.provider(tmp,m,now);os.environ.update(env)
+            broken={**old,'v2_launch_refusal':dict(status='HOLD_PRIOR_CHAIN',continuity_broken=True)}
+            self.assertEqual(v2.owner_launch_context(broken,env,now)['mode'],'REFUSED')
+            self.assertEqual(v2.continuation_context(broken),{'mode':'HOLD'})
+            for name in (src.SOURCE_NAME,src.META_NAME):(root/'alfa-private'/name).write_text('GENERATED_ONLY')
+            os.environ[v2.REQUEST_FLAG]='false'
+            state={}
+            with patch('subprocess.run',side_effect=AssertionError('must not replay')):
+                src.after_stage(None,root/'stage',state,{src.RUNTIME_KEY:broken})
+            self.assertEqual(state[src.RUNTIME_KEY],broken)
+            self.assertFalse((root/'alfa-private'/src.SOURCE_NAME).exists())
+            self.assertFalse((root/'alfa-private'/src.META_NAME).exists())
+            os.environ[v2.REQUEST_FLAG]='true'
+            self.assertEqual(v2.owner_launch_context(state[src.RUNTIME_KEY],env,now)['mode'],'REFUSED')
+    def test_permitted_missing_prior_consumes_and_cleans_without_replay(self):
+        from test_native_dna_ab_source_replay import SourceReplayTests
+        old,_,_=self.setup_generated_old();now=1800000000000;m=source(50,now)
+        with TemporaryDirectory() as tmp,patch.dict(os.environ),patch('time.time_ns',return_value=now*1000000):
+            root=Path(tmp);SourceReplayTests().cfg(root)
+            _,_,env,_=self.provider(tmp,m,now);os.environ.update(env)
+            for name in (src.SOURCE_NAME,src.META_NAME):(root/'alfa-private'/name).write_text('GENERATED_ONLY')
+            meta={**m,'status':'SOURCE_STORED_EPHEMERAL'}
+            state={'main_summary':{'decision_audit':{'native_dna_ab_source':meta},'primary_depth_final_gate':{'status':'OBSERVED'}}}
+            with patch('subprocess.run',side_effect=AssertionError('no prior: must not replay')):
+                src.after_stage(None,root/'stage',state,{src.RUNTIME_KEY:old})
+            failed=state[src.RUNTIME_KEY][v2.KEY]
+            self.assertEqual(failed['status'],'HOLD');self.assertTrue(failed['permit_consumed'])
+            self.assertFalse(failed['new_epoch_started'])
+            self.assertEqual(v2._old_root(state[src.RUNTIME_KEY]),old)
+            self.assertFalse((root/'alfa-private'/src.SOURCE_NAME).exists())
+            self.assertFalse((root/'alfa-private'/src.META_NAME).exists())
+            self.assertEqual(v2.continuation_context(state[src.RUNTIME_KEY]),{'mode':'HOLD'})
     def test_distinct_three_ready_global_dedup_and_permanent_hold(self):
         old,rows,excluded=self.setup_generated_old();now=1800000000000;m=source(50,now)
         old_before=deepcopy(old)
