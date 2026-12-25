@@ -242,6 +242,112 @@ class SourceReplayTests(unittest.TestCase):
             self.assertNotIn('RAW_SECRET_PATH',str(sanitized))
 
 
+    def test_v2_nonzero_successive_native_preexisting_limit_lifecycle(self):
+        """Existing generated native LIMIT, never a new dry-run admission.
+
+        Owned B starts with pre-existing fixture order from native admission.
+        Actual source A is flat, allow_new=False for all three controlled
+        frames; native B management and V1/V2 reconstruction are compared
+        byte-exactly. This is a nonzero state-restore test, not an experiment
+        result, actual trade, new epoch or forced current admission.
+        """
+        import mexc_profit_v168 as p
+        import mexc_multi_scanner as sc
+        import alfa_dna_native_replay_receipts as nr
+        import test_alfa_runtime as stock
+        from test_dna_native_replay_receipts import NativeReplayReceiptTests
+        from mexc_storage_v1716 import archival_cycle
+        seed=NativeReplayReceiptTests(methodName='runTest')
+        with TemporaryDirectory() as tmp,patch.dict(os.environ):
+            root=Path(tmp);self.cfg(root)
+            # Use the already-established native funded LIMIT fixture only
+            # to supply an immutable *pre-existing* B order.
+            seed.setUp()
+            try:
+                prior_a,admission=seed.native_admission('LIMIT')
+                prior_b=deepcopy(seed.book)
+                placed=admission['identity']['placed_ts'];expires=admission['expires_ts']
+            finally:seed.doCleanups()
+            self.assertEqual(admission['phase'],'PENDING_LIMIT')
+            self.assertGreater(expires,placed)
+            session={'id':'ALFA_PAPER_CLEAN_START_20261223_V2','started_ts':placed-60000,
+                'baseline':dict(trades=0,wins=0,net_usd=0.,gross_profit=0.,gross_loss=0.),
+                'prior_cycles':0,'prior_admissions':0,'asset_baseline':{},'origin_baseline':{}}
+            for book in (prior_a,prior_b):
+                book[p.paper_session.KEY]=deepcopy(session)
+                book['last_run_ts']=placed
+            self.assertEqual(len(p.positions(prior_a)),0)
+            self.assertEqual(len(p.positions(prior_b)),1)
+            slot=p.slot(admission['identity']['symbol'])
+            self.assertEqual(prior_b[slot+'_active']['expires_ts'],expires)
+            # Restore ordinary profile after seed fixture-specific settings.
+            import alfa_runtime
+            alfa_runtime._paper_environment()
+            os.environ.update(RUNNER_TEMP=str(root),GITHUB_SHA='a'*40,ALFA_PRIMARY_DEPTH_LAST='true')
+            os.environ[src.FLAG]='true'
+            os.environ.pop('GITHUB_RUN_ID',None)
+            calls=[];previous_projected=None;ops=[];states=[]
+            def fetch(url):calls.append(url);return stock.fixture(url)
+            # Two real native management steps before native TTL expiry,
+            # third after expiry. Existing generated stock M1 prices supply
+            # chronological bar evidence; no fabricated fill/PnL.
+            times=(placed+120000,placed+240000,expires+60000)
+            for i,now in enumerate(times):
+                if i:
+                    for name in (src.SOURCE_NAME,src.META_NAME):(root/'alfa-private'/name).unlink()
+                os.environ['ALFA_RESET_PRIOR_RUNTIME_SHA']=str(i+2)*40
+                with patch('time.time',return_value=now/1000),patch('time.time_ns',return_value=now*1000000):
+                    state=sc.run_scan(fetcher=fetch,now_ms=now,memory={},apply_locks=False,primary_profit=True)
+                    inputs=state.pop('_v164_inputs');flow=state.pop('_v164_flow')
+                    n_calls=len(calls);actual=deepcopy(prior_a)
+                    cap=src.before(state,inputs,flow,[],False);self.assertEqual(cap['status'],'PREPARED')
+                    @archival_cycle
+                    def advance_a():return p.update(sc,actual,state,inputs,[],allow_new=False,flow=flow)
+                    summary=advance_a();src.finish(cap,prior_a,summary);replay._persist_shape(actual)
+                    meta=summary['decision_audit']['native_dna_ab_source']
+                    frame,error=src.load_exact(root/'alfa-private',meta,prior_a,summary['decision_audit']['native_dna_ab_receipts'])
+                    self.assertIsNone(error);self.assertEqual(summary['primary_depth_final_gate']['attempts'],0)
+                    whole=replay._arm(frame,prior_b,True,summary['primary_depth_final_gate'],prior_a,[])
+                    replay._persist_shape(whole['book'])
+                    self.assertEqual(whole['depth_status'],'B_NO_FINAL_ATTEMPT')
+                    self.assertEqual(whole['placements']['placements'],[])
+                    if previous_projected is not None:
+                        restored=replay._arm(frame,previous_projected,True,summary['primary_depth_final_gate'],prior_a,[],True)
+                        replay._persist_shape(restored['book'])
+                        self.assertEqual(nr._json_bytes(whole['book']),nr._json_bytes(restored['book']))
+                        self.assertEqual(whole['gate_rows'],restored['gate_rows'])
+                        self.assertEqual(whole['placements'],restored['placements'])
+                    opts=dict(source_frame_sha256=meta['frame_sha256'],nominal_asof=now)
+                    v1=nr.make_model_book_delta(actual,whole['book'],meta['code_build_sha'],meta['prior_runtime_sha'],**opts)
+                    v2=nr.make_model_book_delta(actual,whole['book'],meta['code_build_sha'],meta['prior_runtime_sha'],
+                        cache_contract=nr.PROJECTED_CACHE_CONTRACT,**opts)
+                    self.assertEqual(v1['status'],'READY_EXACT_MODEL_DELTA',v1.get('reason'))
+                    self.assertEqual(v2['status'],nr.PROJECTED_READY,v2.get('reason'))
+                    self.assertGreater(v2['op_count'],0)
+                    ops.append(v2['op_count'])
+                    next_b=nr.restore_model_book_delta(actual,v1,meta['code_build_sha'],meta['prior_runtime_sha'],**opts)
+                    previous_projected=nr.restore_model_book_delta(actual,v2,meta['code_build_sha'],meta['prior_runtime_sha'],
+                        cache_contract=nr.PROJECTED_CACHE_CONTRACT,**opts)
+                    self.assertEqual(nr._json_bytes(next_b),nr._json_bytes(whole['book']))
+                    self.assertEqual(nr._json_bytes(previous_projected),nr._json_bytes(nr._project_regenerated_display(next_b,now)[0]))
+                    self.assertEqual(v2['model_cache']['summary_sha256'],nr._ordered_hash(next_b['last_summary']))
+                    active=next_b.get(slot+'_active')
+                    states.append(dict(phase=active.get('phase') if active else 'NONE',
+                        processed=active.get('processed_until_ts') if active else None,
+                        unfilled=[r.get('reason') for r in next_b.get(slot+'_unfilled',[])]))
+                    self.assertEqual(len(calls),n_calls)
+                    prior_a=json.loads(json.dumps(actual,ensure_ascii=False,allow_nan=False))
+                    prior_b=json.loads(json.dumps(next_b,ensure_ascii=False,allow_nan=False))
+            self.assertEqual(states[0]['phase'],'PENDING_LIMIT')
+            self.assertEqual(states[1]['phase'],'PENDING_LIMIT')
+            self.assertGreater(states[1]['processed'],states[0]['processed'])
+            self.assertEqual(states[2]['phase'],'NONE')
+            self.assertIn('LIMIT_EXPIRED',states[2]['unfilled'])
+            self.assertEqual(nr.DELTA_MAX_OPS,256);self.assertEqual(nr.DELTA_MAX_BYTES,65536)
+            print("V2_NONZERO_NATIVE_SUCCESSIVE ops="+str(ops)+" lifecycle="+str([x['phase'] for x in states])+
+                " native_terminal_reason="+str(states[-1]['unfilled'])+
+                " exact_v1_and_v2_restored_full_bytes=true actual_placements=0 terminal_pairs=0 generated_preexisting_fixture_only")
+
     def test_off_no_extra_file_and_capture_cap(self):
         with TemporaryDirectory() as tmp,patch.dict(os.environ):
             root=Path(tmp);self.cfg(root)
