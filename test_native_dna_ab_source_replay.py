@@ -215,6 +215,32 @@ class SourceReplayTests(unittest.TestCase):
                         outcome=dict(status='NO_ADMISSION_AT_FROZEN_DECISION',terminal=True,cost_complete=True,net_usdt=None,opportunity_net_usdt=0.))])
             with self.assertRaisesRegex(ValueError,'CENSORED_TERMINAL_ATTEMPT'):src.append_decisions(current,bad,m)
             self.assertEqual(src.append_decisions(current,dict(status='HOLD',reason='MODEL_CONTINUITY_HOLD'),m)['prospective_consecutive_ready'],0)
+            # Normal active-epoch delta failure retains its actual bounded
+            # count/class evidence, unlike the lost historical third frame.
+            operation=dict(observed_operations=301,histogram={'DISPLAY_OTHER':270,'NATIVE_ACTIVE':31},
+                cap_class='DISPLAY_OTHER',compacted_display_rows=2,prefix_only=False)
+            failed=dict(status='OBSERVED_NATIVE_PAIRED_DECISIONS',asof_ts=800,records=[{**old_event,'event_sha256':'a'*64}],
+                model_epoch_started=True,model_delta=dict(status='UNKNOWN',reason='DELTA_OP_CAP',
+                    operation_diagnostic=operation))
+            broken=src.append_decisions(current,failed,m)
+            self.assertEqual(broken['prospective_consecutive_ready'],0)
+            self.assertEqual(broken['decisions'],current['decisions'])
+            self.assertEqual(broken['model_delta'],current['model_delta'])
+            rec=broken['model_failure_receipts'][-1]
+            self.assertEqual(broken['model_failure_receipts'][:-1],current['model_failure_receipts'])
+            self.assertEqual(rec['operation_diagnostic'],operation)
+            self.assertEqual(rec['observed_minimum_operations'],301)
+            self.assertEqual(rec['diagnostic_status'],'OBSERVED_SANITIZED')
+            self.assertFalse(rec['failed_model_state_available'])
+            held=src.append_decisions(broken,dict(status='HOLD',reason='MODEL_CONTINUITY_HOLD'),{**m,'asof_ts':900})
+            self.assertEqual(held['model_failure_receipts'],broken['model_failure_receipts'])
+            hostile=deepcopy(failed)
+            hostile['model_delta']['operation_diagnostic']['histogram']={'RAW_SECRET_PATH':301}
+            sanitized=src.append_decisions(current,hostile,m)['model_failure_receipts'][-1]
+            self.assertIsNone(sanitized['operation_diagnostic'])
+            self.assertEqual(sanitized['observed_minimum_operations'],257)
+            self.assertNotIn('RAW_SECRET_PATH',str(sanitized))
+
 
     def test_off_no_extra_file_and_capture_cap(self):
         with TemporaryDirectory() as tmp,patch.dict(os.environ):
