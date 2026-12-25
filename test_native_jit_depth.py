@@ -300,6 +300,30 @@ class NativeDepthJITTests(unittest.TestCase):
                   'final_funded':len(funded),'final_category_a':len(cats),'liquidation_trials':len(liqs),
                   'status':'FIXTURE_FINAL_RANK_ONLY_NOT_LIVE' if trace.get('final_ranked') else 'NO_FINAL_ELIGIBLE_NOT_EVALUATED'})
 
+    def test_t1_ALT_sibling_keeps_t0_proof_and_audit(self):
+        import test_alfa_primary_alt_horizon as existing
+        import alfa_primary_alt_horizon as h
+        c,m,hr,nominal=existing.PricePath().fixture()
+        actual=nominal+100
+        b={'_v168_asof':nominal}
+        with h.cycle(nominal,[{'symbol':c['symbol'],h.READY:c[h.READY]}],True):
+            h.issue(c,m,hr,nominal,c[h.SOURCE])
+            self.assertTrue(h.live_verified(c))
+            original=deepcopy(c)
+            with patch('time.time_ns',return_value=actual*1000000):
+                with native.open_t1_size_fixture(b,c,actual,fixture_transport=native.FrozenFixtureTransport({})) as (c1,b1,r):
+                    self.assertTrue(h.live_verified(c1))
+                    self.assertEqual(c1[h.PROOF]['asof_ms'],actual)
+                    self.assertEqual(c1[h.PROOF]['source'],original[h.PROOF]['source'])
+                    self.assertEqual(c1[h.PROOF]['frozen'],original[h.PROOF]['frozen'])
+                    self.assertNotEqual(c1[h.DIGEST],original[h.DIGEST])
+                    self.assertEqual(b1['_v168_asof'],nominal)
+                    self.assertIsNone(r['native_admission'])
+                    self.assertFalse(r['t1_sizing_clock_known']) # no executable quote in proof fixture
+            self.assertEqual(c,original)
+            self.assertTrue(h.live_verified(c))
+        self.assertEqual(b,{'_v168_asof':nominal})
+
     def test_native_predepth_export_exact_common_frame_no_depth_or_mutation(self):
         import test_alfa_runtime as fx
         import mexc_multi_scanner as sc

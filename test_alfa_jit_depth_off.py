@@ -112,5 +112,19 @@ class JITDepthOFF(unittest.TestCase):
         self.assertTrue(out['nominal_financial_parity'],out)
         self.assertEqual(out['native_checks']['baseline']['sizing'],out['native_checks']['jit']['sizing'])
         self.assertEqual(out['native_checks']['jit']['status'],'NATIVE_PARTIAL_PASS')
+        # Same existing financial fixture, now exercise the native explicit t1 sizing asof.
+        import alfa_jit_depth_native as native
+        actual=late['decision_ms'];frozen=native.FrozenFixtureTransport({})
+        with patch('time.time_ns',return_value=actual*1000000):
+            with self.assertRaises(ValueError):fx.p.size(c,fx.book,primary_final=True,decision_asof_ms=actual)
+            with native.open_t1_size_fixture(fx.book,c,actual,fixture_transport=frozen) as (c1,b1,r):
+                self.assertTrue(r['t1_sizing_clock_known']);self.assertIsNone(r['native_admission'])
+                z=fx.p.size(c1,b1,primary_final=True,decision_asof_ms=actual)
+                self.assertIsNotNone(z,c1.get('alpha_execution_reason'))
+                for key in ('contracts','portfolio_reserved_risk_usd','v168_net_tp_usd','v168_net_rr_usd','v168_leverage'):
+                    self.assertEqual(z[key],out['native_checks']['baseline']['sizing'][key])
+                self.assertEqual(z['primary_liquidation_proof']['verified_ts'],actual)
+                self.assertEqual(b1['_v168_asof'],T)
+        self.assertEqual((spec,fx.book,flow,late),inputs)
 
 if __name__=='__main__':unittest.main()

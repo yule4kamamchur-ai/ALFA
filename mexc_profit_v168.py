@@ -754,14 +754,20 @@ def _primary_native_cost_known(c):
                (('entry_fee_rate','fee_rate'),('exit_fee_rate','fee_rate'),('entry_slip_rate','slippage_rate'),('exit_slip_rate','slippage_rate'))) and valid(c.get('spread_cost_rate'))
 
 
-def size(c,book,cap=None,*,research=False,target10_override=None,target10_contract_cap=None,primary_final=False):
+def size(c,book,cap=None,*,research=False,target10_override=None,target10_contract_cap=None,primary_final=False,decision_asof_ms=None):
+    decision_args={}
+    if decision_asof_ms is not None:
+        from alfa_jit_depth_native import _t1_sizing_allowed
+        if research or target10_override is not None or not primary_final or not _t1_sizing_allowed(book,decision_asof_ms,c):
+            raise ValueError('Actual decision asof requires detached native t1 sizing scope')
+        decision_args={'decision_asof_ms':decision_asof_ms}
     # Legacy, explicit TARGET10 and isolated Shadow retain their old leverage.
     is_primary=not research and target10_override is None and _primary_budget_enabled()
     observe_final=primary_final and not research and independent_shadow.current_policy() is None and candidate_v2.enabled()
     if observe_final:candidate_v2.begin(c,book.get('_v168_asof',0))
     if not is_primary or (not primary_final and c.get(PRIMARY_TARGET_ORIGIN) is None):
         return _size_at_leverage(c,book,cap,research=research,target10_override=target10_override,
-            target10_contract_cap=target10_contract_cap,primary_final=primary_final)
+            target10_contract_cap=target10_contract_cap,primary_final=primary_final,**decision_args)
     # Evaluate the *same* geometry and protected risk-sizing at each supported
     # leverage. Prefer the largest valid native quantity; lower leverage breaks
     # ties. Do not shrink quantity just to advertise a lower leverage.
@@ -781,7 +787,7 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
             candidate_v2.leverage_trial(c,trial,leverage)
             attempts[leverage]=trial
         z=_size_at_leverage(trial,book,cap,research=research,target10_override=target10_override,
-            target10_contract_cap=target10_contract_cap,primary_final=primary_final,selected_leverage=leverage)
+            target10_contract_cap=target10_contract_cap,primary_final=primary_final,selected_leverage=leverage,**decision_args)
         if z is None:
             failures[leverage]=trial.get('alpha_execution_reason')
             continue
@@ -808,7 +814,7 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
     return None
 
 
-def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,target10_contract_cap=None,primary_final=False,selected_leverage=None):
+def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,target10_contract_cap=None,primary_final=False,selected_leverage=None,decision_asof_ms=None):
     """Evaluate the unchanged 100/5 reference economics, THEN size the same levels.
     New primary uses actual free funded collateral, capped at 100 USDT including
     stressed costs. Isolated Shadow and explicit TARGET10 override retain prior
@@ -820,6 +826,11 @@ def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,ta
     if not research and c.get('retired_symbol'):return fail('V172_SYMBOL_RETIRED')
     if not research and c.get('v167_route') in RESEARCH_ROUTES:return fail('V1684_RECONSTRUCTED_RESEARCH')
     now=int(book.get('_v168_asof',0))
+    if decision_asof_ms is not None:
+        from alfa_jit_depth_native import _t1_sizing_allowed
+        if research or target10_override is not None or not primary_final or not _t1_sizing_allowed(book,decision_asof_ms,c):
+            raise ValueError('Actual decision asof requires detached native t1 sizing scope')
+        now=decision_asof_ms
     target10=not research and (target10_enabled() if target10_override is None else target10_override is True)
     primary_adaptive=not research and independent_shadow.current_policy() is None and target10_override is None and not target10
     cap=cap or budget(book,primary=primary_adaptive)
