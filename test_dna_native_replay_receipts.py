@@ -196,6 +196,56 @@ class NativeReplayReceiptTests(unittest.TestCase):
         result=r.make_model_book_delta(base,malformed,'1'*40,'2'*40,**opts)
         self.assertEqual(result['privacy_diagnostic']['kind'],'DISPLAY_MARKET_COUNTER_SCHEMA')
 
+    def test_funded_preview_joint_legacy_and_strict_public_delta(self):
+        from alfa_market_diagnostics import MarketCycle,PREVIEW_JOINT_VERSION
+        cycle=MarketCycle(self.now)
+        candidate={'symbol':'SOL_USDT','side':1,'signal_event_key':'SOL_USDT:1:EVENT:9',
+            'order_type':'MARKET','entry':100.,'stop':98.,'tp':104.,
+            'signal_id':'fixture','v167_route':'SMC_ORDER_BLOCK','model_schema':'fixture'}
+        cycle.target(0,candidate,{'reference_money_ok':True,'money_ok':True},
+            'ALFA_WEAK_ROUTE_PAPER_V1',[set()]*6,{},[])
+        groups=cycle.report()['by_raw_and_target_order']
+        def root(g):return {'last_summary':{'decision_audit':{'market_limit_funnel':{'by_raw_and_target_order':g}}}}
+        model=root(groups)
+        legacy=copy.deepcopy(groups)
+        for g in legacy.values():g.pop('funded_preview_pass_joint')
+        base=root(legacy);opts=dict(source_frame_sha256='a'*64,nominal_asof=self.now)
+        delta=r.make_model_book_delta(base,model,'1'*40,'2'*40,**opts)
+        self.assertEqual(delta['status'],'READY_EXACT_MODEL_DELTA')
+        self.assertEqual(r.restore_model_book_delta(base,delta,'1'*40,'2'*40,**opts),model)
+        self.assertTrue(all(r._market_count_bucket(g) for g in legacy.values()))
+        for order in ('MARKET','LIMIT','UNKNOWN'):
+            for bad in (
+                {'version':'OTHER'},
+                {'observations':True},
+                {'expected_funded_preview_pass':99},
+                {'unknown_reason_observations':1},
+                {'status':'UNKNOWN_REASON_PRESENT'},
+                {'status':'UNSUPPORTED'},
+                {'status':'OBSERVED','by_stage_and_reason':{'PRE_FINAL_NOT_ELIGIBLE':{'PRIVATE_SIGNAL_123':1}}},
+                {'by_stage_and_reason':{'UNKNOWN_STAGE':{'ALFA_WEAK_ROUTE_PAPER_V1':1}}},
+                {'by_stage_and_reason':{'PRE_FINAL_NOT_ELIGIBLE':{'UNKNOWN_REASON':{'raw':1}}}},
+                {'by_stage_and_reason':{'PRE_FINAL_NOT_ELIGIBLE':{'ALFA_WEAK_ROUTE_PAPER_V1':0}}},
+                {'by_stage_and_reason':{'PRE_FINAL_NOT_ELIGIBLE':{'ALFA_PRIMARY_GROSS_RR_LT_2_00':1}}},
+                {'extra':1},
+            ):
+                malformed=copy.deepcopy(model)
+                joint=malformed['last_summary']['decision_audit']['market_limit_funnel']['by_raw_and_target_order'][order]['funded_preview_pass_joint']
+                joint.update(bad)
+                fail=r.make_model_book_delta(base,malformed,'1'*40,'2'*40,**opts)
+                self.assertEqual(fail['reason'],'DELTA_RAW_SOURCE_SHAPE')
+                self.assertEqual(fail['privacy_diagnostic']['kind'],'DISPLAY_MARKET_COUNTER_SCHEMA')
+                self.assertNotIn('PRIVATE_SIGNAL',str(fail['privacy_diagnostic']))
+        for alias in ('funded_preview_pass_joint','fundedPreviewPassJoint'):
+            forged=copy.deepcopy(model)
+            forged['last_summary']['unrelated']={alias:copy.deepcopy(groups['MARKET']['funded_preview_pass_joint'])}
+            fail=r.make_model_book_delta(base,forged,'1'*40,'2'*40,**opts)
+            self.assertEqual(fail['reason'],'DELTA_RAW_SOURCE_SHAPE')
+            self.assertEqual(fail['privacy_diagnostic']['kind'],'DISPLAY_MARKET_COUNTER_SCHEMA')
+            with self.assertRaises(r._PrivacyShape):
+                r._check_path(['last_summary','unrelated',alias,'status'])
+        self.assertEqual(groups['MARKET']['funded_preview_pass_joint']['version'],PREVIEW_JOINT_VERSION)
+
     def test_compact_verified_native_receipt_rows_and_operation_overflow(self):
         from alfa_native_dna_ab_receipts import NativeABReceipts
         import test_native_dna_ab_receipts as rf
