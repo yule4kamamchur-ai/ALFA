@@ -39,14 +39,14 @@ class RowSeedNativeParityTests(unittest.TestCase):
         print('CACHE_STATIC_CLOSURE count=%d sha256=%s'%(len(seen),digest.hexdigest()))
         for row in sorted(refs):print('CACHE_STATIC_REF',row)
         primary=[r for r in refs if r[0]=='mexc_profit_v168.py']
-        self.assertEqual([(r[1],r[3]) for r in primary],[('_update','STORE')])
+        self.assertEqual([(r[1],r[3]) for r in primary],[('_update_core','STORE')])
         self.assertTrue(any(r[3]=='OTHER' for r in refs),'Need inventory of actual fallback/export readers; do not claim closure without it')
 
     def test_row_aliases_and_order_exact_source_seam(self):
         import inspect,textwrap
         from copy import deepcopy
         import mexc_profit_v168 as p
-        source=inspect.getsource(p._update)
+        source=inspect.getsource(p._update_core)
         start=source.index('    row_keys=(')
         end=source.index('        data[sym]=',start)
         code=textwrap.dedent(source[start:end]+'        result.append((base,raw.get(\'_alpha_candidates\',[])))\n')
@@ -85,15 +85,15 @@ class RowSeedNativeParityTests(unittest.TestCase):
         # Exact, source-bound reference inversion: ONLY skip placeholders and
         # reproduce prior whole-row copy; everything else is today's main,
         # including admitted MARKET/LIMIT and all existing diagnostic hooks.
-        source=inspect.getsource(p._update)
+        source=inspect.getsource(p._update_core)
         old_token="row_seed={k:(None if k in row_keys else v) for k,v in row.items()}"
         self.assertEqual(source.count(old_token),1,
                          "Native optimization must have one exact reversible seam")
         baseline_namespace=dict(vars(p))
         exec(compile(source.replace(old_token,"row_seed=row",1),
-                     inspect.getsourcefile(p._update), "exec"),baseline_namespace)
-        baseline=baseline_namespace["_update"]
-        optimized=p._update
+                     inspect.getsourcefile(p._update_core), "exec"),baseline_namespace)
+        baseline=baseline_namespace["_update_core"]
+        optimized=p._update_core
         calls=[]; lock=Lock()
         def fetch(url):
             with lock: calls.append(url)
@@ -197,7 +197,7 @@ class RowSeedNativeParityTests(unittest.TestCase):
                     result=reference_ranked(*args,**kwargs)
                     after=[{k:deepcopy(c.get(k)) for k in fields} for c in result]
                     ranked.append((before,after));return result
-                with patch.object(p,"_update",engine),\
+                with patch.object(p,"_update_core",engine),\
                      patch.object(p.dna,"EvidenceCache",side_effect=evidence_cache),\
                      patch.object(p.dna,"admission",side_effect=admission),patch.object(p,"admit_ranked",side_effect=rank):
                     out=p.update(sc,root,x,x.pop("_v164_inputs"),
@@ -238,7 +238,7 @@ class RowSeedNativeParityTests(unittest.TestCase):
             parallel=[]
             for engine in (baseline,optimized):
                 x=deepcopy(stock);root={}
-                with patch.object(p,'_update',engine):
+                with patch.object(p,'_update_core',engine):
                     out=par.update(sc,root,x,x.pop('_v164_inputs'),x.pop('_v164_flow'),
                         allow_new=True,primary_profit=True,allow_new_primary=True)
                 self.assertFalse(any(r.get('mode')=='ERROR' for r in out['accounts'].values()))

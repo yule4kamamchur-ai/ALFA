@@ -7,6 +7,7 @@ MAX_SAMPLES=5040
 MAX_BYTES=1_500_000
 MAX_AGE_MS=30000
 REST_DEPTH_LAYOUT='MEXC_CONTRACT_REST_PRICE_CONTRACTS_ORDERS_V1'
+PB_DEPTH_LAYOUT='MEXC_CONTRACT_PB_ENGINE_PRICE_CONTRACTS_ORDERS_V1'
 SAMPLE_FIELDS=('regime','side','change','vol_ratio','oi','oi_delta_pct','funding','depth_ts','depth_received_ts','best_bid','best_ask','depth_count_imbalance','depth_qty_imbalance','trade_received_ts','trade_ts','trade_count','trade_window_ms','trade_imbalance','depth_error','deals_error')
 
 def _positive(x):
@@ -23,7 +24,10 @@ def parse_depth(payload,received):
         rows=[(_positive(x[0]),_positive(x[1]),_positive(x[2])) for x in d[side]]
         return sorted(rows,reverse=reverse)[:10]
     a,b=levels('asks',False),levels('bids',True)
-    if not a or not b or b[0][0]>=a[0][0]:raise ValueError('crossed/empty depth')
+    return depth_projection(ts,received,a,b,REST_DEPTH_LAYOUT)
+
+def depth_projection(ts,received,a,b,layout):
+    if layout not in (REST_DEPTH_LAYOUT,PB_DEPTH_LAYOUT) or not a or not b or b[0][0]>=a[0][0]:raise ValueError('crossed/empty depth')
     # REST depth levels are [price, displayed contracts, order count]. Keep
     # the original aliases for V164's compact, unversioned sample history:
     # "count" stores contracts and "qty" stores orders. Only fresh REST
@@ -31,7 +35,7 @@ def parse_depth(payload,received):
     contracts=imbalance(sum(x[1] for x in b),sum(x[1] for x in a))
     orders=imbalance(sum(x[2] for x in b),sum(x[2] for x in a))
     return {'depth_ts':ts,'depth_received_ts':received,'best_bid':b[0][0],'best_ask':a[0][0],
-            'depth_count_imbalance':contracts,'depth_qty_imbalance':orders,'depth_layout':REST_DEPTH_LAYOUT}
+            'depth_count_imbalance':contracts,'depth_qty_imbalance':orders,'depth_layout':layout}
 
 def parse_deals(payload,received):
     rows=payload['data'];buy=sell=0.;times=[]
