@@ -167,10 +167,15 @@ class NativeDepthJITTests(unittest.TestCase):
                 'receive_ms':snap['depth_received_ts'],'decision_ms':now+100} for sym,snap in ff.items()}
             @archive.archival_cycle
             def prepared_parallel():
-                with native.open_parallel_fixture(sc,rr,x,ii,tape,fixture_transport=frozen,allow_new=True,allow_new_primary=True) as stage:
+                before=deepcopy((rr,x,ii,tape))
+                with native.open_parallel_fixture(sc,rr,x,ii,tape,fixture_transport=frozen,allow_new=True,allow_new_primary=True,actual_t1=True) as stage:
+                    cp=stage.checkpoint()
+                    self.assertEqual(cp['stage'],'ORDINARY_ACTIVE_MANAGEMENT_FALLBACK')
+                    self.assertEqual(cp['native_management']['clock_sensitive_active'],{p.PROFILE:1})
+                    self.assertFalse(cp['jit_eligible'])
+                    self.assertFalse(hasattr(stage,'primary'))
+                    self.assertEqual((rr,x,ii,tape),before)
                     with patch('time.time',return_value=(now+100)/1000),patch('time.time_ns',return_value=(now+100)*1000000):
-                        pre=stage.primary.evaluate_priority_batch_v2(ff,now+100,depth_receipts=receipts)
-                        self.assertEqual(pre['native_postflow_ranked_count'],0)
                         result=stage.resume_prepared_t1(ff,now+100)
                         with self.assertRaises(ValueError):stage.resume_prepared_t1(ff,now+100)
                     return result
@@ -178,7 +183,6 @@ class NativeDepthJITTests(unittest.TestCase):
             self.assertFalse(any(v.get('mode')=='ERROR' for v in ob['accounts'].values()))
             self.assertEqual(sb['updated_ts'],now+100)
             self.assertEqual(rb['books'][p.PROFILE]['last_run_ts'],now+100)
-            self.assertIsNone(ob['accounts'][p.PROFILE]['detached_t1_prepared_no_admit']['native_gate_receipt']['native_admission'])
             ra,xa,ia,fa=deepcopy(stock_t1_source);xa['updated_ts']=now+100
             from datetime import datetime,timezone
             xa['updated_kyiv']=datetime.fromtimestamp((now+100)/1000,tz=timezone.utc).astimezone(sc.KYIV_TZ).strftime("%d.%m.%Y %H:%M")
@@ -190,9 +194,62 @@ class NativeDepthJITTests(unittest.TestCase):
                              [[v.get(k) for k in keys] for v in p.positions(rb['books'][p.PROFILE])])
             self.assertEqual(ra['books'][p.PROFILE].get('admissions',0),rb['books'][p.PROFILE].get('admissions',0))
             self.assertEqual(p.rows(ra['books'][p.PROFILE],'_history'),p.rows(rb['books'][p.PROFILE],'_history'))
-            print('NATIVE_PREPARED_T1_FULL_PARALLEL',{'accounts':len(ob['accounts']),'actual_t1':sb['updated_ts'],
-                'final_lifecycle_exact':live._parallel_final_lifecycle(ra)==live._parallel_final_lifecycle(rb),
-                'native_admission':None,'status':'NO_FINAL_NATIVE_CANDIDATE_NOT_LIVE'})
+            self.assertEqual(live._parallel_final_lifecycle(ra),live._parallel_final_lifecycle(rb))
+            self.assertEqual(sc._json_bytes(ra),sc._json_bytes(rb))
+            self.assertEqual(sc._json_bytes(xa),sc._json_bytes(sb))
+            self.assertEqual(sc._json_bytes(oa),sc._json_bytes(ob))
+            cancellation=rb['books'][p.PROFILE][p.slot('SOL_USDT')+'_unfilled'][0]
+            self.assertEqual(cancellation['ts'],now+100)
+            self.assertEqual(cancellation['eval_events'][0]['ts'],now+100)
+            self.assertEqual(cancellation['eval_events'][0]['observed_at_ms'],now+100)
+            print('NATIVE_T1_ORDINARY_FALLBACK_PARITY',{'accounts':len(ob['accounts']),'actual_t1':sb['updated_ts'],
+                'final_lifecycle_exact':True,'native_admission':None,'status':'ORDINARY_ACTIVE_MANAGEMENT_NO_JIT',
+                'cancellation_reason':cancellation.get('reason'),'events':len(cancellation['eval_events'])})
+
+            # Reuse the identical captured native frame for the clock-sensitive
+            # ST control case, with a synthetic existing native OPEN and no primary
+            # reservation. No new native scan or candidate injection.
+            rc,xc,ic,fc=deepcopy(stock_t1_source)
+            primary=rc['books'][p.PROFILE]
+            pending=primary.pop(p.slot('SOL_USDT')+'_active')
+            control=deepcopy(pending)
+            control.update(phase='OPEN',opened_ts=now-180000,placed_ts=now-240000,
+                model_schema=sc.MODEL_SCHEMA,trade_id='fixture-control-open',
+                entry=98.,stop=96.,initial_stop=96.,risk=2.,tp=103.8,
+                sizing=sc.compute_sizing(98.,96.,103.8,deposit=100.,risk_pct=3.,max_leverage=5.))
+            self.assertIsNotNone(control['sizing'])
+            rc['books']['ST_M15_CONTROL']={'cm_active':control,'last_run_ts':now-60000,'started_ts':now-300000}
+            rc_before=deepcopy(rc)
+            @archive.archival_cycle
+            def actual_st_t1():
+                with native.open_parallel_fixture(sc,rc,xc,ic,tape,fixture_transport=frozen,
+                    allow_new=True,allow_new_primary=True,actual_t1=True) as stage:
+                    cp=stage.checkpoint()
+                    self.assertFalse(cp['st_control_staged'])
+                    self.assertEqual(cp['st_control_clock'],'ORDINARY_T1')
+                    self.assertEqual(stage.transfers,p.transfer_rows(rc['books'],()))
+                    self.assertEqual(rc,rc_before)
+                    with patch('time.time',return_value=(now+100)/1000),patch('time.time_ns',return_value=(now+100)*1000000):
+                        pre=stage.primary.evaluate_priority_batch_v2(fc,now+100,depth_receipts=receipts)
+                        self.assertEqual(pre['native_postflow_ranked_count'],0)
+                        result=stage.resume_prepared_t1(fc,now+100)
+                        return result
+            rd,od,sd=actual_st_t1()
+            self.assertFalse(any(v.get('mode')=='ERROR' for v in od['accounts'].values()))
+            self.assertEqual(rc,rc_before)
+            re,xe,ie,fe=deepcopy((rc,xc,ic,fc));xe['updated_ts']=now+100
+            xe['updated_kyiv']=datetime.fromtimestamp((now+100)/1000,tz=timezone.utc).astimezone(sc.KYIV_TZ).strftime("%d.%m.%Y %H:%M")
+            with patch('time.time',return_value=(now+100)/1000),patch('time.time_ns',return_value=(now+100)*1000000):
+                oe=archive.archival_cycle(par.update)(sc,re,xe,ie,fe,allow_new=True,primary_profit=True,allow_new_primary=True)
+            self.assertFalse(any(v.get('mode')=='ERROR' for v in oe['accounts'].values()))
+            self.assertEqual(p.transfer_rows(rd['books'],()),p.transfer_rows(re['books'],()))
+            self.assertEqual(rd['books']['ST_M15_CONTROL'],re['books']['ST_M15_CONTROL'])
+            self.assertEqual(live._parallel_final_lifecycle(rd),live._parallel_final_lifecycle(re))
+            self.assertEqual(od['accounts']['ST_M15_CONTROL']['open_count'],1)
+            print('NATIVE_T1_ACTIVE_ST_CONTROL_PARITY',{'accounts':len(od['accounts']),
+                'control_open_count':od['accounts']['ST_M15_CONTROL']['open_count'],
+                'control_transfer_count':len(p.transfer_rows(rd['books'],())),
+                'final_lifecycle_exact':True,'native_admission':None})
 
     def test_nonempty_native_primary_candidate_full_stage_receipts(self):
         self._seeded_native_fixture(False)

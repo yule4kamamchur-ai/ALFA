@@ -238,8 +238,9 @@ def open_native_live_arm(frame,memory,policy,plan,broker,arm):
     scope=LiveArmScope(policy,plan,broker,arm,nominal,frame.sha256)
     token=_ARM_SCOPE.set(scope);archive_token=archive._ACTIVE.set(True)
     try:
+        _require(not native.native_clock_sensitive_management(owned)['clock_sensitive_active'],"HOLD_ORDINARY_ACTIVE_MANAGEMENT_REQUIRED")
         with native.open_parallel_fixture(sc,owned,seed,inputs,deals,fixture_transport=broker,
-            legacy_ledger=legacy,allow_new=par.enabled(),allow_new_primary=True,_live_scope=scope) as staged:
+            legacy_ledger=legacy,allow_new=par.enabled(),allow_new_primary=True,_live_scope=scope,actual_t1=True) as staged:
             yield staged,scope,deals
     finally:
         archive._ACTIVE.reset(archive_token)

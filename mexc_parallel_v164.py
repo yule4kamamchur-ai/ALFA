@@ -193,7 +193,7 @@ def update(sc,root,state,inputs,flow,allow_new=True,legacy_ledger=(),primary_pro
     record(root,now,observations)
     for profile,profile_allow,is_st,is_new in (_profile_plan(books,allow_new) if plan is None else plan):
         try:
-            if _staged_fixture is not None and profile=='ST_M15_CONTROL':
+            if _staged_fixture is not None and profile=='ST_M15_CONTROL' and _staged_fixture.control is not None:
                 book,summary=_staged_fixture.take_control()
             else:
                 book,summary=_control_profile_cycle(sc,books.get(profile,{}),state,inputs,flow,observations,by_sym,profile,profile_allow,is_st,is_new,now,budget,defaults)

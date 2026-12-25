@@ -727,17 +727,18 @@ class FixtureParallelContinuation:
     flow is available. A/B must still prove parity; no live clock proof.
     """
     def __init__(self,sc,root,state,inputs,deals,setup,plan,staged_control,transfers,
-                 primary,legacy_ledger,allow_new,allow_new_primary,control_closures,live_scope=None):
+                 primary,legacy_ledger,allow_new,allow_new_primary,control_closures,live_scope=None,actual_t1=False):
         self.sc=sc;self.root=root;self.state=state;self.inputs=inputs;self.deals=deals
         self.setup=setup;self.plan=plan;self.control=staged_control;self.transfers=transfers;self.primary=primary
         self.legacy_ledger=legacy_ledger;self.allow_new=allow_new;self.allow_new_primary=allow_new_primary
         self.control_closures=control_closures;self.control_taken=False;self.primary_taken=False;self.done=False
-        self.live_scope=live_scope
+        self.live_scope=live_scope;self.actual_t1=actual_t1 or live_scope is not None
         self.prepared_decision_ms=None;self.prepared_state=None
 
     def checkpoint(self):
         return {'stage':'NATIVE_CONTROL_PRIMARY_PRE_FLOW_FIXED_FIXTURE',
                 'st_control_staged':self.control is not None,
+                'st_control_clock':'ORDINARY_T1' if self.actual_t1 else 'FIXED_NOMINAL',
                 'native_control_transfer_count':sum(source=='CONTROL_PAPER' for _,source in self.transfers),
                 'new_control_closures':self.control_closures,
                 'new_control_closure_status':'OBSERVED_FIXTURE' if self.control_closures else 'NOT_EVALUATED_NO_NEW_CLOSURE',
@@ -774,7 +775,7 @@ class FixtureParallelContinuation:
 
     def take_primary(self,actual_transfers,flow):
         if self.primary_taken or actual_transfers!=self.transfers:
-            raise ValueError('Native primary control transfers changed or reused')
+            raise ValueError('HOLD_T1_NATIVE_CONTROL_TRANSFERS_CHANGED_OR_REUSED')
         self.primary_taken=True
         if self.prepared_decision_ms is None:
             book,summary,state=self.primary.resume(flow);expected=self.state
@@ -795,8 +796,8 @@ class FixtureParallelContinuation:
         import mexc_parallel_v164 as par
         import mexc_multi_scanner as sc
         from datetime import datetime,timezone
-        if self.done or self.primary._prepared_t1 is None:
-            raise ValueError('Native parallel t1 no-admit result unavailable')
+        if not self.actual_t1 or self.done or self.primary._prepared_t1 is None:
+            raise ValueError('Native parallel distinct-clock no-admit result unavailable')
         packet=self.primary._prepared_t1
         if packet.actual!=actual_ms or packet.flow!=flow:
             raise ValueError('Native parallel prepared flow or clock changed')
@@ -814,7 +815,7 @@ class FixtureParallelContinuation:
         finally:_PARALLEL_FIXTURE_SCOPE.reset(token)
 
     def resume(self,flow):
-        if self.live_scope is not None:raise ValueError('Live t1 cannot replay nominal parallel lifecycle')
+        if self.actual_t1:raise ValueError('Distinct-clock t1 cannot replay nominal parallel lifecycle')
         import mexc_parallel_v164 as par
         if self.done:
             raise ValueError('Native parallel fixture already consumed')
@@ -830,9 +831,61 @@ class FixtureParallelContinuation:
         finally:_PARALLEL_FIXTURE_SCOPE.reset(token)
 
 
+def native_clock_sensitive_management(root):
+    """Count all native profiles; distinct-clock primary management is sensitive."""
+    from mexc_profit_v168 import PROFILE
+    books=root.get('books',{})
+    if type(books) is not dict:raise ValueError('Native parallel books malformed')
+    active={}
+    for profile,book in books.items():
+        if type(book) is not dict:raise ValueError('Native parallel book malformed')
+        count=0
+        for key,value in book.items():
+            if isinstance(key,str) and key.endswith('_active') and value:
+                if type(value) is not dict:raise ValueError('Native active lifecycle malformed')
+                count+=1
+        if count:active[profile]=count
+    # For distinct clocks ST_M15_CONTROL now stays on ordinary t1, alongside
+    # the other controls. Only primary is clock-sensitive; all counts visible.
+    sensitive={k:v for k,v in active.items() if k==PROFILE}
+    return {'active_by_profile':active,'clock_sensitive_active':sensitive}
+
+
+class OrdinaryManagementFallback:
+    """Owned native fallback; never stage t0 or allocate JIT requests."""
+    def __init__(self,sc,root,state,inputs,legacy,allow_new,allow_new_primary,activity,fixture_transport):
+        self.sc=sc;self.root=deepcopy(root);self.state=deepcopy(state);self.inputs=deepcopy(inputs)
+        self.legacy=deepcopy(legacy);self.allow_new=allow_new;self.allow_new_primary=allow_new_primary
+        self.activity=deepcopy(activity);self.transport=fixture_transport;self.done=False
+
+    def checkpoint(self):
+        return {'stage':'ORDINARY_ACTIVE_MANAGEMENT_FALLBACK','native_management':deepcopy(self.activity),
+                'jit_eligible':False,'actual_decision_clock':'ORDINARY_ONLY'}
+
+    def resume_prepared_t1(self,flow,actual_ms):
+        import mexc_parallel_v164 as par
+        from datetime import datetime,timezone
+        nominal=self.state['updated_ts']
+        if (self.done or type(self.transport) is not FrozenFixtureTransport
+            or type(actual_ms) is not int or not nominal<actual_ms
+            or actual_ms!=time.time_ns()//1000000 or actual_ms//60000!=nominal//60000
+            or type(flow) is not dict or set(flow)!={r.get('symbol') for r in self.state['instruments']}):
+            raise ValueError('Ordinary fallback requires the actual detached native clock and complete flow')
+        self.done=True
+        self.state['updated_ts']=actual_ms
+        self.state['updated_kyiv']=datetime.fromtimestamp(actual_ms/1000,tz=timezone.utc).astimezone(self.sc.KYIV_TZ).strftime("%d.%m.%Y %H:%M")
+        # Original ordinary native _parallel_setup/profile update, once. No
+        # earlier cancellation, reservation release, scope move, or timestamp rewrite.
+        out=par.update(self.sc,self.root,self.state,self.inputs,deepcopy(flow),allow_new=self.allow_new,
+            legacy_ledger=self.legacy,primary_profit=True,allow_new_primary=self.allow_new_primary)
+        if any(v.get('mode')=='ERROR' for v in out['accounts'].values()):
+            raise ValueError('Ordinary fallback native profile failed')
+        return self.root,out,self.state
+
+
 @contextmanager
 def open_parallel_fixture(sc,root,state,inputs,deals,*,fixture_transport,
-                          legacy_ledger=(),allow_new=True,allow_new_primary=None,_live_scope=None):
+                          legacy_ledger=(),allow_new=True,allow_new_primary=None,_live_scope=None,actual_t1=False):
     """Shared native control stage + primary pre-flow, only fixed fixture.
 
     Transfer source is the exact staged ST_M15_CONTROL book plus legacy ledger.
@@ -856,13 +909,21 @@ def open_parallel_fixture(sc,root,state,inputs,deals,*,fixture_transport,
     if (set(deals)!=set(p.universe.ACTIVE_SYMBOLS)
         or any(type(row) is not dict or any(k.startswith('depth_') or k in ('best_bid','best_ask') for k in row) for row in deals.values())):
         raise ValueError('Native parallel preflow must receive only complete existing deal snapshots')
+    if type(actual_t1) is not bool:raise ValueError('Native two-clock mode invalid')
+    activity=native_clock_sensitive_management(root)
+    if (actual_t1 or _live_scope is not None) and activity['clock_sensitive_active']:
+        # Live orchestration must stop before broker traffic; the ordinary
+        # production scan remains untouched. Same-clock fixture is still valid.
+        if _live_scope is not None:raise ValueError('HOLD_ORDINARY_ACTIVE_MANAGEMENT_REQUIRED')
+        yield OrdinaryManagementFallback(sc,root,state,inputs,legacy_ledger,allow_new,allow_new_primary,activity,fixture_transport)
+        return
     owned=deepcopy(root);x=deepcopy(state);raw=deepcopy(inputs);partial=deepcopy(deals);legacy=deepcopy(legacy_ledger)
     setup=par._parallel_setup(sc,owned,x,raw,partial)
     books=setup['books'];plan=list(par._profile_plan(books,allow_new))
     old_transfers=p.transfer_rows(books,legacy)
     staged_control=None
     for profile,profile_allow,is_st,is_new in plan:
-        if profile=='ST_M15_CONTROL':
+        if profile=='ST_M15_CONTROL' and not actual_t1 and _live_scope is None:
             staged_control=par._control_profile_cycle(sc,books.get(profile,{}),x,raw,partial,
                 setup['observations'],setup['by_sym'],profile,profile_allow,is_st,is_new,now,setup['budget'],setup['defaults'])
             break
@@ -878,7 +939,7 @@ def open_parallel_fixture(sc,root,state,inputs,deals,*,fixture_transport,
     with open_primary_fixture(sc,books.get(p.PROFILE,{}),x,raw,transfers,
                               fixture_transport=fixture_transport,allow_new=v168_on,t0_deals=partial,_live_scope=_live_scope) as primary:
         session=FixtureParallelContinuation(sc,owned,x,raw,partial,setup,plan,staged_control,deepcopy(transfers),
-                    primary,legacy,allow_new,allow_new_primary,closures,_live_scope)
+                    primary,legacy,allow_new,allow_new_primary,closures,_live_scope,actual_t1)
         yield session
 
 
