@@ -245,6 +245,7 @@ def _terminal_updates(previous,new_rows,prior_a,after_a,prior_b,after_b,now):
     seen={(r.get('event_sha256'),r.get('arm')) for r in existing if isinstance(r,dict)}
     old=source.active_epoch_rows(previous)
     all_old={r['event_sha256'] for r in (previous or {}).get('decisions') or []}
+    all_old.update(((previous or {}).get('model_epoch_transition') or {}).get('inherited_event_sha256') or [])
     decisions={r['event_sha256']:r['decision'] for r in old}
     for r in new_rows:
         if r['event_sha256'] not in all_old:decisions.setdefault(r['event_sha256'],r)
@@ -303,8 +304,10 @@ def evaluate(frame,prior_book,actual_book,actual_baseline,meta=None,previous=Non
         diagnostic_only=(failed_epoch and (previous.get('continuity_privacy_diagnostic') is None or cap_diagnostic))
         if not diagnostic_only and isinstance(meta,dict):
             inherited=p.positions(prior_book)
-            transition=source.prospective_epoch_transition(previous,meta,len(inherited),
-                source.digest([native._id(x) for x in inherited]))
+            inherited_ids=[_event_hash(session,native._id(x)) for x in inherited]
+            if all(inherited_ids):
+                transition=source.prospective_epoch_transition(previous,meta,len(inherited),
+                    source.digest([native._id(x) for x in inherited]),sorted(set(inherited_ids)))
         if diagnostic_only:model_prior,genesis=prior_book,False
         elif transition is not None:model_prior,genesis=prior_book,True
         else:model_prior,genesis=_model_prior(frame,prior_book,previous,previous_asof)

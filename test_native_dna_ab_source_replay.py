@@ -162,15 +162,32 @@ class SourceReplayTests(unittest.TestCase):
         old_copy=deepcopy(old)
         opts={k:cap[k] for k in ('asof_ts','frame_sha256','code_build_sha','prior_runtime_sha')}
         with patch.object(src,'CENSOR_OLD_HEAD',old['head_sha256']),patch.object(src,'CENSOR_OLD_COUNT',1),patch.object(src,'CENSOR_CAP_PROOF',opts):
+            # A sealed fresh attempt whose A proof fails before transition is
+            # explicitly retained and cannot silently start on next cycle.
+            import alfa_primary_depth_gate as depth_gate
+            from types import SimpleNamespace
+            with TemporaryDirectory() as tmp,patch.dict(os.environ):
+                root=Path(tmp);self.cfg(root)
+                am={**meta,'asof_ts':350,'status':'SOURCE_STORED_EPHEMERAL'}
+                state={'main_summary':{'decision_audit':{'native_dna_ab_source':am},'primary_depth_final_gate':depth_gate.report([],[])}}
+                output=dict(version=replay.VERSION,status='HOLD',reason='NATIVE_A_DEPTH_PROOF_MISMATCH',
+                    source_prior_runtime_sha=am['prior_runtime_sha'],source_frame_sha256=am['frame_sha256'])
+                with patch('subprocess.run',return_value=SimpleNamespace(stdout=json.dumps(output).encode())):
+                    src.after_stage(root/'prior',root/'stage',state,{src.RUNTIME_KEY:old})
+                attempted=state[src.RUNTIME_KEY]
+                self.assertEqual(attempted['head_sha256'],old['head_sha256'])
+                self.assertEqual(attempted['prospective_epoch_attempt']['reason'],'PROSPECTIVE_EPOCH_DEPTH_UNKNOWN')
+                self.assertIsNone(src.prospective_epoch_transition(attempted,{**meta,'asof_ts':400},0,'9'*64,[]))
             current=old
+            inherited_event={**old_event,'event_sha256':'9'*64}
             for i in range(3):
-                m={**meta,'asof_ts':400+100*i,'frame_sha256':str(i+3)*64}
-                marker=src.prospective_epoch_transition(current,m,1,'9'*64) if i==0 else None
+                m={**meta,'asof_ts':400+100*i,'frame_sha256':str(i+3)*64,'prior_runtime_sha':str(i+5)*40}
+                marker=src.prospective_epoch_transition(current,m,1,'9'*64,['9'*64]) if i==0 else None
                 if i==0:self.assertIsNotNone(marker)
                 event={**old_event,'event_sha256':str(i+4)*64}
                 d=native.make_model_book_delta({'cycles':i},{'cycles':i+1},m['code_build_sha'],m['prior_runtime_sha'],
                     source_frame_sha256=m['frame_sha256'],nominal_asof=m['asof_ts'])
-                result=dict(status='OBSERVED_NATIVE_PAIRED_DECISIONS',asof_ts=m['asof_ts'],records=[old_event,event],
+                result=dict(status='OBSERVED_NATIVE_PAIRED_DECISIONS',asof_ts=m['asof_ts'],records=[old_event,inherited_event,event],
                     model_epoch_started=True,model_genesis=i==0,model_delta=d,depth_a_status='EXACT_ACTUAL_WALL_PROOF',
                     depth_b_status='B_NO_FINAL_ATTEMPT',actual_depth_report_sha256=m['actual_depth_report_sha256'])
                 if marker is not None:result['model_epoch_transition']=marker
@@ -180,14 +197,15 @@ class SourceReplayTests(unittest.TestCase):
                 self.assertEqual(current['censored_old_decision_count'],1)
                 self.assertEqual(current['prospective_decision_count'],i+1)
                 self.assertEqual(current['duplicate_events_this_cycle'],1)
+                self.assertEqual(current['inherited_event_exclusions_this_cycle'],1)
                 self.assertEqual(current['paired_complete'],0)
                 self.assertEqual(current['prospective_consecutive_ready'],i+1)
                 self.assertEqual(current['prospective_three_cycle_ready'],i==2)
                 self.assertEqual(len(src.active_epoch_rows(current)),i+1)
-                self.assertIsNone(src.prospective_epoch_transition(current,m,0,'9'*64))
+                self.assertIsNone(src.prospective_epoch_transition(current,m,0,'9'*64,[]))
             self.assertEqual(old,old_copy)
             # Old censored ID cannot become a future no-admission outcome.
-            m={**meta,'asof_ts':800,'frame_sha256':'8'*64}
+            m={**meta,'asof_ts':800,'frame_sha256':'8'*64,'prior_runtime_sha':'8'*40}
             d=native.make_model_book_delta({'cycles':3},{'cycles':4},m['code_build_sha'],m['prior_runtime_sha'],
                 source_frame_sha256=m['frame_sha256'],nominal_asof=m['asof_ts'])
             bad=dict(status='OBSERVED_NATIVE_PAIRED_DECISIONS',asof_ts=800,records=[],model_epoch_started=True,model_delta=d,

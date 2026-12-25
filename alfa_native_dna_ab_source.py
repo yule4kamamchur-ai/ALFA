@@ -281,7 +281,7 @@ def _old_epoch_eligible(previous,rows,head):
         and r['decision'].get('hypothetical_b_placement') is None and r['decision'].get('paired_complete') is False
         and r['decision'].get('terminal_status')=='NOT_EVALUATED' for r in rows)
 
-def prospective_epoch_transition(previous,meta,active_count,active_identity_sha256):
+def prospective_epoch_transition(previous,meta,active_count,active_identity_sha256,inherited_event_sha256):
     # A fresh seed is an explicit new cohort, not restoration. Initial actual
     # active portfolio becomes inherited context only, never enrolled as a pair.
     try:
@@ -291,14 +291,17 @@ def prospective_epoch_transition(previous,meta,active_count,active_identity_sha2
             or meta['asof_ts']<=CENSOR_CAP_PROOF['asof_ts']
             or not all(_sha(meta.get(k)) for k in ('code_build_sha','prior_runtime_sha'))
             or not all(_digest64(meta.get(k)) for k in ('frame_sha256','prior_book_sha256','baseline_receipt_sha256','actual_depth_report_sha256'))
-            or type(active_count) is not int or active_count<0 or not _digest64(active_identity_sha256)):return None
+            or type(active_count) is not int or not 0<=active_count<=16 or not _digest64(active_identity_sha256)
+            or type(inherited_event_sha256) is not list or len(inherited_event_sha256)!=active_count
+            or not all(_digest64(x) for x in inherited_event_sha256)
+            or inherited_event_sha256!=sorted(set(inherited_event_sha256))):return None
         body=dict(version=EPOCH_VERSION,reason=EPOCH_REASON,old_head_sha256=head,
             old_decision_count=len(rows),old_event_digest=digest([r['event_sha256'] for r in rows]),
             old_terminal_head_sha256=GENESIS,old_terminal_count=0,
             old_privacy_diagnostic_sha256=digest(previous['continuity_privacy_diagnostic']),
             old_cap_diagnostic_sha256=digest(previous['continuity_cap_diagnostic']),
             fresh_source={k:meta[k] for k in EPOCH_SOURCE_KEYS},initial_actual_active_count=active_count,
-            initial_actual_active_identity_sha256=active_identity_sha256,
+            initial_actual_active_identity_sha256=active_identity_sha256,inherited_event_sha256=list(inherited_event_sha256),
             historical_continuity_restored=False,old_decisions_censored=True,global_event_dedup=True)
         return {**body,'epoch_sha256':digest(body)}
     except (AttributeError,KeyError,TypeError,ValueError,OverflowError):return None
@@ -307,7 +310,7 @@ def _epoch_boundary(marker,rows,privacy=None,cap=None):
     if marker is None:return 0
     if (type(marker) is not dict or set(marker)!={'version','reason','old_head_sha256','old_decision_count','old_event_digest',
             'old_terminal_head_sha256','old_terminal_count','old_privacy_diagnostic_sha256','old_cap_diagnostic_sha256',
-            'fresh_source','initial_actual_active_count','initial_actual_active_identity_sha256','historical_continuity_restored',
+            'fresh_source','initial_actual_active_count','initial_actual_active_identity_sha256','inherited_event_sha256','historical_continuity_restored',
             'old_decisions_censored','global_event_dedup','epoch_sha256'} or marker.get('version')!=EPOCH_VERSION
         or marker.get('reason')!=EPOCH_REASON or marker.get('old_head_sha256')!=CENSOR_OLD_HEAD
         or marker.get('old_decision_count')!=CENSOR_OLD_COUNT or len(rows)<CENSOR_OLD_COUNT
@@ -326,9 +329,14 @@ def _epoch_boundary(marker,rows,privacy=None,cap=None):
         or type(source.get('asof_ts')) is not int or source['asof_ts']<=CENSOR_CAP_PROOF['asof_ts']
         or not all(_sha(source.get(k)) for k in ('code_build_sha','prior_runtime_sha'))
         or not all(_digest64(source.get(k)) for k in ('frame_sha256','prior_book_sha256','baseline_receipt_sha256','actual_depth_report_sha256'))
-        or type(marker.get('initial_actual_active_count')) is not int or marker['initial_actual_active_count']<0
-        or not _digest64(marker.get('initial_actual_active_identity_sha256'))):
+        or type(marker.get('initial_actual_active_count')) is not int or not 0<=marker['initial_actual_active_count']<=16
+        or not _digest64(marker.get('initial_actual_active_identity_sha256'))
+        or type(marker.get('inherited_event_sha256')) is not list or len(marker['inherited_event_sha256'])!=marker['initial_actual_active_count']
+        or not all(_digest64(x) for x in marker['inherited_event_sha256'])
+        or marker['inherited_event_sha256']!=sorted(set(marker['inherited_event_sha256']))):
         raise ValueError('PROSPECTIVE_EPOCH_SOURCE')
+    if any(r.get('event_sha256') in marker['inherited_event_sha256'] for r in rows[CENSOR_OLD_COUNT:]):
+        raise ValueError('PROSPECTIVE_EPOCH_INHERITED_EVENT')
     return CENSOR_OLD_COUNT
 
 def _delta_ready(result,meta):
@@ -360,7 +368,7 @@ def append_decisions(previous,result,meta):
             or result.get('model_epoch_started') is not True or result.get('model_genesis') is not True
             or result.get('status')!='OBSERVED_NATIVE_PAIRED_DECISIONS'):
             raise ValueError('PROSPECTIVE_EPOCH_INVALID_TRANSITION')
-        expected=prospective_epoch_transition(previous,meta,proposal.get('initial_actual_active_count'),proposal.get('initial_actual_active_identity_sha256'))
+        expected=prospective_epoch_transition(previous,meta,proposal.get('initial_actual_active_count'),proposal.get('initial_actual_active_identity_sha256'),proposal.get('inherited_event_sha256'))
         if expected is None or proposal!=expected:raise ValueError('PROSPECTIVE_EPOCH_IDENTITY')
         marker=proposal
         boundary=_epoch_boundary(marker,rows,previous.get('continuity_privacy_diagnostic'),previous.get('continuity_cap_diagnostic'))
@@ -379,7 +387,8 @@ def append_decisions(previous,result,meta):
             raise ValueError('PROSPECTIVE_EPOCH_ATTEMPT_IDENTITY')
         attempt=proposed_attempt
     observed=(result.get('status')=='OBSERVED_NATIVE_PAIRED_DECISIONS' and (marker is None or _delta_ready(result,meta)))
-    seen={r['event_sha256'] for r in rows};duplicates=0;omitted=0
+    inherited=set(marker['inherited_event_sha256']) if marker is not None else set()
+    seen={r['event_sha256'] for r in rows};duplicates=0;omitted=0;inherited_excluded=0
     if observed:
         if (type(result.get('asof_ts')) is not int or result.get('asof_ts')!=meta.get('asof_ts') or
                 not all(_digest64(meta.get(k)) for k in ('frame_sha256','prior_book_sha256','baseline_receipt_sha256')) or
@@ -393,6 +402,7 @@ def append_decisions(previous,result,meta):
             if (not _digest64(event) or decision.get('paired_complete') is not False or
                     decision.get('terminal_status')!='NOT_EVALUATED'):
                 omitted+=1;continue
+            if event in inherited:inherited_excluded+=1;continue
             if event in seen:duplicates+=1;continue
             record=dict(sequence=len(rows)+1,previous_sha256=head,event_sha256=event,
                 asof_ts=result.get('asof_ts'),source={k:meta.get(k) for k in
@@ -406,11 +416,11 @@ def append_decisions(previous,result,meta):
     decisions={r['event_sha256']:r['decision'] for r in rows}
     terminal,terminal_head,terminal_seen=_terminals(previous,decisions)
     censored={r['event_sha256'] for r in rows[:boundary]}
-    if any(r['event_sha256'] in censored for r in terminal):raise ValueError('CENSORED_TERMINAL_CHAIN')
+    if any(r['event_sha256'] in censored or r['event_sha256'] in inherited for r in terminal):raise ValueError('CENSORED_TERMINAL_CHAIN')
     if observed:
         for update in result.get('terminal_updates') or []:
             ev=update.get('event_sha256');key=(ev,update.get('arm'))
-            if ev in censored:raise ValueError('CENSORED_TERMINAL_ATTEMPT')
+            if ev in censored or ev in inherited:raise ValueError('CENSORED_TERMINAL_ATTEMPT')
             if key in terminal_seen:continue
             if ev not in decisions or not _terminal_valid(update,decisions[ev]):
                 omitted+=1;continue
@@ -505,18 +515,28 @@ def append_decisions(previous,result,meta):
             if proposal is not None:prior_ready=[]
             elif not prior_ready or prior_ready[-1].get('delta_sha256')!=prior_delta_sha:
                 raise ValueError('PROSPECTIVE_READY_GAP')
-            if any(type(r) is not dict or r.get('epoch_sha256')!=marker['epoch_sha256']
+            if any(type(r) is not dict or set(r)!={'epoch_sha256','asof_ts','code_build_sha','prior_runtime_sha','frame_sha256','actual_depth_report_sha256','delta_sha256'}
+                    or r.get('epoch_sha256')!=marker['epoch_sha256']
                     or not _digest64(r.get('delta_sha256')) or not _digest64(r.get('frame_sha256')) or not _digest64(r.get('actual_depth_report_sha256'))
-                    or not _sha(r.get('code_build_sha')) or type(r.get('asof_ts')) is not int for r in prior_ready):
+                    or not _sha(r.get('code_build_sha')) or not _sha(r.get('prior_runtime_sha')) or type(r.get('asof_ts')) is not int for r in prior_ready):
                 raise ValueError('PROSPECTIVE_READY_PROOF')
-            if prior_ready and (prior_ready[-1]['asof_ts']>=meta['asof_ts'] or prior_ready[-1]['code_build_sha']!=meta['code_build_sha']):
+            if prior_ready and (any(r['code_build_sha']!=meta['code_build_sha'] for r in prior_ready)
+                    or any(a['asof_ts']>=b['asof_ts'] for a,b in zip(prior_ready,prior_ready[1:]))
+                    or prior_ready[-1]['asof_ts']>=meta['asof_ts']
+                    or any(len({r[k] for r in prior_ready})!=len(prior_ready) for k in ('prior_runtime_sha','frame_sha256','delta_sha256'))
+                    or any(meta[k] in {r[k] for r in prior_ready} for k in ('prior_runtime_sha','frame_sha256'))
+                    or model_delta['delta_sha256'] in {r['delta_sha256'] for r in prior_ready}):
                 raise ValueError('PROSPECTIVE_READY_ORDER')
+            if prior_ready and len(prior_ready)<3 and any(prior_ready[0][k]!=marker['fresh_source'][k] for k in
+                    ('asof_ts','code_build_sha','prior_runtime_sha','frame_sha256','actual_depth_report_sha256')):
+                raise ValueError('PROSPECTIVE_READY_GENESIS')
             ready_receipts=(prior_ready+[dict(epoch_sha256=marker['epoch_sha256'],asof_ts=meta['asof_ts'],
                 code_build_sha=meta['code_build_sha'],prior_runtime_sha=meta['prior_runtime_sha'],
                 frame_sha256=meta['frame_sha256'],actual_depth_report_sha256=meta['actual_depth_report_sha256'],delta_sha256=model_delta['delta_sha256'])])[-3:]
     if not report_ready and pair['paired_complete']>=30 and (marker is None or len(ready_receipts)==3):report_ready=terminal_head
     return dict(version=JOURNAL_VERSION,status='HOLD_CAPACITY' if omitted else ('HOLD_MODEL_CONTINUITY' if model_started and continuation_status!='READY_EXACT_MODEL_DELTA' else (result.get('status') or 'UNKNOWN')),
         head_sha256=head,decision_count=len(rows),duplicate_events_this_cycle=duplicates,omitted_this_cycle=omitted,
+        inherited_event_exclusions_this_cycle=inherited_excluded,
         **pair,pair_report_threshold=30,terminal_count=len(terminal),terminal_head_sha256=terminal_head,terminals=terminal,
         report_ready_sha256=report_ready,terminal_status='OBSERVED_EXACT_TERMINALS' if terminal else 'PENDING_OR_UNKNOWN',
         model_epoch_started=model_started,model_continuity_status=continuation_status,model_failure=model_failure,
@@ -592,14 +612,16 @@ def after_stage(previous_path,stage_path,state,previous_state):
             historic_continuity_restored=False)
     # An eligible, one-time transition whose staged subprocess could not
     # return any proof is explicitly attempted/HOLD, never silently retried.
-    if (result.get('reason') in ('DETACHED_REPLAY_TIMEOUT','DETACHED_REPLAY_UNAVAILABLE','EXACT_STORED_SOURCE_UNAVAILABLE')
+    if ((result.get('status')!='OBSERVED_NATIVE_PAIRED_DECISIONS' or result.get('model_epoch_transition') is None)
+            and result.get('prospective_epoch_attempt') is None
             and isinstance(meta,dict) and meta.get('status')=='SOURCE_STORED_EPHEMERAL'
             and meta.get('actual_depth_report_sha256') is not None and isinstance(depth,dict)
             and depth.get('status')=='OBSERVED' and isinstance(previous,dict)):
         try:
             old_rows,old_head=_previous_chain(previous)
             if _old_epoch_eligible(previous,old_rows,old_head):
-                result['prospective_epoch_attempt']=dict(version=EPOCH_VERSION,status='HOLD',reason='PROSPECTIVE_EPOCH_NATIVE_INCOMPLETE',
+                result['prospective_epoch_attempt']=dict(version=EPOCH_VERSION,status='HOLD',
+                    reason=('PROSPECTIVE_EPOCH_DEPTH_UNKNOWN' if str(result.get('reason','')).startswith(('NATIVE_A_DEPTH_','NATIVE_B_DEPTH_')) else 'PROSPECTIVE_EPOCH_NATIVE_INCOMPLETE'),
                     source={k:meta.get(k) for k in EPOCH_SOURCE_KEYS},old_head_sha256=old_head)
         except (TypeError,ValueError,KeyError):pass
     try:
