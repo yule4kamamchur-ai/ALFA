@@ -369,11 +369,16 @@ def parse_mexc_klines(payload: dict[str, Any], step_sec: int, now_ms: int) -> li
     return sorted({b.ts:b for b in bars}.values(), key=lambda b: b.ts)
 
 
-def fetch_klines(symbol: str, interval: str, bars_needed: int, now_ms: int, fetcher=_http_json, *, provenance=None) -> list[Bar]:
+def _native_kline_request(symbol, interval, bars_needed, now_ms):
     step = TF_SECONDS[interval]
     end_sec = now_ms // 1000
     start_sec = end_sec - (bars_needed + 10) * step
     url = f"{MEXC_BASE}/api/v1/contract/kline/{urllib.parse.quote(symbol)}?interval={interval}&start={start_sec}&end={end_sec}"
+    return step,url
+
+
+def fetch_klines(symbol: str, interval: str, bars_needed: int, now_ms: int, fetcher=_http_json, *, provenance=None) -> list[Bar]:
+    step,url=_native_kline_request(symbol,interval,bars_needed,now_ms)
     payload = fetcher(url)
     receive = market_receipts.stamp(provenance)
     rows = parse_mexc_klines(payload, step, now_ms)
@@ -967,7 +972,13 @@ def _reserved(memory):
     return risk,notional
 
 
-def _cap_sizing(pick,memory,budget):
+def _cap_sizing(pick,memory,budget,*,decision_asof_ms=None):
+    if decision_asof_ms is not None:
+        from alfa_jit_depth_native import _t1_creation_size_allowed
+        if not _t1_creation_size_allowed(memory,pick,budget,decision_asof_ms):
+            raise ValueError('Actual native re-size requires detached creation scope')
+        from mexc_profit_v168 import size
+        return size(pick,memory,primary_final=True,decision_asof_ms=decision_asof_ms)
     if pick.get("v168"):
         from mexc_profit_v168 import size
         return size(pick,memory,budget,primary_final=True)
@@ -1068,8 +1079,15 @@ def _advance_single_slot(
     manual_request=None,
     primary_depth_required=False,
     primary_depth_snapshot=None,
+    detached_t1=False,
 ) -> dict[str, Any]:
     """Advance one paper slot, then admit a new candidate within shared budget."""
+    if detached_t1 is not False:
+        from alfa_jit_depth_native import _t1_creation_entry_allowed
+        if (detached_t1 is not True or primary_depth_required is not True or admission_observer is not None or candidate_order is not None
+            or advance_only or manual_request is not None or not split_metal
+            or not _t1_creation_entry_allowed(memory,state,budget,now_ms,slot_key,group_name)):
+            raise ValueError('Actual t1 creation requires a detached empty native slot')
     v167=bool(memory.get("_v167_slots"))
     from mexc_profit_v167 import SCHEMAS
     from mexc_profit_v168 import SCHEMAS as V168_SCHEMAS
@@ -1182,7 +1200,8 @@ def _advance_single_slot(
         eligible=[]
         ordered = candidate_order(candidates, group_name) if candidate_order is not None else sorted(candidates,key=lambda r:(r.get("rank_score",r["score"]),r.get("rr") or 0),reverse=True)
         for candidate in ordered:
-            size=_cap_sizing(candidate,memory,budget)
+            size=(_cap_sizing(candidate,memory,budget,decision_asof_ms=now_ms) if detached_t1 else
+                  _cap_sizing(candidate,memory,budget))
             if budget is not None and size is None:
                 candidate.update(status="WATCH",status_ua="ЛІМІТ ПОРТФЕЛЯ",reason_ua=candidate.get("reason_ua","")+" · вичерпано спільний бюджет ризику/маржі")
                 reason=candidate.get("alpha_execution_reason")
@@ -1284,6 +1303,13 @@ def _advance_single_slot(
                         active=None
                     else:
                         active["primary_depth_admission"]=witness
+                if detached_t1 and active is not None:
+                    from alfa_jit_depth_native import _t1_creation_boundary
+                    # The ordinary primary gate above is the only final
+                    # freshness decision. Bind its exact actual clock and
+                    # receipt to detached source/volume/funding verification.
+                    if not _t1_creation_boundary(memory,pick,now_ms,witness,primary_depth_snapshot):
+                        return {'occupied':False,'active':None,'status':'DETACHED_T1_HOLD'}
                 # New trades use the restored v17.1.2 lifecycle; no later policy seed.
                 if active is not None:
                     if pick.get("signal_id"):
@@ -1527,16 +1553,8 @@ def refresh_boundary_rows(data, counts, cut, sync_cut, fetcher, denied, on_error
     return sorted(refreshed)
 
 
-def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_pct=3., max_leverage=5.,
-             memory=None, apply_locks=True, primary_profit=False) -> dict[str, Any]:
-    """Bounded parallel data collection, independent failures, quote fetched last."""
-    started=time.monotonic(); cut=now_ms if now_ms is not None else int(time.time()*1000)
-    provenance=market_receipts.current()
-    provenance_args={'provenance':provenance} if provenance is not None else {}
-    memory=memory or {}; errors=[]; data={}; ticks={}; contract_specs={}; liquidation_specs={}; timings={}
+def _native_scan_roster(memory,cut,parallel):
     active_symbols={a["symbol"]:a for a in (memory.get("oil_active"),memory.get("cm_active"),memory.get("metal_active")) if a}
-    import mexc_parallel_v164 as parallel
-    parallel_on=parallel.enabled() or primary_profit
     trend_positions={}
     research_positions=[]
     try: parallel_positions=parallel.positions(memory)
@@ -1557,6 +1575,74 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
     # Only an already-open PAPER position may cause retired-symbol data collection.
     # Research probes have been archived before this point.
     scan_specs=INSTRUMENTS+tuple(instrument_spec(sym) for sym in universe.RETIRED_SYMBOLS if sym in active_symbols and active_symbols[sym].get('phase')!='PENDING_LIMIT')
+    return active_symbols,parallel_positions,research_positions,scan_specs
+
+
+def _native_kline_plan(scan_specs,active_symbols,cut):
+    for sym,interval,count in [("BTC_USDT","Min15",100),("BTC_USDT","Min60",40)]+[
+        (spec["symbol"],tf,count) for spec in scan_specs for tf,count in (("Min1",300),("Min5",500),("Min15",500),("Min60",500),("Hour4",120))]:
+        if interval=="Min1" and sym in active_symbols:
+            # Catch up all unseen minutes across normal outages, up to the API window.
+            a=active_symbols[sym]; cursor=a.get("processed_until_ts",a.get("opened_ts") or a.get("placed_ts") or cut)
+            count=max(count,min(1400,(cut-int(cursor))//60000+5))
+        yield sym,interval,count
+
+
+def _native_funding_populations(sym,memory,research_positions,parallel_positions):
+    fund_positions=[a for a in (memory.get("oil_active"),memory.get("cm_active"),memory.get("metal_active"),*research_positions) if a and a.get("symbol")==sym and a.get("opened_ts") is not None and a.get("model_schema") in (MODEL_SCHEMA,PREVIOUS_SCHEMA,mexc_h1_trend.SCHEMA)]
+    paper_funds=[a for a in parallel_positions if a.get('symbol')==sym and (a.get('opened_ts') is not None or a.get('v178_pair'))]
+    return fund_positions,paper_funds
+
+
+def native_common_request_plan(memory,cut):
+    """Read-only exact existing non-Depth planner for sealed paired research."""
+    import mexc_parallel_v164 as parallel
+    from alfa_primary_liquidation import COUNTRY_SOURCE
+    active_symbols,parallel_positions,research_positions,specs=_native_scan_roster(memory,cut,parallel)
+    symbols=tuple(x['symbol'] for x in INSTRUMENTS)
+    if tuple(x['symbol'] for x in specs)!=symbols:
+        raise ValueError('Native paired common frame cannot add retired symbols')
+    urls=[f"{MEXC_BASE}/api/v1/contract/detail",f"{MEXC_BASE}{COUNTRY_SOURCE}",f"{MEXC_BASE}/api/v1/contract/ticker"]
+    urls.extend(_native_kline_request(sym,interval,count,cut)[1]
+        for sym,interval,count in _native_kline_plan(specs,active_symbols,cut))
+    urls.extend(f"{MEXC_BASE}/api/v1/contract/deals/{sym}?limit=100" for sym in symbols)
+    for sym in symbols:
+        fund_positions,paper_funds=_native_funding_populations(sym,memory,research_positions,parallel_positions)
+        if fund_positions or paper_funds:
+            urls.append(f"{MEXC_BASE}/api/v1/contract/funding_rate/history?symbol={sym}&page_num=1&page_size=40")
+    if len(urls)!=len(set(urls)):raise ValueError('Duplicate native common URL plan')
+    return symbols,tuple(urls)
+
+
+def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_pct=3., max_leverage=5.,
+             memory=None, apply_locks=True, primary_profit=False, jit_depth_trial=False, jit_predepth_export=False, _jit_live_common=None) -> dict[str, Any]:
+    """Bounded parallel data collection, independent failures, quote fetched last."""
+    started=time.monotonic(); cut=now_ms if now_ms is not None else int(time.time()*1000)
+    if _jit_live_common is not None:
+        from alfa_jit_live_adapter import _live_common_allowed
+        if (not _live_common_allowed(_jit_live_common,fetcher,memory) or now_ms is not None
+            or jit_predepth_export is not True or jit_depth_trial is not False or apply_locks or not primary_profit):
+            raise ValueError('Native live common frame requires sealed detached scope')
+        cut=_jit_live_common.plan.cut_ms
+    provenance=market_receipts.current()
+    provenance_args={'provenance':provenance} if provenance is not None else {}
+    memory=memory or {}; errors=[]; data={}; ticks={}; contract_specs={}; liquidation_specs={}; timings={}
+    import mexc_parallel_v164 as parallel
+    parallel_on=parallel.enabled() or primary_profit
+    # Detached frozen-clock fixture only; ordinary runtime has no call site or env enable.
+    if jit_depth_trial is not False or jit_predepth_export is not False:
+        from alfa_depth_receipt_provenance import active as private_depth_observer
+        from alfa_jit_depth_native import FrozenFixtureTransport
+        if ((jit_depth_trial is not True or jit_predepth_export is not False) and (jit_predepth_export is not True or jit_depth_trial is not False)):
+            raise ValueError('Choose one detached JIT research scope')
+        frozen_clock=(type(now_ms) is int and type(fetcher) is FrozenFixtureTransport and time.time_ns()//1000000==now_ms)
+        if ((_jit_live_common is None and not frozen_clock) or provenance is not None or private_depth_observer() is not None
+            or not primary_profit or apply_locks or not parallel.flow_enabled()
+            or os.getenv('ALFA_PRIMARY_DEPTH_LAST','false').strip().lower()!='true'):
+            raise ValueError('JIT Depth native trial requires detached frozen fixture')
+    predepth_prior=deepcopy(memory) if jit_predepth_export is True else None
+    jit_depth_report={'status':'NOT_EVALUATED_NO_NATIVE_DEPTH_ROSTER','actual_performance':'NOT_EVALUATED'} if jit_depth_trial is True else None
+    active_symbols,parallel_positions,research_positions,scan_specs=_native_scan_roster(memory,cut,parallel)
     tasks={}; counts={}; denied=set(); http_statuses={}; skipped=False
     def record_error(key, exc, retry=False):
         code=getattr(exc,"code",None)
@@ -1580,12 +1666,7 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
             errors.append("MEXC: access denied on two public endpoints; remaining requests skipped")
     if not skipped:
         with ThreadPoolExecutor(max_workers=8) as pool:
-            for sym,interval,count in [("BTC_USDT","Min15",100),("BTC_USDT","Min60",40)]+[
-                (spec["symbol"],tf,count) for spec in scan_specs for tf,count in (("Min1",300),("Min5",500),("Min15",500),("Min60",500),("Hour4",120))]:
-                if interval=="Min1" and sym in active_symbols:
-                    # Catch up all unseen minutes across normal outages, up to the API window.
-                    a=active_symbols[sym]; cursor=a.get("processed_until_ts",a.get("opened_ts") or a.get("placed_ts") or cut)
-                    count=max(count,min(1400,(cut-int(cursor))//60000+5))
+            for sym,interval,count in _native_kline_plan(scan_specs,active_symbols,cut):
                 counts[(sym,interval)]=count
                 tasks[pool.submit(fetch_klines,sym,interval,count,cut,fetcher,**provenance_args)]=(sym,interval)
             for future in as_completed(tasks):
@@ -1656,6 +1737,7 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
     # A second boundary crossing remains a genuine stale-data refusal.
     sync_cut=now_ms if now_ms is not None else int(time.time()*1000)
     if not skipped and sync_cut//60000>cut//60000:
+        if _jit_live_common is not None:raise ValueError('Sealed live common frame crossed closed-bar boundary')
         synchronized=refresh_boundary_rows(data,counts,cut,sync_cut,fetcher,denied,record_error,**provenance_args)
         timings['candle_sync_s']=round((int(time.time()*1000)-sync_cut)/1000,3)
         timings['candle_sync_updated']=len(synchronized)
@@ -1723,8 +1805,7 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
             if os.getenv("BZU_ALPHA_EXECUTION_V161","true").lower() in ("true","1","yes"):
                 from mexc_alpha_selection_v161 import prepare_live_execution
                 prepare_live_execution(res)
-            fund_positions=[a for a in (memory.get("oil_active"),memory.get("cm_active"),memory.get("metal_active"),*research_positions) if a and a.get("symbol")==sym and a.get("opened_ts") is not None and a.get("model_schema") in (MODEL_SCHEMA,PREVIOUS_SCHEMA,mexc_h1_trend.SCHEMA)]
-            paper_funds=[a for a in parallel_positions if a.get('symbol')==sym and (a.get('opened_ts') is not None or a.get('v178_pair'))]
+            fund_positions,paper_funds=_native_funding_populations(sym,memory,research_positions,parallel_positions)
             paper_funding={}
             if (fund_positions or paper_funds) and not denied:
                 try:
@@ -1777,10 +1858,37 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
     else: ranked,top=results,None
     # Native depth is first consumed only after run_scan returns. All existing
     # funding GETs, closed-bar analysis and ranking precede this final batch.
+    if jit_predepth_export is True:
+        # Detached native pre-Depth boundary: all existing non-depth requests,
+        # detector analysis, funding and rank are finished. No nominal final
+        # timestamp exists yet. Never return this checkpoint to a live caller.
+        if (_jit_live_common is not None and (errors or denied or skipped or quote_ts//60000!=cut//60000
+            or time.time_ns()//1000000//60000!=cut//60000)):
+            raise ValueError('Sealed live native common frame incomplete or boundary changed')
+        if not late_depth or memory!=predepth_prior:
+            raise ValueError('Native pre-depth export scope unavailable or prior ledger changed')
+        from alfa_jit_depth_native import freeze_predepth
+        seed={"version":SCANNER_VERSION,"exchange":"MEXC","scan_started_ts":cut,
+              "health":{"microstructure_schedule":"DEPTH_LAST","status":"DEGRADED" if errors or any(r.get("status_ua")=="ДАНІ НЕСВІЖІ" or not r.get("candles_1m") for r in results) else "OK",
+                        "timings":timings,"expected_interval_sec":int(os.getenv("MEXC_SCAN_INTERVAL_SEC","180")),
+                        "assets":len(results),"expected_assets":len(scan_specs),"errors":len(errors),"recovered":recovered,
+                        "derived":derived,"source":"GITHUB_ACTIONS" if os.getenv("GITHUB_RUN_ID") else "WORKER_OR_LOCAL",
+                        "run_id":os.getenv("GITHUB_RUN_ID"),"run_attempt":os.getenv("GITHUB_RUN_ATTEMPT"),"api_base":MEXC_BASE,
+                        "api_http_statuses":http_statuses,"access_denied":bool(denied),"fanout_skipped":skipped},
+              "defaults":{"deposit_usdt":deposit,"risk_pct":risk_pct,"max_leverage":max_leverage},
+              "btc_macro":btc_macro,"top_pick":top,"instruments":ranked,
+              "ready_count":sum(r["status"]=="READY" for r in ranked),"watch_count":sum(r["status"]=="WATCH" for r in ranked),
+              "errors":errors,"_v164_inputs":research_inputs,"_v164_flow":micro}
+        return freeze_predepth(scan_started_ms=cut,quote_received_ms=quote_ts,captured_wall_ms=time.time_ns()//1000000,
+                symbols=micro_symbols,tickers=tickers,potential_data=potential_data,prior_ledger=predepth_prior,native_seed=seed)
     if late_depth:
         try:
             depth_start=time.monotonic()
-            depths=collect(micro_symbols,MEXC_BASE,short_fetch,kinds=('depth',))
+            if jit_depth_trial is True:
+                from alfa_jit_depth_native import collect_trial
+                depths,jit_depth_report=collect_trial(collect,research_inputs,micro_symbols,cut,quote_ts,short_fetch,MEXC_BASE)
+            else:
+                depths=collect(micro_symbols,MEXC_BASE,short_fetch,kinds=('depth',))
             for sym in micro_symbols:micro[sym].update(depths[sym])
             timings['microstructure_s']=round(micro_elapsed+time.monotonic()-depth_start,3)
         except Exception:
@@ -1790,7 +1898,7 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
     timings["scan_s"]=round(time.monotonic()-started,3)
     return {"version":SCANNER_VERSION,"exchange":"MEXC","updated_ts":now,"scan_started_ts":cut,
         "updated_kyiv":datetime.fromtimestamp(now/1000,tz=timezone.utc).astimezone(KYIV_TZ).strftime("%d.%m.%Y %H:%M"),
-        "health":{"microstructure_schedule":"DEPTH_LAST" if late_depth else "ORIGINAL","status":"DEGRADED" if errors or any(r.get("status_ua")=="ДАНІ НЕСВІЖІ" or not r.get("candles_1m") for r in results) else "OK","timings":timings,"expected_interval_sec":int(os.getenv("MEXC_SCAN_INTERVAL_SEC","180")),"assets":len(results),"expected_assets":len(scan_specs),"errors":len(errors),"recovered":recovered,"derived":derived,"source":"GITHUB_ACTIONS" if os.getenv("GITHUB_RUN_ID") else "WORKER_OR_LOCAL","run_id":os.getenv("GITHUB_RUN_ID"),"run_attempt":os.getenv("GITHUB_RUN_ATTEMPT"),"api_base":MEXC_BASE,"api_http_statuses":http_statuses,"access_denied":bool(denied),"fanout_skipped":skipped},
+        "health":{**({"jit_depth_trial":jit_depth_report} if jit_depth_trial is True else {}),"microstructure_schedule":"DEPTH_LAST" if late_depth else "ORIGINAL","status":"DEGRADED" if errors or any(r.get("status_ua")=="ДАНІ НЕСВІЖІ" or not r.get("candles_1m") for r in results) else "OK","timings":timings,"expected_interval_sec":int(os.getenv("MEXC_SCAN_INTERVAL_SEC","180")),"assets":len(results),"expected_assets":len(scan_specs),"errors":len(errors),"recovered":recovered,"derived":derived,"source":"GITHUB_ACTIONS" if os.getenv("GITHUB_RUN_ID") else "WORKER_OR_LOCAL","run_id":os.getenv("GITHUB_RUN_ID"),"run_attempt":os.getenv("GITHUB_RUN_ATTEMPT"),"api_base":MEXC_BASE,"api_http_statuses":http_statuses,"access_denied":bool(denied),"fanout_skipped":skipped},
         "defaults":{"deposit_usdt":deposit,"risk_pct":risk_pct,"max_leverage":max_leverage},
         "btc_macro":btc_macro,"top_pick":top,"instruments":ranked,"ready_count":sum(r["status"]=="READY" for r in ranked),
         "watch_count":sum(r["status"]=="WATCH" for r in ranked),"errors":errors, **({"_v164_inputs":research_inputs,"_v164_flow":micro} if parallel_on or memory.get(parallel.KEY) else {})}
