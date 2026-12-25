@@ -323,6 +323,37 @@ class ActualHardDeadlineTests(unittest.TestCase):
         finally:f.git.commit=original
         self.assertTrue(fence.dead);self.assertEqual(b.read(),old)
 
+    def test_release_hard_deadline_crossed_before_atomic_push(self):
+        f=self.f;b=self.backend;fence=f.acquire(b,100,ttl=10000)
+        old=fence.heads;fence.bind_hard_deadline(f.mono+500)
+        cadence=ScanCadence(f.mono+120000)
+        original=f.git.commit
+        def late(parent,updates,message,*,lease=False):
+            result=original(parent,updates,message,lease=lease)
+            if lease:f.clocks(f.wall+501)
+            return result
+        f.git.commit=late
+        try:
+            with self.assertRaisesRegex(Hold,'FENCE_HARD_OR_LEASE_DEADLINE'):
+                fence.release(reserve_ms=100,cadence=cadence)
+        finally:f.git.commit=original
+        self.assertTrue(fence.dead);self.assertEqual(b.read(),old)
+
+    def test_release_full_due_crossed_during_local_prepare_keeps_owner(self):
+        f=self.f;b=self.backend;fence=f.acquire(b,100,ttl=10000);old=fence.heads
+        cadence=ScanCadence(f.mono+200)
+        original=f.git.commit
+        def late(parent,updates,message,*,lease=False):
+            result=original(parent,updates,message,lease=lease)
+            if lease:f.clocks(f.wall+101)
+            return result
+        f.git.commit=late
+        try:
+            with self.assertRaisesRegex(Hold,'FULL_SCAN_DUE_CONTINUE'):
+                fence.release(reserve_ms=100,cadence=cadence)
+        finally:f.git.commit=original
+        self.assertFalse(fence.dead);self.assertEqual(b.read(),old)
+
     def test_hard_deadline_crossed_after_atomic_renew_ack_no_new_authority(self):
         from alfa_supervision_lease import AttemptStatus
         f=self.f;b=self.backend;fence=f.acquire(b,100,ttl=1000)

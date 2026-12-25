@@ -350,12 +350,14 @@ class GitSupervisionBackend:
         try:return self.read()
         finally:_IO_BUDGET.reset(token)
 
-    def cas_owned(self,expected,next_lease,new_runtime_sha,io_budget,reserve_ms):
+    def cas_owned(self,expected,next_lease,new_runtime_sha,io_budget,reserve_ms,*,before_atomic=None):
         token=_IO_BUDGET.set(io_budget)
         try:
             _need(io_budget()>reserve_ms,'FENCE_CAS_IO_BUDGET')
-            return self.cas(expected,next_lease,new_runtime_sha,
-                before_atomic=lambda:_need(io_budget()>reserve_ms,'FENCE_PRE_ATOMIC_IO_BUDGET'))
+            def preflight():
+                _need(io_budget()>reserve_ms,'FENCE_PRE_ATOMIC_IO_BUDGET')
+                if before_atomic is not None:before_atomic()
+            return self.cas(expected,next_lease,new_runtime_sha,before_atomic=preflight)
         finally:_IO_BUDGET.reset(token)
 
     def cas(self,expected,next_lease,new_runtime_sha,*,before_atomic=None):
@@ -458,6 +460,14 @@ def _closure_updates(git,prior,book,paths,*,only_ids=None):
 
 
 def commit_microstate(sc,backend,fence,*,rows,receipts,now,archive_dir,reserve_ms):
+    _need(type(backend) is GitSupervisionBackend and type(fence) is Fence and fence.backend is backend,'WRITER_FENCE_REQUIRED')
+    token=_IO_BUDGET.set(fence.remaining_io_ms)
+    try:return _commit_microstate(sc,backend,fence,rows=rows,receipts=receipts,now=now,
+        archive_dir=archive_dir,reserve_ms=reserve_ms)
+    finally:_IO_BUDGET.reset(token)
+
+
+def _commit_microstate(sc,backend,fence,*,rows,receipts,now,archive_dir,reserve_ms):
     """Native existing-position reducer, complete atomic state/outbox commit."""
     _need(type(backend) is GitSupervisionBackend and type(fence) is Fence and fence.backend is backend,'WRITER_FENCE_REQUIRED')
     fence.before_fetch(reserve_ms=reserve_ms)
@@ -506,6 +516,14 @@ def prior_for_full_scan(backend,fence,archive_dir,next_full_ts):
 
 
 def commit_fullstate(backend,fence,*,state,memory,events,prior_archive_dir,archive_dir,reserve_ms):
+    _need(type(backend) is GitSupervisionBackend and type(fence) is Fence and fence.backend is backend,'WRITER_FENCE_REQUIRED')
+    token=_IO_BUDGET.set(fence.remaining_io_ms)
+    try:return _commit_fullstate(backend,fence,state=state,memory=memory,events=events,
+        prior_archive_dir=prior_archive_dir,archive_dir=archive_dir,reserve_ms=reserve_ms)
+    finally:_IO_BUDGET.reset(token)
+
+
+def _commit_fullstate(backend,fence,*,state,memory,events,prior_archive_dir,archive_dir,reserve_ms):
     """Commit an already native-generated full successor under the same fence.
 
     Native scanner receives the raw restored prior; the original ordinary

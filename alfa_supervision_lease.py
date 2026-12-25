@@ -24,6 +24,10 @@ class Hold(RuntimeError):
     pass
 
 
+class _FullScanDueBeforeAtomic(Hold):
+    pass
+
+
 def _need(condition, reason):
     if not condition:
         raise Hold(reason)
@@ -193,18 +197,23 @@ class Fence:
     def remaining_io_ms(self):
         _need(not self.dead,'FENCE_DEAD')
         now=self.clock();mono=self.monotonic()
-        _need(_ts(now) and type(mono) is int and now>=self.heads.lease.issued_ms,'FENCE_CLOCK_INVALID')
+        if not (_ts(now) and type(mono) is int and now>=self.heads.lease.issued_ms):
+            self.dead=True;raise Hold('FENCE_CLOCK_INVALID')
         remaining=min(self.heads.lease.expires_ms-now,self._effective_deadline()-mono)
-        _need(remaining>0,'FENCE_HARD_OR_LEASE_DEADLINE')
+        if remaining<=0:
+            self.dead=True;raise Hold('FENCE_HARD_OR_LEASE_DEADLINE')
         return remaining
 
     def _read_owned(self):
         reader=getattr(self.backend,'read_owned',None)
         return reader(self.remaining_io_ms) if callable(reader) else self.backend.read()
 
-    def _cas_owned(self,current,new,runtime_sha,reserve_ms):
+    def _cas_owned(self,current,new,runtime_sha,reserve_ms,before_atomic=None):
         writer=getattr(self.backend,'cas_owned',None)
-        return writer(current,new,runtime_sha,self.remaining_io_ms,reserve_ms) if callable(writer) else self.backend.cas(current,new,runtime_sha)
+        if callable(writer):
+            return writer(current,new,runtime_sha,self.remaining_io_ms,reserve_ms,before_atomic=before_atomic)
+        if before_atomic is not None:before_atomic()
+        return self.backend.cas(current,new,runtime_sha)
 
     def _current(self, reserve_ms):
         _need(type(reserve_ms) is int and 0 <= reserve_ms <= MAX_IO_RESERVE_MS,"INVALID_IO_RESERVE")
@@ -321,15 +330,24 @@ class Fence:
             # clock during the remote fence read. Keep ownership for full scan;
             # this is not an ambiguous CAS and does not kill the local owner.
             _need(not cadence.due(self.monotonic()+reserve_ms),"FULL_SCAN_DUE_CONTINUE")
+            def still_not_due():
+                if cadence.due(self.monotonic()+reserve_ms):
+                    raise _FullScanDueBeforeAtomic("FULL_SCAN_DUE_CONTINUE")
             try:
                 new=Lease(current.lease.generation+1,current.runtime_sha,last_transition_id=current.lease.last_transition_id,
                           owner_high_water=current.lease.owner_high_water)
-                actual=self.backend.cas(current,new,current.runtime_sha)
+                actual=self._cas_owned(current,new,current.runtime_sha,reserve_ms,before_atomic=still_not_due)
                 _need(isinstance(actual,Heads),"RELEASE_CAS_LOST")
                 actual.validate()
                 _need(actual.lease==new and actual.lease_sha!=current.lease_sha and self._read_owned()==actual,"RELEASE_CAS_UNEXPECTED")
                 _need(self.remaining_io_ms()>reserve_ms,'FENCE_RELEASE_ACK_AFTER_DEADLINE')
-                return actual
-            finally:
-                # A released/ambiguous process may never fetch or persist again.
+            except _FullScanDueBeforeAtomic:
+                # This private sentinel comes only from our exact pre-push
+                # check. No durable release occurred; native full scan is due.
+                raise
+            except Exception:
                 self.dead=True
+                raise
+            # A released/ambiguous process may never fetch or persist again.
+            self.dead=True
+            return actual
