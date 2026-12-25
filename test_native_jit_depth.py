@@ -129,11 +129,29 @@ class NativeDepthJITTests(unittest.TestCase):
                     trace['selected']=identity(chosen)
                     return chosen
                 with patch.object(p.gate,'filter_pool',side_effect=observe_gate('V176',p.gate.filter_pool)),                     patch.object(p.v175,'filter_pool',side_effect=observe_gate('BTC',p.v175.filter_pool)),                     patch.object(p.alt_trend_pilot,'filter_pool',side_effect=observe_gate('ALT_PILOT',p.alt_trend_pilot.filter_pool)),                     patch.object(p,'weak_route_paper_pool',side_effect=observe_gate('WEAK',p.weak_route_paper_pool)),                     patch.object(p,'admit_ranked',side_effect=observe_admit):
-                    out=par.update(sc,root,state,state.pop('_v164_inputs'),state.pop('_v164_flow'),
-                                   allow_new=True,primary_profit=True,allow_new_primary=True)
+                    inputs=state.pop('_v164_inputs');flow=state.pop('_v164_flow')
+                    import mexc_storage_v1716 as archive
+                    @archive.archival_cycle
+                    def execute():
+                        if not trial:
+                            return root,par.update(sc,root,state,inputs,flow,allow_new=True,primary_profit=True,allow_new_primary=True),state
+                        deals={sym:{k:v for k,v in snap.items() if not k.startswith('depth_') and k not in ('best_bid','best_ask')} for sym,snap in flow.items()}
+                        before=deepcopy((root,state,inputs,deals))
+                        with native.open_parallel_fixture(sc,root,state,inputs,deals,fixture_transport=frozen,allow_new=True,allow_new_primary=True) as stage:
+                            cp=stage.checkpoint()
+                            self.assertTrue(cp['st_control_staged'])
+                            self.assertEqual(cp['stage'],'NATIVE_CONTROL_PRIMARY_PRE_FLOW_FIXED_FIXTURE')
+                            self.assertEqual(cp['new_control_closures'],0)
+                            self.assertEqual(cp['new_control_closure_status'],'NOT_EVALUATED_NO_NEW_CLOSURE')
+                            result=stage.resume(flow)
+                            with self.assertRaises(ValueError):stage.resume(flow)
+                            print('NATIVE_PARALLEL_RESUMABLE_CHECKPOINT',{'control_staged':cp['st_control_staged'],'transfer_count':cp['native_control_transfer_count'],'new_control_closures':cp['new_control_closures'],'primary_preflow':len(cp['primary']['eligible']),'closure_status':cp['new_control_closure_status']})
+                        self.assertEqual((root,state,inputs,deals),before)
+                        return result
+                    root,out,state=execute()
                 self.assertFalse(any(r.get('mode')=='ERROR' for r in out['accounts'].values()))
                 self.assertIn('final_ranked',trace);self.assertIn('selected',trace)
-                data.append((root,state,out));reqs.append(Counter(calls));all_traces.append(trace)
+                data.append((sc._json_bytes(root),sc._json_bytes(state),sc._json_bytes(out)));reqs.append(Counter(calls));all_traces.append(trace)
             self.assertEqual(reqs[0],reqs[1]);self.assertEqual(data[0],data[1]);self.assertEqual(all_traces[0],all_traces[1])
             trace=all_traces[0]
             print('JIT_NATIVE_FIXTURE_PAIR', {name:len(value) if name in ('final_ranked','selected') else [len(x) for x in value] for name,value in trace.items()},

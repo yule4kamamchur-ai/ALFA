@@ -10,7 +10,7 @@ import json
 import hashlib
 import threading
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from copy import deepcopy
 import time
 from mexc_direction import signal_event_key
@@ -248,8 +248,9 @@ def _staged_fixture_allowed(nominal_ms):
 
 class FixturePrimaryContinuation:
     """One suspended actual native primary body on an owned detached clone."""
-    def __init__(self,runner,book,state,checkpoint):
+    def __init__(self,runner,book,state,checkpoint,context):
         self._runner=runner
+        self._context=context
         self._book=book
         self._state=state
         self._checkpoint=deepcopy(checkpoint)
@@ -259,6 +260,9 @@ class FixturePrimaryContinuation:
         return deepcopy(self._checkpoint)
 
     def resume(self,flow):
+        return self._context.run(self._resume,flow)
+
+    def _resume(self,flow):
         if self._done:
             raise ValueError('Native primary stage already consumed')
         self._done=True
@@ -279,7 +283,7 @@ class FixturePrimaryContinuation:
 
     def close(self):
         self._done=True
-        self._runner.close()
+        self._context.run(self._runner.close)
 
 
 @contextmanager
@@ -302,14 +306,151 @@ def open_primary_fixture(sc,book,state,inputs,transfers=(),*,fixture_transport,a
     if {r.get('symbol') for r in state.get('instruments',())}!=set(p.universe.ACTIVE_SYMBOLS):
         raise ValueError('Native primary staged fixture requires the full active roster')
     b=deepcopy(book);x=deepcopy(state);raw=deepcopy(inputs);transfer_copy=deepcopy(transfers)
-    token=_PRIMARY_FIXTURE_SCOPE.set(nominal)
+    context=copy_context()
+    # Keep actual ALT proof/diagnostic context with the suspended primary
+    # generator; other native controls must never inherit its scope.
+    def driver():
+        token=_PRIMARY_FIXTURE_SCOPE.set(nominal)
+        try:
+            with p.alt_horizon.cycle(nominal,x['instruments'],p._primary_budget_enabled()):
+                runner=p._update_core(sc,b,x,raw,transfer_copy,allow_new,(),{},staged_fixture=True)
+                try:
+                    supplied=yield next(runner)
+                    try:runner.send(supplied)
+                    except StopIteration as done:return done.value
+                    raise RuntimeError('Native primary core yielded twice')
+                finally:runner.close()
+        finally:_PRIMARY_FIXTURE_SCOPE.reset(token)
+    runner=driver()
     try:
-        with p.alt_horizon.cycle(nominal,x['instruments'],p._primary_budget_enabled()):
-            runner=p._update_core(sc,b,x,raw,transfer_copy,allow_new,(),{},staged_fixture=True)
-            try:
-                cp=next(runner)
-                session=FixturePrimaryContinuation(runner,b,x,cp)
-                try:yield session
-                finally:session.close()
-            finally:runner.close()
-    finally:_PRIMARY_FIXTURE_SCOPE.reset(token)
+        cp=context.run(next,runner)
+        session=FixturePrimaryContinuation(runner,b,x,cp,context)
+        try:yield session
+        finally:session.close()
+    finally:context.run(runner.close)
+
+
+_PARALLEL_FIXTURE_SCOPE=ContextVar('alfa_native_parallel_fixture_stage',default=None)
+
+
+def _parallel_fixture_allowed(stage,root,state,inputs):
+    return (_PARALLEL_FIXTURE_SCOPE.get() is stage and root is stage.root and state is stage.state and inputs is stage.inputs
+            and time.time_ns()//1000000==state.get('updated_ts'))
+
+
+class FixtureParallelContinuation:
+    """Actual native control + primary continuation, owning detached fixtures.
+
+    Only ST_M15_CONTROL runs before Depth: its native selector does not consume
+    book depth. Other profiles retain original ordering and run once after full
+    flow is available. A/B must still prove parity; no live clock proof.
+    """
+    def __init__(self,sc,root,state,inputs,deals,setup,plan,staged_control,transfers,
+                 primary,legacy_ledger,allow_new,allow_new_primary,control_closures):
+        self.sc=sc;self.root=root;self.state=state;self.inputs=inputs;self.deals=deals
+        self.setup=setup;self.plan=plan;self.control=staged_control;self.transfers=transfers;self.primary=primary
+        self.legacy_ledger=legacy_ledger;self.allow_new=allow_new;self.allow_new_primary=allow_new_primary
+        self.control_closures=control_closures;self.control_taken=False;self.primary_taken=False;self.done=False
+
+    def checkpoint(self):
+        return {'stage':'NATIVE_CONTROL_PRIMARY_PRE_FLOW_FIXED_FIXTURE',
+                'st_control_staged':self.control is not None,
+                'native_control_transfer_count':sum(source=='CONTROL_PAPER' for _,source in self.transfers),
+                'new_control_closures':self.control_closures,
+                'new_control_closure_status':'OBSERVED_FIXTURE' if self.control_closures else 'NOT_EVALUATED_NO_NEW_CLOSURE',
+                'primary':self.primary.checkpoint(),'actual_decision_clock':'NOT_EVALUATED'}
+
+    def complete_observations(self,sc,root,state,inputs,flow):
+        import mexc_parallel_v164 as par
+        if not _parallel_fixture_allowed(self,root,state,inputs):
+            raise ValueError('Staged native parallel scope moved')
+        base_keys=('regime','side','change','vol_ratio','oi','oi_delta_pct','funding')
+        now=self.setup['now'];expected=set(self.setup['by_sym'])
+        if type(flow) is not dict or set(flow)!=expected:
+            raise ValueError('Staged native parallel needs complete active Flow roster')
+        merged={}
+        for sym,obs in self.setup['observations'].items():
+            snap=par.fresh(flow[sym],now)
+            non_depth={k:v for k,v in snap.items() if not k.startswith('depth_') and k not in ('best_bid','best_ask')}
+            if non_depth!={k:v for k,v in obs.items() if k not in base_keys}:
+                raise ValueError('Native control deal/flow context changed after preflow')
+            merged[sym]={**{k:obs[k] for k in base_keys},**snap}
+        return {**self.setup,'observations':merged},self.plan
+
+    def take_control(self):
+        if self.control_taken or self.control is None:
+            raise ValueError('Native ST control unavailable or already consumed')
+        self.control_taken=True
+        return self.control
+
+    def take_primary(self,actual_transfers,flow):
+        if self.primary_taken or actual_transfers!=self.transfers:
+            raise ValueError('Native primary control transfers changed or reused')
+        self.primary_taken=True
+        book,summary,state=self.primary.resume(flow)
+        if state!=self.state:
+            raise ValueError('Staged primary native state changed outside normal ordering')
+        return book,summary
+
+    def resume(self,flow):
+        import mexc_parallel_v164 as par
+        if self.done:
+            raise ValueError('Native parallel fixture already consumed')
+        self.done=True
+        token=_PARALLEL_FIXTURE_SCOPE.set(self)
+        try:
+            out=par.update(self.sc,self.root,self.state,self.inputs,deepcopy(flow),allow_new=self.allow_new,
+                           legacy_ledger=self.legacy_ledger,primary_profit=True,allow_new_primary=self.allow_new_primary,
+                           _staged_fixture=self)
+            if not self.primary_taken or (self.control is not None and not self.control_taken) or any(r.get('mode')=='ERROR' for r in out['accounts'].values()):
+                raise ValueError('Native staged parallel failed or skipped required continuation')
+            return self.root,out,self.state
+        finally:_PARALLEL_FIXTURE_SCOPE.reset(token)
+
+
+@contextmanager
+def open_parallel_fixture(sc,root,state,inputs,deals,*,fixture_transport,
+                          legacy_ledger=(),allow_new=True,allow_new_primary=None):
+    """Shared native control stage + primary pre-flow, only fixed fixture.
+
+    Transfer source is the exact staged ST_M15_CONTROL book plus legacy ledger.
+    Do not call from runtime. No private captures, orders outside owned clones,
+    or archive flush. Actual t1 and live source freshness remain unproven.
+    """
+    import mexc_parallel_v164 as par
+    import mexc_profit_v168 as p
+    import alfa_decision_audit as da
+    now=state.get('updated_ts')
+    if (type(fixture_transport) is not FrozenFixtureTransport or type(now) is not int
+        or now!=time.time_ns()//1000000 or (state.get('health') or {}).get('source')!='WORKER_OR_LOCAL'
+        or not p._primary_budget_enabled() or p.independent_shadow._FEED.get() is not None
+        or p.candidate_v2.enabled() or p.market_receipts.current() is not None or da._PRIVATE.get() is not None
+        or _PARALLEL_FIXTURE_SCOPE.get() is not None):
+        raise ValueError('Native parallel staging requires frozen private-observers-OFF fixture')
+    if (set(deals)!=set(p.universe.ACTIVE_SYMBOLS)
+        or any(type(row) is not dict or any(k.startswith('depth_') or k in ('best_bid','best_ask') for k in row) for row in deals.values())):
+        raise ValueError('Native parallel preflow must receive only complete existing deal snapshots')
+    owned=deepcopy(root);x=deepcopy(state);raw=deepcopy(inputs);partial=deepcopy(deals);legacy=deepcopy(legacy_ledger)
+    setup=par._parallel_setup(sc,owned,x,raw,partial)
+    books=setup['books'];plan=list(par._profile_plan(books,allow_new))
+    old_transfers=p.transfer_rows(books,legacy)
+    staged_control=None
+    for profile,profile_allow,is_st,is_new in plan:
+        if profile=='ST_M15_CONTROL':
+            staged_control=par._control_profile_cycle(sc,books.get(profile,{}),x,raw,partial,
+                setup['observations'],setup['by_sym'],profile,profile_allow,is_st,is_new,now,setup['budget'],setup['defaults'])
+            break
+    staged_books={**books,'ST_M15_CONTROL':staged_control[0]} if staged_control is not None else books
+    transfers=p.transfer_rows(staged_books,legacy)
+    def close_id(h):
+        return (h.get('symbol'),h.get('trade_id') or h.get('signal_id'),h.get('closed_ts'))
+    before={close_id(h) for h,source in old_transfers if source=='CONTROL_PAPER'}
+    closures=sum(close_id(h) not in before for h,source in transfers if source=='CONTROL_PAPER')
+    primary_allow=allow_new if allow_new_primary is None else bool(allow_new_primary)
+    import os
+    v168_on=primary_allow and os.getenv('BZU_V168_PAPER','true').lower() in ('true','1','yes')
+    with open_primary_fixture(sc,books.get(p.PROFILE,{}),x,raw,transfers,
+                              fixture_transport=fixture_transport,allow_new=v168_on) as primary:
+        session=FixtureParallelContinuation(sc,owned,x,raw,partial,setup,plan,staged_control,deepcopy(transfers),
+                    primary,legacy,allow_new,allow_new_primary,closures)
+        yield session
