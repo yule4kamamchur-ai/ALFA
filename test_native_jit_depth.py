@@ -266,6 +266,60 @@ class NativeDepthJITTests(unittest.TestCase):
                   'final_funded':len(funded),'final_category_a':len(cats),'liquidation_trials':len(liqs),
                   'status':'FIXTURE_FINAL_RANK_ONLY_NOT_LIVE' if trace.get('final_ranked') else 'NO_FINAL_ELIGIBLE_NOT_EVALUATED'})
 
+    def test_native_predepth_export_exact_common_frame_no_depth_or_mutation(self):
+        import test_alfa_runtime as fx
+        import mexc_multi_scanner as sc
+        import mexc_parallel_v164 as par
+        import mexc_profit_v168 as p
+        from collections import Counter
+        now=fx.DepthLastScheduleTests.NOW
+        helper=fx.TwoRiskSlotsTests();helper.p=p;helper.NOW=now-60000
+        helper.book={'_v168_asof':helper.NOW,'_v167_slots':[p.slot(sym) for sym in p.universe.ACTIVE_SYMBOLS],
+                     'last_run_ts':helper.NOW}
+        c=helper.candidate('SOL_USDT',order='LIMIT')
+        c.update(entry=98.,stop=96.,tp=103.8,risk=2.,rr=2.9,spread_cost_rate=0.,price=100.)
+        helper.native_target(c);helper.put(c,'PENDING_LIMIT')
+        prior={par.KEY:{'books':{p.PROFILE:helper.book}}}
+        snapshot=deepcopy(prior);captured={};calls=[]
+        def fetch(url):
+            calls.append(url);row=fx.fixture(url)
+            if '/depth/' in url:row.update(success=True,code=0);row['data']['version']=1
+            captured[url]=deepcopy(row)
+            return row
+        with patch.dict(os.environ),patch('time.time',return_value=now/1000),patch('time.time_ns',return_value=now*1000000):
+            fx.a._paper_environment();os.environ.pop('GITHUB_RUN_ID',None);os.environ['ALFA_PRIMARY_DEPTH_LAST']='true'
+            baseline=sc.run_scan(fetcher=fetch,now_ms=now,memory=prior,apply_locks=False,primary_profit=True)
+            common=native.FrozenFixtureTransport({k:v for k,v in captured.items() if '/depth/' not in k})
+            frame=sc.run_scan(fetcher=common,now_ms=now,memory=prior,apply_locks=False,primary_profit=True,jit_predepth_export=True)
+        self.assertEqual(prior,snapshot)
+        self.assertEqual(Counter(common.calls),Counter(u for u in calls if '/depth/' not in u))
+        self.assertFalse(any('/depth/' in u for u in common.calls))
+        f=frame.checkout();self.assertEqual(f['prior_ledger'],snapshot)
+        self.assertEqual(f['source_clocks']['nominal_decision_ms'],None)
+        self.assertEqual(f['source_clocks']['quote_received_ms'],now)
+        self.assertEqual(set(f['depth_roster']),set(p.universe.ACTIVE_SYMBOLS))
+        self.assertTrue(f['closed_bar_sources']['BTC_USDT']['Min15'])
+        self.assertTrue(f['tickers']['SOL_USDT'])
+        # Native common frame exact, excluding only the final decision clock,
+        # timing metrics and the Depth fields not yet acquired.
+        seed=f['native_state_seed']
+        self.assertNotIn('updated_ts',seed);self.assertNotIn('updated_kyiv',seed)
+        baseline.pop('updated_ts');baseline.pop('updated_kyiv')
+        for row in baseline['_v164_flow'].values():
+            for k in list(row):
+                if k.startswith('depth_') or k in ('best_bid','best_ask'):row.pop(k)
+        baseline['health']['timings']={};seed['health']['timings']={}
+        self.assertEqual(seed,baseline)
+        f['prior_ledger'].clear()
+        self.assertEqual(frame.checkout()['prior_ledger'],snapshot)
+        with self.assertRaises(AttributeError):frame.sha256='bad'
+        readiness=native.inspect_predepth(frame)
+        self.assertEqual(readiness['status'],'HOLD_NATIVE_PREFLOW_CONTINUATION')
+        self.assertEqual(readiness['active_slots'],1)
+        self.assertEqual(readiness['priority_symbols'],[])
+        self.assertIn('ACTIVE_OR_RESEARCH_LIFECYCLE_MUST_ADVANCE_ONCE',readiness['blockers'])
+        self.assertIsNone(readiness['final_eligible'])
+
     def test_real_or_unbounded_fetcher_rejected_before_any_request(self):
         import test_alfa_runtime as fx
         import mexc_multi_scanner as sc
@@ -275,6 +329,8 @@ class NativeDepthJITTests(unittest.TestCase):
             fx.a._paper_environment();os.environ['ALFA_PRIMARY_DEPTH_LAST']='true'
             with self.assertRaises(ValueError):
                 sc.run_scan(fetcher=unsafe,now_ms=NOW,memory={},apply_locks=False,primary_profit=True,jit_depth_trial=True)
+            with self.assertRaises(ValueError):
+                sc.run_scan(fetcher=unsafe,now_ms=NOW,memory={},apply_locks=False,primary_profit=True,jit_predepth_export=True)
             with self.assertRaises(ValueError):
                 sc.run_scan(fetcher=native.FrozenFixtureTransport({}),now_ms=NOW+1,memory={},apply_locks=False,primary_profit=True,jit_depth_trial=True)
         self.assertEqual(calls,[])

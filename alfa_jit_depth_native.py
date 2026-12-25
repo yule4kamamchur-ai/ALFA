@@ -7,6 +7,7 @@ Native scanner supplies its existing fetcher and native collect; no extra GET.
 """
 import math
 import json
+import hashlib
 import threading
 import time
 from mexc_direction import signal_event_key
@@ -153,3 +154,83 @@ def collect_trial(collect,raw_inputs,symbols,cycle_ms,quote_ts,fetcher,base):
         return out,{**plan,**cycle.report()}
     finally:
         cycle.close()
+
+
+class NativePreDepthFrame:
+    """Immutable, detached in-memory checkpoint; NOT an ordinary native state.
+
+    The native final updated_ts is not known before Depth. No private
+    persistence, output file, public summary or candidate admission is allowed.
+    """
+    __slots__=('_wire','sha256')
+
+    def __init__(self,payload):
+        raw=json.dumps(payload,allow_nan=False,separators=(',',':')).encode()
+        if json.loads(raw)!=payload:
+            raise ValueError('Native pre-depth checkpoint is not exact JSON data')
+        object.__setattr__(self,'_wire',raw)
+        object.__setattr__(self,'sha256',hashlib.sha256(raw).hexdigest())
+
+    def __setattr__(self,*unused):
+        raise AttributeError('Native pre-depth checkpoint is immutable')
+
+    def checkout(self):
+        if hashlib.sha256(self._wire).hexdigest()!=self.sha256:
+            raise ValueError('Native pre-depth checkpoint integrity')
+        return json.loads(self._wire)
+
+    def __repr__(self):
+        return '<NativePreDepthFrame sha256='+self.sha256+'>'
+
+
+def freeze_predepth(*,scan_started_ms,quote_received_ms,captured_wall_ms,symbols,tickers,
+                    potential_data,prior_ledger,native_seed):
+    """Called once by the native run_scan at the exact boundary before Depth."""
+    if not all(type(x) is int and x>0 for x in (scan_started_ms,quote_received_ms,captured_wall_ms)) or not scan_started_ms<=quote_received_ms<=captured_wall_ms:
+        raise ValueError('Native pre-depth source clocks unavailable')
+    if 'updated_ts' in native_seed:
+        raise ValueError('Nominal decision time must not be invented pre-depth')
+    flow=native_seed.get('_v164_flow')
+    if type(flow) is not dict or any(type(s) is not dict or any(k.startswith('depth_') or k in ('best_bid','best_ask') for k in s) for s in flow.values()):
+        raise ValueError('Pre-depth checkpoint must not contain a Depth observation')
+    if set(flow)!=set(symbols):
+        raise ValueError('Incomplete native pre-depth deals roster')
+    # Exact already-acquired closed bars, including BTC, not new market data.
+    bars={};steps={'Min1':60000,'Min5':300000,'Min15':900000,'Min60':3600000,'Hour4':14400000}
+    for (symbol,tf),rows in potential_data.items():
+        step=steps.get(tf)
+        if step is None or any(type(b.ts) is not int or b.ts+step>captured_wall_ms for b in rows):
+            raise ValueError('Future or invalid native closed-bar clock in checkpoint')
+        bars.setdefault(symbol,{})[tf]=[{'ts':b.ts,'open':b.open,'high':b.high,'low':b.low,'close':b.close,'volume':b.volume} for b in rows]
+    payload={'version':'ALFA_NATIVE_PRE_DEPTH_FRAME_V1','stage':'BEFORE_DEPTH',
+             'source_clocks':{'scan_started_ms':scan_started_ms,'quote_received_ms':quote_received_ms,
+                              'captured_wall_ms':captured_wall_ms,'nominal_decision_ms':None},
+             'depth_roster':list(symbols),'tickers':tickers,'closed_bar_sources':bars,
+             'prior_ledger':prior_ledger,'native_state_seed':native_seed,
+             'deals_source':'NATIVE_PARSED_SNAPSHOTS_RAW_TAPE_NOT_RETAINED',
+             'native_full_preflow':'NOT_EVALUATED','actual_performance':'NOT_EVALUATED'}
+    return NativePreDepthFrame(payload)
+
+
+def inspect_predepth(frame):
+    """Conservative actual native-preflow readiness inspection, no replay.
+
+    The existing full primary candidate preparation needs same-cycle active
+    management/closed evidence and ST_M15_CONTROL transfer rows, and flow
+    observations precede it. Do not claim a final priority from raw candidates.
+    This checkout allows the future detached continuation to own the real
+    native preflow stage without re-reading or refetching the common inputs.
+    """
+    if type(frame) is not NativePreDepthFrame:raise TypeError('Native checkpoint required')
+    f=frame.checkout()
+    seed=f['native_state_seed'];book=(f['prior_ledger'].get('parallel_v164') or {}).get('books',{}).get('V168_PROFIT_5_7',{})
+    active=[k for k,v in book.items() if k.endswith('_active') and v]
+    probes=book.get('v168_probes') or {}
+    pairs=(book.get('v178_pairs') or {}).get('active') or {}
+    raw=precursor_plan(seed.get('_v164_inputs') or {},f['depth_roster'],f['source_clocks']['quote_received_ms'])
+    blockers=['NATIVE_CONTROL_TRANSFER_CLOSURES_BEFORE_PRIMARY','NATIVE_V176_FLOW_OBSERVE_BEFORE_MANAGEMENT',
+              'NOMINAL_DECISION_CLOCK_NOT_ASSIGNED','FULL_NATIVE_PREPARE_RANK_CONTINUATION_REQUIRED']
+    if active or probes or pairs:blockers.append('ACTIVE_OR_RESEARCH_LIFECYCLE_MUST_ADVANCE_ONCE')
+    return {'status':'HOLD_NATIVE_PREFLOW_CONTINUATION','frame_sha256':frame.sha256,
+            'raw_precursor':raw,'priority_symbols':[],'final_eligible':None,'blockers':blockers,
+            'active_slots':len(active),'active_probes':len(probes),'active_pairs':len(pairs)}

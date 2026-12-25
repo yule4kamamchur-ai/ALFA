@@ -1510,7 +1510,7 @@ def refresh_boundary_rows(data, counts, cut, sync_cut, fetcher, denied, on_error
 
 
 def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_pct=3., max_leverage=5.,
-             memory=None, apply_locks=True, primary_profit=False, jit_depth_trial=False) -> dict[str, Any]:
+             memory=None, apply_locks=True, primary_profit=False, jit_depth_trial=False, jit_predepth_export=False) -> dict[str, Any]:
     """Bounded parallel data collection, independent failures, quote fetched last."""
     started=time.monotonic(); cut=now_ms if now_ms is not None else int(time.time()*1000)
     provenance=market_receipts.current()
@@ -1520,13 +1520,16 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
     import mexc_parallel_v164 as parallel
     parallel_on=parallel.enabled() or primary_profit
     # Detached frozen-clock fixture only; ordinary runtime has no call site or env enable.
-    if jit_depth_trial is not False:
+    if jit_depth_trial is not False or jit_predepth_export is not False:
         from alfa_depth_receipt_provenance import active as private_depth_observer
         from alfa_jit_depth_native import FrozenFixtureTransport
-        if (jit_depth_trial is not True or type(now_ms) is not int or type(fetcher) is not FrozenFixtureTransport or time.time_ns()//1000000!=now_ms or provenance is not None or private_depth_observer() is not None
+        if ((jit_depth_trial is not True or jit_predepth_export is not False) and (jit_predepth_export is not True or jit_depth_trial is not False)):
+            raise ValueError('Choose one detached JIT research scope')
+        if (type(now_ms) is not int or type(fetcher) is not FrozenFixtureTransport or time.time_ns()//1000000!=now_ms or provenance is not None or private_depth_observer() is not None
             or not primary_profit or apply_locks or not parallel.flow_enabled()
             or os.getenv('ALFA_PRIMARY_DEPTH_LAST','false').strip().lower()!='true'):
             raise ValueError('JIT Depth native trial requires detached frozen fixture')
+    predepth_prior=deepcopy(memory) if jit_predepth_export is True else None
     jit_depth_report={'status':'NOT_EVALUATED_NO_NATIVE_DEPTH_ROSTER','actual_performance':'NOT_EVALUATED'} if jit_depth_trial is True else None
     trend_positions={}
     research_positions=[]
@@ -1768,6 +1771,26 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
     else: ranked,top=results,None
     # Native depth is first consumed only after run_scan returns. All existing
     # funding GETs, closed-bar analysis and ranking precede this final batch.
+    if jit_predepth_export is True:
+        # Detached native pre-Depth boundary: all existing non-depth requests,
+        # detector analysis, funding and rank are finished. No nominal final
+        # timestamp exists yet. Never return this checkpoint to a live caller.
+        if not late_depth or memory!=predepth_prior:
+            raise ValueError('Native pre-depth export scope unavailable or prior ledger changed')
+        from alfa_jit_depth_native import freeze_predepth
+        seed={"version":SCANNER_VERSION,"exchange":"MEXC","scan_started_ts":cut,
+              "health":{"microstructure_schedule":"DEPTH_LAST","status":"DEGRADED" if errors or any(r.get("status_ua")=="ДАНІ НЕСВІЖІ" or not r.get("candles_1m") for r in results) else "OK",
+                        "timings":timings,"expected_interval_sec":int(os.getenv("MEXC_SCAN_INTERVAL_SEC","180")),
+                        "assets":len(results),"expected_assets":len(scan_specs),"errors":len(errors),"recovered":recovered,
+                        "derived":derived,"source":"GITHUB_ACTIONS" if os.getenv("GITHUB_RUN_ID") else "WORKER_OR_LOCAL",
+                        "run_id":os.getenv("GITHUB_RUN_ID"),"run_attempt":os.getenv("GITHUB_RUN_ATTEMPT"),"api_base":MEXC_BASE,
+                        "api_http_statuses":http_statuses,"access_denied":bool(denied),"fanout_skipped":skipped},
+              "defaults":{"deposit_usdt":deposit,"risk_pct":risk_pct,"max_leverage":max_leverage},
+              "btc_macro":btc_macro,"top_pick":top,"instruments":ranked,
+              "ready_count":sum(r["status"]=="READY" for r in ranked),"watch_count":sum(r["status"]=="WATCH" for r in ranked),
+              "errors":errors,"_v164_inputs":research_inputs,"_v164_flow":micro}
+        return freeze_predepth(scan_started_ms=cut,quote_received_ms=quote_ts,captured_wall_ms=time.time_ns()//1000000,
+                symbols=micro_symbols,tickers=tickers,potential_data=potential_data,prior_ledger=predepth_prior,native_seed=seed)
     if late_depth:
         try:
             depth_start=time.monotonic()
