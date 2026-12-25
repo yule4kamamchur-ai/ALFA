@@ -103,10 +103,11 @@ class SourceReplayTests(unittest.TestCase):
             self.assertEqual(json.loads((prev/runtime.STATE).read_text()),prior_state)
             self.assertEqual(json.loads((prev/runtime.MEMORY).read_text()),prior_mem)
             current_mem=json.loads((current/runtime.MEMORY).read_text())
-            validate_pair(state,current_mem)
+            with patch.object(reset,'RESET_INSTANCE',owner):validate_pair(state,current_mem)
             self.assertIn('native_dna_ab_source',state['main_summary']['decision_audit'])
             self.assertEqual(state['main_summary']['decision_audit']['native_dna_ab_source']['status'],'SOURCE_STORED_EPHEMERAL')
             replay_journal=state[src.RUNTIME_KEY]
+            print(f"AB_STAGE_RESULT status={replay_journal.get('status')} model={replay_journal.get('model_continuity_status')} reason={(replay_journal.get('last') or {}).get('reason')} delta_reason={replay_journal.get('model_failure')} stage_ms={replay_journal.get('stage_replay_ms')}")
             self.assertEqual(replay_journal['status'],'OBSERVED_NATIVE_PAIRED_DECISIONS',replay_journal.get('last'))
             self.assertEqual(replay_journal['model_continuity_status'],'READY_EXACT_MODEL_DELTA')
             self.assertEqual(replay_journal['paired_complete'],0)
