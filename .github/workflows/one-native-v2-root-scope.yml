@@ -7,14 +7,14 @@ permissions:
   contents: read
 jobs:
   one-synthetic-fixture:
-    if: github.run_attempt == 1 && github.ref == 'refs/heads/audit/dna-v2-nonzero-root-scope-20261225'
+    if: github.run_attempt == 1 && github.event_name == 'push' && github.event.created == true && github.event.after == github.sha && github.repository == 'yule4kamamchur-ai/ALFA' && github.actor == 'yule4kamamchur-ai' && github.ref == 'refs/heads/audit/dna-v2-nonzero-root-scope-20261225'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -23,9 +23,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "a1868f44a70dd0a0b35c4137d1e6344105f3d4fe"
-          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/one-native-v2-root-scope.yml"
+          test "$(git rev-parse HEAD~2)" = "a1868f44a70dd0a0b35c4137d1e6344105f3d4fe"
+          test "$(git diff --name-only HEAD~2 HEAD)" = ".github/workflows/one-native-v2-root-scope.yml"
           test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REPOSITORY" = yule4kamamchur-ai/ALFA
+          test "$GITHUB_ACTOR" = yule4kamamchur-ai
           python3 -B - <<'PY'
           import hashlib,inspect,json,unittest
           import alfa_dna_native_replay_receipts as native
