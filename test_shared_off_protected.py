@@ -46,8 +46,25 @@ class SharedOffTests(unittest.TestCase):
             for value in ('','malformed'):
                 wrong=copy.deepcopy(event);wrong['inputs']['shared_off_permit']=value
                 with self.assertRaises((shared.Hold,ValueError)):shared.authorize(wrong,env,prior,now)
+            dup=copy.deepcopy(event);dup['inputs']['shared_off_permit']=dup['inputs']['shared_off_permit'].replace('{','{"version":"duplicate",',1)
+            with self.assertRaisesRegex(ValueError,'V2_JSON_DUPLICATE'):shared.authorize(dup,env,prior,now)
             wrong=copy.deepcopy(event);wrong['inputs']['dna_v2_successor_permit']='x'
             with self.assertRaises(shared.Hold):shared.authorize(wrong,env,prior,now)
+
+    def test_ordinary_typed_scope_default_empty_parity(self):
+        from ops import alfa_v2_ordinary_proof as proof
+        with tempfile.TemporaryDirectory() as td:
+            t=Path(td);event,env=fixture_env(t,'2'*40,shared.clock())
+            env['GITHUB_WORKFLOW_REF']=proof.old.WORKFLOW
+            env['GITHUB_ACTOR_ID']=str(shared.OWNER_ID)
+            original=copy.deepcopy(event);original['inputs'].pop('shared_off_permit')
+            with patch.object(proof.old,'_workflow_event',return_value=original):
+                x=proof.ordinary_event(env)
+            empty=copy.deepcopy(event);empty['inputs']['shared_off_permit']=''
+            with patch.object(proof.old,'_workflow_event',return_value=empty):
+                self.assertEqual(proof.ordinary_event(env),x)
+            with patch.object(proof.old,'_workflow_event',return_value=event):
+                with self.assertRaisesRegex(ValueError,'V2_NOT_ORDINARY'):proof.ordinary_event(env)
 
     def test_native_hold_cleanup_move_and_exact_provider_parent_once(self):
         with tempfile.TemporaryDirectory() as td:
@@ -56,14 +73,16 @@ class SharedOffTests(unittest.TestCase):
             _git(transport,'remote','add','origin','https://github.com/'+shared.REPO+'.git')
             now=shared.clock()
             previous={v2.KEY:v2._signed({'status':'HOLD','reason':'DELTA_VALUE_CAP'}),'untouched':[1,2,3]}
-            prior_state={source.RUNTIME_KEY:previous,'updated_ts':now-1000,'main_status':'OK','health':{'status':'OK'}}
+            from ops.alfa_persist_receipt import IDENT
+            prior_state={source.RUNTIME_KEY:previous,'updated_ts':now-1000,'main_status':'OK','health':{'status':'OK','source':'GITHUB_ACTIONS'},'alfa_runtime':IDENT}
             prior=_commit(transport,prior_state);event,env=fixture_env(t,prior,now)
             baseline={'asof_ts':now,'status':'OBSERVED'}
             raw=source._json_bytes({'frame':'bounded fixture','asof_ts':now})
             meta=dict(status='SOURCE_STORED_EPHEMERAL',code_build_sha=BUILD,prior_runtime_sha=prior,asof_ts=now,
                 frame_bytes=len(raw),frame_sha256=source.hashlib.sha256(raw).hexdigest(),prior_book_sha256='0'*64,
                 baseline_receipt_sha256=source.digest(baseline))
-            state={'updated_ts':now,'main_status':'OK','health':{'status':'OK'},
+            from ops.alfa_persist_receipt import IDENT
+            state={'updated_ts':now,'main_status':'OK','health':{'status':'OK','run_id':'99','run_attempt':'1','source':'GITHUB_ACTIONS'},'alfa_runtime':IDENT,
                 'main_summary':{'decision_audit':{'native_dna_ab_source':meta,'native_dna_ab_receipts':baseline},
                     'primary_depth_final_gate':{'status':'OBSERVED'}}}
             def put():
@@ -219,9 +238,10 @@ class SharedOffTests(unittest.TestCase):
             start=perf_counter_ns()
             with patch.object(native_replay,'_arm',wraps=native_replay._arm) as native:
                 observed,arms=replay.evaluate_one(frame,prior,book,{'updated_ts':now,'main_summary':summary},deadline_ns=start+5_000_000_000)
-                self.assertIn(native.call_count,(1,2))
+                self.assertEqual(native.call_count,2,arms['PR102'])
                 self.assertFalse(native.call_args_list[0].args[2])
-                if native.call_count==2:self.assertTrue(native.call_args_list[1].args[2])
+                self.assertTrue(native.call_args_list[1].args[2])
+                self.assertEqual(arms['PR102']['counts'].get('proposal_matches'),1,arms['PR102'])
             self.assertEqual(prior,before);self.assertEqual(len(calls),n_calls)
             self.assertFalse(arms['PR102']['execution_evaluated'])
             print('SHARED_OFF_PR102_GENERATED_NATIVE_B',{'calls':native.call_count,'status':arms['PR102']['status'],'counts':arms['PR102']['counts'],'elapsed_ms':round((perf_counter_ns()-start)/1e6,3),'market_gets':0})

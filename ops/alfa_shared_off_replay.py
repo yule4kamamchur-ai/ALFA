@@ -19,7 +19,8 @@ COUNTERS=frozenset(('actual_h1_missing_observations','actual_m15_missing_observa
     'native_context_match_events','native_gate_result_match_events','targeted_native_gate_observations',
     'known_unique_events_lower_bound','sampled_unique_events','source_compared_unique_events','unknown_sample_events',
     'identity_unknown_observations','capture_unknown_observations','proposal_matches','proposal_unknown','proposal_candidates',
-    'conditional_structural_only','full_native_finance_unknown','conditional_funded_preview_count','conditional_funded_count',
+    'conditional_structural_only','full_native_finance_unknown','conditional_funded_preview_count','conditional_funded_count','conditional_funded_rejected_count',
+    'known_source_evaluations','unknown_source_evaluations',
     'conditional_cat_a_pass_count','conditional_floor_pass_count','final_depth_unknown_count'))
 MAX_COUNT=1000000
 
@@ -100,7 +101,10 @@ def evaluate_one(frame,prior_book,actual_book,actual_state,*,deadline_ns):
             counts={k:out[k] for k in ('actual_h1_missing_observations','actual_m15_missing_observations','matched_unique_variants','budget_or_fixed_cap_not_evaluated') if k in out}
             counts.update(conditional_h1=(out.get('counts') or {}).get('CONDITIONAL_H1_ZONE_PRICE_PATH_ONLY',0),
                           conditional_m15=(out.get('counts') or {}).get('CONDITIONAL_M15_ZONE_PRICE_PATH_ONLY',0))
-            status={'OBSERVED_DETACHED_SOURCE_PARITY':'OBSERVED','NO_ELIGIBLE_SOURCE':'NO_ELIGIBLE_SOURCE'}.get(out.get('status'),'UNKNOWN')
+            known=counts['conditional_h1']+counts['conditional_m15']+(out.get('counts') or {}).get('NO_TP_FIRST',0)
+            counts['known_source_evaluations']=known
+            counts['unknown_source_evaluations']=max(0,counts.get('matched_unique_variants',0)-known)
+            status='NO_ELIGIBLE_SOURCE' if out.get('status')=='NO_ELIGIBLE_SOURCE' else 'OBSERVED' if out.get('status')=='OBSERVED_DETACHED_SOURCE_PARITY' and known>0 else 'UNKNOWN'
             arms['H1_M15']=arm(status,counts)
         # PR102 follows H1/M15. Exact source-owned additional contender
         # may receive one separate full native B on the same immutable prior.
@@ -111,6 +115,7 @@ def evaluate_one(frame,prior_book,actual_book,actual_state,*,deadline_ns):
         if sealed is not None:
             b=native_b.compare(frame,prior_book,a,depth,sealed,deadline_ns=deadline_ns)
             pr={**pr,**b}
+        elif pr.get('status')=='OBSERVED':pr={**pr,'status':'UNKNOWN','full_native_finance_unknown':1}
         arms['PR102']=arm(pr.get('status','UNKNOWN'),pr)
         if time.perf_counter_ns()<deadline_ns:
             v=obs.finish(exact_a_receipt_verified=True)
@@ -140,12 +145,18 @@ def replay(actual,prior,scope_sha):
     started=time.perf_counter_ns();deadline=started+5_000_000_000
     state=scope.git_json(actual,'multi_scanner_state.json',16*1024*1024)
     prior_state=scope.git_json(prior,'multi_scanner_state.json',16*1024*1024)
+    from ops.alfa_persist_receipt import IDENT
+    health=state.get('health') or {}
+    scope.need(state.get('alfa_runtime')==prior_state.get('alfa_runtime')==IDENT and health.get('source')=='GITHUB_ACTIONS'
+        and str(health.get('run_id'))==stored['run_id'] and str(health.get('run_attempt'))=='1','SHARED_OFF_CHILD_NATIVE_RUN_IDENTITY')
     scope.need(scope._held(state)==scope._held(prior_state)==stored['held_b_sha256'],'SHARED_OFF_CHILD_B_CHANGED')
     ab=state['main_summary']['decision_audit'];meta=ab['native_dna_ab_source']
     scope.need(meta['code_build_sha']==stored['permit']['build_sha'] and meta['prior_runtime_sha']==prior
         and meta['asof_ts']==state['updated_ts'],'SHARED_OFF_CHILD_SOURCE')
-    prior_book=_book(scope.git_json(prior,'multi_scanner_memory.json',64*1024*1024))
-    actual_book=_book(scope.git_json(actual,'multi_scanner_memory.json',64*1024*1024))
+    prior_memory=scope.git_json(prior,'multi_scanner_memory.json',64*1024*1024)
+    actual_memory=scope.git_json(actual,'multi_scanner_memory.json',64*1024*1024)
+    scope.need(actual_memory.get('last_run_ts')==state['updated_ts'] and prior_memory.get('last_run_ts')==prior_state['updated_ts'],'SHARED_OFF_CHILD_NATIVE_MEMORY_IDENTITY')
+    prior_book=_book(prior_memory);actual_book=_book(actual_memory)
     frame,reason=source.load_exact(p,meta,prior_book,ab['native_dna_ab_receipts'])
     scope.need(frame is not None and reason is None and time.perf_counter_ns()<deadline,'SHARED_OFF_CHILD_SOURCE')
     observed,arms=evaluate_one(frame,prior_book,actual_book,state,deadline_ns=deadline)

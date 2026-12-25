@@ -24,7 +24,7 @@ def compare(frame,prior_book,a,actual_depth_report,proposal,*,deadline_ns):
     import alfa_native_dna_ab_post_persist as replay
     import alfa_dna_native_replay_receipts as native
     import alfa_primary_depth_gate as depth
-    result=dict(status='UNKNOWN',proposal_matches=0,conditional_funded_preview_count=0,conditional_funded_count=0,
+    result=dict(status='UNKNOWN',proposal_matches=0,conditional_funded_preview_count=0,conditional_funded_count=0,conditional_funded_rejected_count=0,
         conditional_cat_a_pass_count=0,conditional_floor_pass_count=0,
         final_depth_unknown_count=0,full_native_finance_unknown=1)
     # Enough real residual time to attempt a full native B; outer 6s hard
@@ -36,7 +36,10 @@ def compare(frame,prior_book,a,actual_depth_report,proposal,*,deadline_ns):
     added={key(c) for c in additional}
     if len(added)!=len(additional):return result
     orig_size=p.size;orig_cat=p._cat_a_admit_check;orig_floor=p._primary_final_floor_reason;orig_depth=depth.check
-    matched=0;preview=set();funded=set();cat=set();floor=set();unknown=set();wall_unknown=set()
+    matched=0;preview=set();funded=set();rejected=set();cat=set();floor=set();unknown=set();wall_unknown=set()
+    known_failures={'ALFA_PRIMARY_GROSS_RR_LT_2_00','ALFA_PRIMARY_NET_RR_GT_5_00','ALFA_PRIMARY_NET_TP_LT_10',
+        'ALFA_PRIMARY_FUNDED_FULL_RISK_UNAVAILABLE','ALFA_PRIMARY_FUNDED_COLLATERAL_UNAVAILABLE','V173_SIDE_HEAT_CAP',
+        'V172_RISK_OVER_15','V168_MARGIN',p.liquidation.RISK}
     def budget():
         if not _within(deadline_ns):raise ValueError('SHARED_OFF_NATIVE_B_TIMEOUT')
     def displaced(original,c,series,zones,when,receipt):
@@ -51,12 +54,12 @@ def compare(frame,prior_book,a,actual_depth_report,proposal,*,deadline_ns):
     def size(c,book,cap=None,**kw):
         budget();z=orig_size(c,book,cap,**kw)
         if key(c) in added and kw.get('research') is not True and kw.get('target10_override') is None:
-            if len(preview)+len(funded)+len(unknown)>=64:raise ValueError('SHARED_OFF_NATIVE_B_COUNT_CAP')
+            if len(preview)+len(funded)+len(rejected)+len(unknown)>=64:raise ValueError('SHARED_OFF_NATIVE_B_COUNT_CAP')
             k=target_key(c)
-            if kw.get('primary_final') is True:
-                if type(z) is dict:funded.add(k)
-                else:unknown.add(k)
-            elif type(z) is dict and p._primary_native_cost_known(c) and p._primary_funded_preview_money_ok(c,z):preview.add(k)
+            proven=type(z) is dict and p._primary_native_cost_known(c) and p._primary_funded_preview_money_ok(c,z)
+            if proven:
+                (funded if kw.get('primary_final') is True else preview).add(k)
+            elif type(z) is not dict and c.get('alpha_execution_reason') in known_failures:rejected.add(k)
             else:unknown.add(k)
         return z
     def cat_check(book,c,now,**kw):
@@ -85,13 +88,13 @@ def compare(frame,prior_book,a,actual_depth_report,proposal,*,deadline_ns):
                 # Changed proposal may not be called a confirmed selected trade.
                 if any(row.get('identity',{}).get('signal_event_key')==c0.get('signal_event_key')
                     for row in b['placements'].get('placements',[])):raise ValueError('SHARED_OFF_NATIVE_B_UNEXPECTED_SELECTION')
-                status='OBSERVED' if preview or funded or unknown else 'UNKNOWN'
+                status='OBSERVED' if preview or funded or rejected else 'UNKNOWN'
             except ValueError as exc:
                 if str(exc)!='NATIVE_B_DEPTH_TIMING_UNKNOWN':raise
                 if matched!=1:raise
-                status='OBSERVED' if preview or funded or unknown else 'UNKNOWN'
+                status='OBSERVED' if preview or funded or rejected else 'UNKNOWN'
         if not _within(deadline_ns):return result
-        result.update(status=status,proposal_matches=matched,conditional_funded_preview_count=len(preview),conditional_funded_count=len(funded),
+        result.update(status=status,proposal_matches=matched,conditional_funded_preview_count=len(preview),conditional_funded_count=len(funded),conditional_funded_rejected_count=len(rejected),
             conditional_cat_a_pass_count=len(cat),conditional_floor_pass_count=len(floor),
             final_depth_unknown_count=len(wall_unknown),full_native_finance_unknown=int(not funded))
         return result

@@ -106,28 +106,33 @@ def authorize(event,env,expected_prior,now):
         'SHARED_OFF_CONFLICTING_SCOPE')
     raw=inp.get('shared_off_permit')
     need(type(raw) is str and 0<len(raw)<=2048,'SHARED_OFF_PERMIT_MISSING')
-    permit=json.loads(raw)
+    from alfa_native_dna_ab_v2_scope import _strict_json
+    permit=_strict_json(raw)
     need(type(permit) is dict and set(permit)=={'version','build_sha','prior_runtime_sha','run_number','expires_ms'}
         and permit['version']==VERSION and permit['build_sha']==env['GITHUB_SHA'] and permit['prior_runtime_sha']==expected_prior
         and type(permit['run_number']) is int and permit['run_number']>0 and str(permit['run_number'])==env.get('GITHUB_RUN_NUMBER')
         and type(permit['expires_ms']) is int and type(now) is int and 0<permit['expires_ms']-now<=MAX_PERMIT_AGE_MS
-        and type(env.get('GITHUB_RUN_ID')) is str and env['GITHUB_RUN_ID'].isdigit(),'SHARED_OFF_PERMIT_SCOPE')
+        and type(env.get('GITHUB_RUN_ID')) is str and re.fullmatch('[1-9][0-9]{0,19}',env['GITHUB_RUN_ID']) is not None,'SHARED_OFF_PERMIT_SCOPE')
     return dict(permit=permit,run_id=env['GITHUB_RUN_ID'],attempt=1,scope_sha256=digest(permit))
 
 def _event():
     p=Path(os.environ.get('GITHUB_EVENT_PATH',''))
     need(p.is_absolute() and p.is_file() and not p.is_symlink() and p.stat().st_size<=65536,'SHARED_OFF_OWNER_EVENT')
-    return json.loads(p.read_bytes())
+    from alfa_native_dna_ab_v2_scope import _strict_json
+    return _strict_json(p.read_bytes())
 
 def _git_env():
     # Explicit no credentials, askpass, global config, hooks, or network.
     return {'PATH':'/usr/bin:/bin','LC_ALL':'C','GIT_TERMINAL_PROMPT':'0',
-        'GIT_CONFIG_NOSYSTEM':'1','GIT_CONFIG_GLOBAL':os.devnull,'GIT_OPTIONAL_LOCKS':'0','GIT_NO_REPLACE_OBJECTS':'1'}
+        'GIT_CONFIG_NOSYSTEM':'1','GIT_CONFIG_GLOBAL':os.devnull,'GIT_OPTIONAL_LOCKS':'0','GIT_NO_REPLACE_OBJECTS':'1','GIT_NO_LAZY_FETCH':'1'}
 
 def git(*args,cap=4096):
     p=Path(os.environ.get('RUNNER_TEMP',''))/'alfa-transport'
     need(p.is_absolute() and p.is_dir() and not p.is_symlink() and not (p/'.git').is_symlink(),'SHARED_OFF_TRANSPORT')
-    result=subprocess.run(['/usr/bin/git','--no-replace-objects','-C',str(p),*args],env=_git_env(),capture_output=True,timeout=2,check=True)
+    # Local object queries must not lazily fetch promisor objects or use any
+    # transport protocol; sole remote read is separate provider_runtime_head.
+    deny=[v for proto in ('https','http','ssh','git','file','ext') for v in ('-c','protocol.'+proto+'.allow=never')]
+    result=subprocess.run(['/usr/bin/git','--no-replace-objects','-c','protocol.allow=never',*deny,'-C',str(p),*args],env=_git_env(),capture_output=True,timeout=2,check=True)
     need(len(result.stdout)<=cap,'SHARED_OFF_GIT_CAP')
     return result.stdout
 
@@ -167,7 +172,9 @@ def prepare():
     scope=authorize(_event(),os.environ,prior,clock())
     need(git('rev-parse','HEAD').decode().strip()==prior,'SHARED_OFF_PRIOR_MOVED')
     state=git_json(prior,'multi_scanner_state.json',16*1024*1024)
-    need(type(state.get('updated_ts')) is int and 0<=clock()-state['updated_ts']<=180000
+    from ops.alfa_persist_receipt import IDENT
+    need(state.get('alfa_runtime')==IDENT and (state.get('health') or {}).get('source')=='GITHUB_ACTIONS'
+        and type(state.get('updated_ts')) is int and 0<=clock()-state['updated_ts']<=180000
         and state.get('main_status')=='OK' and (state.get('health') or {}).get('status')=='OK','SHARED_OFF_PRIOR_STALE')
     scope['held_b_sha256']=_held(state)
     p=root()/ROOT_NAME
@@ -219,12 +226,19 @@ def consume_after_push():
     retained=json.loads(read(p/RETAINED,8192))
     actual=git('rev-parse','HEAD').decode().strip()
     prior=scope['permit']['prior_runtime_sha']
-    parent=git('rev-list','--parents','-n','1',actual).decode().split()
-    need(sha(actual) and actual!=prior and parent==[actual,prior],'SHARED_OFF_PROVIDER_COMMIT_PARENT')
+    need(sha(actual) and actual!=prior,'SHARED_OFF_PROVIDER_COMMIT_PARENT')
+    header=git('cat-file','commit',actual,cap=16384).split(b'\n\n',1)[0].splitlines()
+    parents=[x[7:].decode('ascii') for x in header if x.startswith(b'parent ')]
+    trees=[x[5:].decode('ascii') for x in header if x.startswith(b'tree ')]
+    need(parents==[prior] and len(trees)==1 and sha(trees[0]),'SHARED_OFF_PROVIDER_COMMIT_PARENT')
     # Verify current local public transport remote is exact; no remote/network read.
     need(git('remote','get-url','origin').decode().strip()=='https://github.com/'+REPO+'.git','SHARED_OFF_TRANSPORT_ORIGIN')
     need(provider_runtime_head()==actual,'SHARED_OFF_PROVIDER_REF_MISMATCH')
     state=git_json(actual,'multi_scanner_state.json',16*1024*1024)
+    from ops.alfa_persist_receipt import IDENT
+    health=state.get('health') or {}
+    need(state.get('alfa_runtime')==IDENT and health.get('source')=='GITHUB_ACTIONS'
+        and str(health.get('run_id'))==scope['run_id'] and str(health.get('run_attempt'))=='1','SHARED_OFF_NATIVE_RUN_IDENTITY')
     need(_held(state)==scope['held_b_sha256']==retained.get('held_b_sha256')
         and type(state.get('updated_ts')) is int and state['updated_ts']==retained.get('asof_ts')
         and 0<=clock()-state['updated_ts']<=MAX_AFTER_NATIVE_MS
