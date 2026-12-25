@@ -240,6 +240,27 @@ def inspect_predepth(frame):
 
 
 
+def native_rank_receipt(ranked):
+    """Canonical exact native rank/economic source receipt, no trade result."""
+    import mexc_profit_v168 as p
+    import alfa_primary_alt_horizon as h
+    report={}
+    keys=('symbol','signal_event_key','signal_id','side','entry','stop','tp','order_type','v167_route','model_schema')
+    report['native_postflow_ranked_sha256']=_book_digest([[c.get(k) for k in keys] for c in ranked])
+    report['native_rank_economics_sha256']=_book_digest([{
+        'identity':[c.get(k) for k in keys],'rank':list(p.quality_rank(c)),
+        'expected':c.get('v167_expected'),'funded_preview':{k:(c.get('sizing') or {}).get(k) for k in (
+            'contracts','portfolio_reserved_risk_usd','v168_net_tp_usd','v168_net_rr_usd','v168_leverage','v168_reserved_margin_usd')},
+        'origin':c.get('primary_target_origin'),'frozen':c.get('primary_target_frozen'),
+        'ALT_source':(c.get(h.PROOF) or {}).get('source'),
+        'cost_fields':{k:c.get(k) for k in ('fee_rate','slippage_rate','entry_fee_rate','exit_fee_rate','entry_slip_rate','exit_slip_rate','spread_cost_rate','funding_rate')},
+        'liquidation_mark':c.get('liquidation_mark'),'liquidation_metadata':c.get('liquidation_metadata')}
+        for c in ranked])
+    report['native_full_preview_proof_sha256']=[_book_digest(c.get('sizing')) for c in ranked]
+    report['native_t1_ALT_proof_sha256']=[c.get(h.DIGEST) for c in ranked if c.get('primary_target_origin')=='ALTERNATIVE_BASE']
+    return report
+
+
 def _native_tape_fields(snapshot):
     return {k:v for k,v in snapshot.items() if not k.startswith('depth_') and k not in ('best_bid','best_ask')}
 
@@ -477,17 +498,7 @@ class FixturePrimaryContinuation:
             report['stage_counts']={'preflow':len(candidates),'after_V171':len(accepted),'after_V176':len(after_flow),
                 'after_BTC':len(after_pressure),'after_pilot_weak':len(final)}
             report['native_postflow_ranked_count']=len(ranked)
-            keys=('symbol','signal_event_key','signal_id','side','entry','stop','tp','order_type','v167_route','model_schema')
-            report['native_postflow_ranked_sha256']=_book_digest([[c.get(k) for k in keys] for c in ranked])
-            report['native_rank_economics_sha256']=_book_digest([{
-                'identity':[c.get(k) for k in keys],'rank':list(p.quality_rank(c)),
-                'expected':c.get('v167_expected'),'funded_preview':c.get('sizing'),
-                'origin':c.get('primary_target_origin'),'frozen':c.get('primary_target_frozen'),
-                'ALT_source':(c.get(h.PROOF) or {}).get('source'),
-                'cost_fields':{k:c.get(k) for k in ('fee_rate','slippage_rate','entry_fee_rate','exit_fee_rate','entry_slip_rate','exit_slip_rate','spread_cost_rate','funding_rate')},
-                'liquidation_mark':c.get('liquidation_mark'),'liquidation_metadata':c.get('liquidation_metadata')}
-                for c in ranked])
-            report['native_t1_ALT_proof_sha256']=[c.get(h.DIGEST) for c in ranked if c.get('primary_target_origin')=='ALTERNATIVE_BASE']
+            report.update(native_rank_receipt(ranked))
             if not ranked:return report
             if ranked[0]['symbol'] not in priority:
                 report.update(status='HOLD_T1_FINAL_PRIORITY_CHANGED');return report

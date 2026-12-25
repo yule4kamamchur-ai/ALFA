@@ -313,6 +313,14 @@ class NativeDepthJITTests(unittest.TestCase):
                             with self.assertRaises(ValueError):continuation.resume(flow)
                         self.assertEqual((book,x,inputs,flow),before)
                         book,x=staged_book,staged_state
+                    elif complete_preferred:
+                        import alfa_jit_live_adapter as live
+                        with live.ordinary_A_fixture_observer(flow,now,frozen) as observed:
+                            out=p.update(sc,book,x,inputs,allow_new=True,flow=flow)
+                        self.assertEqual(set(observed.records),{'preflow','ranked','selected'})
+                        self.assertEqual(observed.records['preflow']['count'],1)
+                        self.assertEqual(observed.records['ranked']['count'],0)
+                        self.assertEqual(observed.records['selected']['would_admit_count'],0)
                     else:out=p.update(sc,book,x,inputs,allow_new=True,flow=flow)
                 self.assertEqual(out['mode'],'PAPER_SEPARATE_ACCOUNT')
                 if checkpoint is not None:

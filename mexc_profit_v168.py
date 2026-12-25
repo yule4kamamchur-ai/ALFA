@@ -13,6 +13,7 @@ import mexc_paper_session_reset as paper_session
 from mexc_risk_v172 import (MAX_LEVERAGE, MIN_LEVERAGE, MAX_RISK,
     REFERENCE_MAX_RISK, REFERENCE_BALANCE, RISK_SCALE, TRADE_ALLOCATION)
 from copy import deepcopy
+from contextvars import ContextVar
 import mexc_profit_v167 as prev
 import mexc_supertrend_v166 as st
 import mexc_entry_v1683 as entries
@@ -1643,6 +1644,9 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     raise RuntimeError('Ordinary primary cycle must not yield')
 
 
+_DETACHED_ORDINARY_A_SCOPE=ContextVar('alfa_detached_ordinary_A_scope',default=None)
+
+
 def _native_postflow_filters(eligible,flow_snaps,book,now,diag,btc_macro,alt_trend_frames,private_policy):
     """Single native V176/BTC/ALT pilot/weak gate path; caller owns state and clock."""
     audit_after_gate=list(eligible)
@@ -2065,6 +2069,10 @@ def _update_core(sc,book,state,inputs,transfers=(),allow_new=True,manual_request
         gate.observe(book,flow_snaps,now)
         for sym,public_base,series in staged_audit_symbols:
             audit.symbol(sym,public_base,series,flow_snaps[sym])
+    ordinary_a=_DETACHED_ORDINARY_A_SCOPE.get()
+    if ordinary_a is not None:
+        from alfa_jit_live_adapter import _observe_ordinary_A
+        _observe_ordinary_A(ordinary_a,'preflow',state,book,eligible,flow,evidence_history,transfers)
     audit_available=list(eligible)
     eligible,audit_after_gate,audit_after_pressure,pilot_active,pilot_reasons,pilot_report,weak_report=_native_postflow_filters(
         eligible,flow_snaps,book,now,diag,state.get('btc_macro'),alt_trend_frames,private_policy)
@@ -2086,7 +2094,11 @@ def _update_core(sc,book,state,inputs,transfers=(),allow_new=True,manual_request
         except Exception:
             adaptive_report['status']='OBSERVER_ERROR'
     final_rejections={} if private_policy is None else None
+    if ordinary_a is not None:
+        _observe_ordinary_A(ordinary_a,'ranked',state,book,eligible,flow,evidence_history,transfers)
     selected=admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable,final_rejections)
+    if ordinary_a is not None:
+        _observe_ordinary_A(ordinary_a,'selected',state,book,selected,flow,evidence_history,transfers)
     if adaptive_plan is not None:
         try:
             adaptive_report=adaptive.attach(adaptive_plan,selected,book)

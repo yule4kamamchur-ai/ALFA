@@ -258,6 +258,120 @@ def _collect_live_arm_depth(broker,arm,symbols,priority,nominal_ms):
     for sym in (symbols if arm=="A" else priority):get(_depth(sym))
 
 
+
+
+@dataclass
+class OrdinaryAObserver:
+    scope:LiveArmScope|None
+    decision_ms:int
+    flow_digest:str
+    records:dict
+    fixture_transport:object=None
+
+
+@contextmanager
+def ordinary_A_fixture_observer(flow,decision_ms,fixture_transport):
+    import mexc_profit_v168 as p
+    from alfa_jit_depth_native import FrozenFixtureTransport
+    _require(type(fixture_transport) is FrozenFixtureTransport and type(decision_ms) is int
+        and decision_ms==time.time_ns()//1000000 and _POLICY_SCOPE.get() is None
+        and p._DETACHED_ORDINARY_A_SCOPE.get() is None and p._primary_budget_enabled()
+        and not p.candidate_v2.enabled() and p.market_receipts.current() is None,"UNSEALED_ORDINARY_A_FIXTURE")
+    observer=OrdinaryAObserver(None,decision_ms,digest(flow),{},fixture_transport)
+    token=p._DETACHED_ORDINARY_A_SCOPE.set(observer)
+    try:yield observer
+    finally:p._DETACHED_ORDINARY_A_SCOPE.reset(token)
+
+
+def _native_management_projection(book,evidence_history,transfers,now):
+    """Compare trading/evidence state, not a re-labelled decision timestamp."""
+    import mexc_profit_v168 as p
+    return digest({"active":p.positions(book),"history":p.rows(book,'_history'),
+        "unfilled":p.rows(book,'_unfilled'),"consumed":book.get('consumed_signals',{}),
+        "probes":book.get('v168_probes',{}),"probe_history":book.get('v168_probe_history',[]),
+        "probe_unfilled":book.get('v168_probe_unfilled',[]),"paired":book.get('v178_pairs',{}),
+        "restore_cancelled":book.get('v1712_restore_cancelled',[]),
+        "evidence_history":evidence_history,"transfers":transfers,
+        "reservations":p.reservations(book,now),"risk_slots":p.risk_slots(book,now)})
+
+
+def _observe_ordinary_A(observer,phase,state,book,candidates,flow,evidence_history,transfers):
+    """Only actual ordinary A native pipeline, no arbitrary gate callback."""
+    import mexc_profit_v168 as p
+    import alfa_jit_depth_native as native
+    _require(type(observer) is OrdinaryAObserver and p._DETACHED_ORDINARY_A_SCOPE.get() is observer,"ORDINARY_A_RECEIPT_SCOPE")
+    if observer.scope is None:
+        from alfa_jit_depth_native import FrozenFixtureTransport
+        allowed=(type(observer.fixture_transport) is FrozenFixtureTransport and _POLICY_SCOPE.get() is None
+            and observer.decision_ms==time.time_ns()//1000000 and (state.get('health') or {}).get('source')=='WORKER_OR_LOCAL')
+    else:allowed=_live_arm_allowed(observer.scope,observer.scope.nominal_ms) and observer.scope.arm=='A'
+    _require(allowed and state.get('updated_ts')==observer.decision_ms and digest(flow)==observer.flow_digest,"ORDINARY_A_RECEIPT_SCOPE")
+    records=observer.records
+    expected=('preflow','ranked','selected')
+    _require(len(records)<len(expected) and phase==expected[len(records)],"ORDINARY_A_RECEIPT_ORDER")
+    ranked=p.ranked_candidates(candidates) if phase!='selected' else list(candidates)
+    receipt=native.native_rank_receipt(ranked);receipt['count']=len(ranked)
+    if phase=='preflow':
+        receipt['management_sha256']=_native_management_projection(book,evidence_history,transfers,observer.decision_ms)
+    if phase=='selected':
+        wall=time.time_ns()//1000000
+        from alfa_jit_depth_off import _age
+        ages=[_age(flow[c['symbol']].get('depth_ts'),flow[c['symbol']].get('depth_received_ts'),wall) for c in ranked]
+        receipt['post_admission_wall_age_ms']=[x['source_to_decision_ms'] if x else None for x in ages]
+        receipt['would_admit_count']=len(ranked)
+        receipt['funded']=[{k:(c.get('sizing') or {}).get(k) for k in (
+            'contracts','portfolio_reserved_risk_usd','v168_net_tp_usd','v168_net_rr_usd','v168_leverage','v168_reserved_margin_usd')} for c in ranked]
+        receipt['full_funded_sha256']=[digest(c.get('sizing')) for c in ranked]
+    records[phase]=receipt
+
+
+def run_ordinary_native_A(frame,memory,policy,plan,broker,nominal):
+    """Actual normal parallel/native primary pipeline after A's Depth.
+
+    Own clone only; native simulation may yield would-admit, never publish
+    ledger, events, archive, dashboard, orders or notifications.
+    """
+    import mexc_multi_scanner as sc
+    import mexc_parallel_v164 as par
+    import mexc_profit_v168 as p
+    import mexc_microstructure_v164 as micro
+    import mexc_storage_v1716 as archive
+    from alfa_jit_live_transport import _depth,_funding
+    _require(FULL_NATIVE_PAIR_READY and _POLICY_SCOPE.get() is policy and _verified(policy),"UNSEALED_ORDINARY_A")
+    raw=frame.checkout();seed=deepcopy(raw['native_state_seed'])
+    decision=time.time_ns()//1000000
+    _require(nominal//60000==decision//60000 and digest(memory)==policy.memory_digest,"ORDINARY_A_BOUNDARY")
+    seed['updated_ts']=decision
+    from datetime import datetime,timezone
+    seed['updated_kyiv']=datetime.fromtimestamp(decision/1000,tz=timezone.utc).astimezone(sc.KYIV_TZ).strftime("%d.%m.%Y %H:%M")
+    inputs=seed.pop('_v164_inputs');deals=seed.pop('_v164_flow')
+    depths={sym:broker.receipt("A",_depth(sym),decision) for sym in plan.symbols}
+    funds={sym:broker.receipt("A",_funding(sym),decision) for sym in broker.priority["A"]}
+    flow={sym:{**deepcopy(deals[sym]),**micro.parse_depth(depths[sym]["payload"],depths[sym]["receive_ms"])} for sym in plan.symbols}
+    scope=LiveArmScope(policy,plan,broker,"A",nominal,frame.sha256)
+    token=_ARM_SCOPE.set(scope)
+    observer=OrdinaryAObserver(scope,decision,digest(flow),{})
+    obs_token=p._DETACHED_ORDINARY_A_SCOPE.set(observer)
+    owned=deepcopy(memory.get(par.KEY,{}));legacy=deepcopy(memory.get("opportunity_ledger",{}).get("resolved",[]))
+    try:
+        _require(_bind_live_receipts(scope,depths,funds,decision),"ORDINARY_A_BROKER_RECEIPTS")
+        @archive.archival_cycle
+        def execute():
+            return par.update(sc,owned,seed,inputs,flow,allow_new=par.enabled(),primary_profit=True,
+                legacy_ledger=legacy,allow_new_primary=True)
+        out=execute()
+        _require(all(r.get('mode')!='ERROR' for r in out['accounts'].values()) and set(observer.records)=={'preflow','ranked','selected'},"ORDINARY_A_NATIVE_FAILURE")
+    finally:
+        p._DETACHED_ORDINARY_A_SCOPE.reset(obs_token);_ARM_SCOPE.reset(token)
+    pre=observer.records['preflow'];ranked=observer.records['ranked'];selected=observer.records['selected']
+    return {"status":"ORDINARY_A_CLONE_WOULD_ADMIT_ONLY","preflow_sha256":pre['native_postflow_ranked_sha256'],
+        "managed_state_sha256":pre['management_sha256'],"native_gates":{**ranked,
+            'native_postflow_ranked_count':ranked['count'],'native_funded_check':{'sizing':selected['funded'][0] if selected['funded'] else None}},
+        "ordinary_A_selected":selected,"complete_parallel_postflow":True,
+        "depth_count":len(depths),"funding_count":len(funds),"native_admission":None,
+        "actual_performance":"NOT_EVALUATED_NO_B_RELEASE"}
+
+
 def _evaluate_native_live_arm(staged,scope,deals,broker):
     import mexc_microstructure_v164 as micro
     from alfa_jit_live_transport import _depth,_funding
@@ -268,7 +382,7 @@ def _evaluate_native_live_arm(staged,scope,deals,broker):
     funds={sym:broker.receipt(scope.arm,_funding(sym),decision) for sym in priority}
     flow={sym:{**deepcopy(deals[sym]),**micro.parse_depth(depths[sym]["payload"],depths[sym]["receive_ms"])} for sym in symbols}
     cp=staged.checkpoint()
-    management=digest((staged.primary._book,staged.transfers,staged.control))
+    management=_native_management_projection(staged.primary._book,staged.primary._preflow[6],staged.transfers,scope.nominal_ms)
     result=staged.primary.evaluate_priority_batch_v2(flow,decision,depth_receipts=depths,funding_receipts=funds)
     # Do NOT call ordinary staged.resume(flow): it would apply later Depth to
     # nominal t0 control/other profiles. Full parallel postflow proof pending.
@@ -294,8 +408,7 @@ def run_native_pair(frame,memory,policy,plan,broker):
         _collect_live_arm_depth(broker,"A",plan.symbols,priority,scope_b.nominal_ms)
         # A executes its native preflow after ordinary-roster Depth; B had
         # already staged the same native management/evidence at common t0.
-        with open_native_live_arm(frame,memory,policy,plan,broker,"A") as (stage_a,scope_a,deals_a):
-            result_a=_evaluate_native_live_arm(stage_a,scope_a,deals_a,broker)
+        result_a=run_ordinary_native_A(frame,memory,policy,plan,broker,scope_b.nominal_ms)
         _collect_live_arm_depth(broker,"B",plan.symbols,priority,scope_b.nominal_ms)
         result_b=_evaluate_native_live_arm(stage_b,scope_b,deals_b,broker)
     _require(digest(memory)==before and frame.sha256==frame_hash,"LIVE_FRAME_MUTATED")
