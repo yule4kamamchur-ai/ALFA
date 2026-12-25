@@ -26,7 +26,8 @@ class NativeReplayReceiptTests(unittest.TestCase):
     def native_admission(self,order='LIMIT'):
         c=self.fx.floor_candidate('LINK_USDT',order=order)
         c.update(signal_event_key='LINK_USDT:1:EVENT:12345',model_schema=p.potential_schema('SMC_ORDER_BLOCK','BASE'),
-                 v167_route='SMC_ORDER_BLOCK',limit_ttl_min=15)
+                 v167_route='SMC_ORDER_BLOCK',limit_ttl_min=15,
+                 alpha_limit_strict=True) # exact native prev.prepare contract
         self.fx.native_target(c)
         prior=copy.deepcopy(self.book)
         selected=p.admit_ranked(sc,self.book,[c],self.now,{c['symbol']:{'entry_routes':{}}},{})
