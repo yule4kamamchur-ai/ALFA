@@ -20,9 +20,80 @@ _COMMON_SCOPE=ContextVar("alfa_sealed_live_common",default=None)
 _HEX40=re.compile(r"[0-9a-f]{40}\Z")
 _HEX64=re.compile(r"[0-9a-f]{64}\Z")
 MAX_CHECKPOINT_AGE_MS=180000
+# Admission budget only, not a promise of network completion: 50s reserved
+# for common/arm acquisition, PB bounded 10s, native decisions and margin.
+# All original same-minute/actual-wall/transport guards continue to fail closed.
+MIN_INITIAL_MINUTE_SLACK_MS=50000
 
 
 class Hold(RuntimeError):pass
+
+
+_PROOF_PHASES=frozenset({'PREFLIGHT','COMMON','B_PREFLOW','A_ACQUIRE','A_NATIVE','B_ACQUIRE','PB_BOOTSTRAP','B_NATIVE','PAIR_COMPARE'})
+_PROOF_VALUE_ERRORS={
+    'Sealed live common frame crossed closed-bar boundary':'COMMON_CLOSED_BAR_BOUNDARY',
+    'Sealed live native common frame incomplete or boundary changed':'COMMON_INCOMPLETE_OR_BOUNDARY',
+    'Native pre-depth export scope unavailable or prior ledger changed':'COMMON_SCOPE_OR_LEDGER_CHANGED',
+    'Native live common frame requires sealed detached scope':'COMMON_SCOPE_REJECTED',
+    'Native paired common frame cannot add retired symbols':'COMMON_ROSTER_CHANGED',
+    'Duplicate native common URL plan':'COMMON_DUPLICATE_URL',
+}
+_PROOF_CODES=frozenset({
+    'INSUFFICIENT_INITIAL_MINUTE_SLACK','COMMON_BOUNDARY_ALREADY_MOVED','STALE_CHECKPOINT',
+    'UNSEALED_POLICY','UNSEALED_LIVE_COMMON','UNVERIFIED_CHECKPOINT','WRONG_COMMON_TRANSPORT',
+    'CHECKPOINT_MOVED','NATIVE_PLAN_MOVED','NATIVE_PLAN_DIGEST_MOVED','COMMON_TRANSPORT_INCOMPLETE',
+    'NATIVE_COMMON_FRAME_INCOMPLETE','READ_ONLY_PROOF_ANCHOR_MOVED','READ_ONLY_PROOF_ANCHOR_UNKNOWN',
+    'READ_ONLY_FIRST_MARKET_MINUTE_MOVED','LIVE_NATIVE_PAIR_RELEASE_MISSING','PB_LIVE_SOURCE_RELEASE_MISSING',
+    'LIVE_ARM_BOUNDARY','LIVE_ARM_BOUNDARY_MOVED_BEFORE_GET','HOLD_ORDINARY_ACTIVE_MANAGEMENT_REQUIRED',
+    'NO_PAIR_PRIORITY_MISMATCH','ORDINARY_A_BOUNDARY','ORDINARY_A_BROKER_RECEIPTS','ORDINARY_A_NATIVE_FAILURE',
+    'LIVE_ARM_CLOCK_MOVED','PB_COMMON_MINUTE_WINDOW','PB_PROCESS_DEADLINE','PB_GLOBAL_SOURCE_STOP',
+    'PB_SEED_CLOCK_OR_STOP','PB_SEED_STREAM_UNAVAILABLE','PB_SEED_OVERLAP_OR_DUPLICATE',
+    'PB_CAPTURE_NOT_LIVE','PB_DECISION_CLOCK_OR_SOURCE','PB_FULL_TOP10_OR_CONTIGUITY_UNKNOWN',
+    'PB_SEED_IDENTITY_OR_CLOCK','PB_INITIALIZER_NOT_ADVANCED','SEED_CLOCK','NO_POSTSEED_ENGINE_BOOK',
+    'STALE','VERSION_GAP_OR_CLOCK','SYSTEM_CLOCK_REGRESSION','CLOCK_VERSION','BAD_LEVEL','SEED_BOOK',
+    'SEED_FULL_TOP10_UNKNOWN','PB_FULL_TOP10_UNKNOWN','PB_NATIVE_CONTRACT_CHANGED','RECEIPT_SUPERSEDED',
+    'RECEIPT_NOT_CURRENT','API_429','HTTP_429','HTTP_403','STOPPED_API_429','INVALID_RECEIVE',
+    'BAD_PB_INITIALIZER_CLOCK','BAD_PB_INITIALIZER_DEPTH','DUPLICATE_ATTEMPT','LIVE_FRAME_MUTATED',
+    'CHECKPOINT_MUTATED','BAD_API_ENVELOPE','BAD_DEPTH_BOOK','BAD_FUNDING_CLOCK',
+})
+
+
+class ProofFailure(Hold):
+    def __init__(self,phase,reason):
+        # Callers cannot smuggle even uppercase custom/raw exception text.
+        if phase not in _PROOF_PHASES or reason not in _PROOF_CODES|frozenset(_PROOF_VALUE_ERRORS.values())|{'UNCLASSIFIED_VALUE_ERROR','UNCLASSIFIED_RUNTIME_ERROR'}:
+            raise Hold('PROOF_FAILURE_SCOPE')
+        super().__init__(reason)
+        self.phase=phase
+
+
+def _classified_failure(phase,exc):
+    if type(exc) is ProofFailure:return exc
+    value=str(exc)
+    from alfa_jit_live_transport import Hold as TransportHold
+    from ops.alfa_mexc_pb_depth_off import Hold as PBHold
+    if type(exc) in (Hold,TransportHold,PBHold) and value in _PROOF_CODES:
+        reason=value
+    elif type(exc) is ValueError and value in _PROOF_VALUE_ERRORS:
+        reason=_PROOF_VALUE_ERRORS[value]
+    else:
+        reason='UNCLASSIFIED_VALUE_ERROR' if isinstance(exc,ValueError) else 'UNCLASSIFIED_RUNTIME_ERROR'
+    return ProofFailure(phase,reason)
+
+
+@contextmanager
+def measurement_phase(phase):
+    if phase not in _PROOF_PHASES:raise Hold('PROOF_FAILURE_SCOPE')
+    try:yield
+    except Exception as exc:raise _classified_failure(phase,exc) from None
+
+
+def require_initial_minute_slack(cut_ms,actual_ms):
+    _require(type(cut_ms) is int and type(actual_ms) is int and 0<cut_ms<=actual_ms
+        and cut_ms//60000==actual_ms//60000,'COMMON_BOUNDARY_ALREADY_MOVED')
+    _require((actual_ms//60000+1)*60000-actual_ms>=MIN_INITIAL_MINUTE_SLACK_MS,
+        'INSUFFICIENT_INITIAL_MINUTE_SLACK')
+
 
 
 def _require(ok,reason):
@@ -164,6 +235,7 @@ def plan_common_frame(memory,public_state,policy):
     _require(_verified(policy) and digest(memory)==policy.memory_digest and digest(public_state)==policy.state_digest,"UNVERIFIED_CHECKPOINT")
     cut=time.time_ns()//1000000
     _require(0<=cut-policy.checkpoint_ms<=MAX_CHECKPOINT_AGE_MS,"STALE_CHECKPOINT")
+    require_initial_minute_slack(cut,cut)
     symbols,urls=sc.native_common_request_plan(memory,cut)
     optional=(sc.MEXC_BASE+"/api/v1/contract/detail/country",)
     value={"cut_ms":cut,"symbols":symbols,"urls":urls,"optional":optional,"memory":policy.memory_digest}
@@ -184,6 +256,20 @@ def _live_common_allowed(scope,fetcher,memory):
     except (ValueError,TypeError,KeyError,AttributeError):return False
 
 
+def guard_initial_common_market(broker):
+    """No initial physical market request past the reserved start margin.
+
+    Scope is exact detached common capture, not an authorization to run it.
+    Called before limiter and again at first application wire invocation.
+    """
+    scope=_COMMON_SCOPE.get()
+    _require(type(scope) is CommonScope and scope.broker is broker and
+        _POLICY_SCOPE.get() is scope.policy and _verified(scope.policy),'UNSEALED_LIVE_COMMON')
+    actual=time.time_ns()//1000000
+    _require(0<=actual-scope.policy.checkpoint_ms<=MAX_CHECKPOINT_AGE_MS,'STALE_CHECKPOINT')
+    require_initial_minute_slack(scope.plan.cut_ms,actual)
+
+
 def capture_common_native_frame(plan,memory,policy,broker):
     """One actual native pre-Depth common call under sealed scope only."""
     from alfa_jit_live_transport import Broker
@@ -197,7 +283,7 @@ def capture_common_native_frame(plan,memory,policy,broker):
     _require((symbols,urls)==(plan.symbols,plan.urls),"NATIVE_PLAN_MOVED")
     plan_value={"cut_ms":plan.cut_ms,"symbols":plan.symbols,"urls":plan.urls,"optional":plan.optional_urls,"memory":plan.memory_digest}
     _require(digest(plan_value)==plan.digest,"NATIVE_PLAN_DIGEST_MOVED")
-    _require(time.time_ns()//1000000//60000==plan.cut_ms//60000,"COMMON_BOUNDARY_ALREADY_MOVED")
+    require_initial_minute_slack(plan.cut_ms,time.time_ns()//1000000)
     fetcher=broker.bind("COMMON");scope=CommonScope(policy,plan,broker,fetcher)
     token=_COMMON_SCOPE.set(scope)
     try:
@@ -500,21 +586,28 @@ def run_native_pair(frame,memory,policy,plan,broker,*,pb_priority=False):
     _require(type(pb_priority) is bool and (not pb_priority or PB_NATIVE_PAIR_READY),'PB_LIVE_SOURCE_RELEASE_MISSING')
     before=digest(memory);frame_hash=frame.sha256
     # B's genuine native pre-flow rank is frozen before either arm's Depth.
-    with open_native_live_arm(frame,memory,policy,plan,broker,"B") as (stage_b,scope_b,deals_b):
+    with measurement_phase("B_PREFLOW"),open_native_live_arm(frame,memory,policy,plan,broker,"B") as (stage_b,scope_b,deals_b):
         priority=tuple(stage_b.checkpoint()["primary"]["priority_symbols"])
         if not priority:return {"status":"NOT_EVALUATED_EMPTY","native_admission":None}
         broker.declare_priority("A",priority);broker.declare_priority("B",priority)
-        _collect_live_arm_depth(broker,"A",plan.symbols,priority,scope_b.nominal_ms)
+        with measurement_phase("A_ACQUIRE"):
+            _collect_live_arm_depth(broker,"A",plan.symbols,priority,scope_b.nominal_ms)
         # A executes its native preflow after ordinary-roster Depth; B had
         # already staged the same native management/evidence at common t0.
-        result_a=run_ordinary_native_A(frame,memory,policy,plan,broker,scope_b.nominal_ms)
-        _collect_live_arm_depth(broker,"B",plan.symbols,priority,scope_b.nominal_ms,pb_priority=pb_priority)
+        with measurement_phase("A_NATIVE"):
+            result_a=run_ordinary_native_A(frame,memory,policy,plan,broker,scope_b.nominal_ms)
+        with measurement_phase("B_ACQUIRE"):
+            _collect_live_arm_depth(broker,"B",plan.symbols,priority,scope_b.nominal_ms,pb_priority=pb_priority)
         if pb_priority:
             from alfa_jit_live_transport import capture_pb_priority_arm
-            with capture_pb_priority_arm(scope_b,stage_b,broker,priority) as captured:
-                result_b=_evaluate_native_live_arm(stage_b,scope_b,deals_b,broker,pb_capture=captured)
-        else:result_b=_evaluate_native_live_arm(stage_b,scope_b,deals_b,broker)
-    _require(digest(memory)==before and frame.sha256==frame_hash,"LIVE_FRAME_MUTATED")
+            with measurement_phase("PB_BOOTSTRAP"),capture_pb_priority_arm(scope_b,stage_b,broker,priority) as captured:
+                with measurement_phase("B_NATIVE"):
+                    result_b=_evaluate_native_live_arm(stage_b,scope_b,deals_b,broker,pb_capture=captured)
+        else:
+            with measurement_phase("B_NATIVE"):
+                result_b=_evaluate_native_live_arm(stage_b,scope_b,deals_b,broker)
+    with measurement_phase("PAIR_COMPARE"):
+        _require(digest(memory)==before and frame.sha256==frame_hash,"LIVE_FRAME_MUTATED")
     if result_a["preflow_sha256"]!=result_b["preflow_sha256"]:
         status="NO_PAIR_NATIVE_PREFLOW"
     elif result_a["managed_state_sha256"]!=result_b["managed_state_sha256"]:

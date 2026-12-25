@@ -159,6 +159,58 @@ class NativePBBridgeTests(unittest.TestCase):
 
 
 class BoundedPBAcquisitionTests(unittest.TestCase):
+    def test_initial_minute_margin_and_safe_failure_phase(self):
+        import alfa_jit_live_adapter as live
+        now=1800000000000
+        live.require_initial_minute_slack(now,now+10000)
+        with self.assertRaisesRegex(live.Hold,'INSUFFICIENT_INITIAL_MINUTE_SLACK'):
+            live.require_initial_minute_slack(now,now+10001)
+        with self.assertRaisesRegex(live.Hold,'COMMON_BOUNDARY_ALREADY_MOVED'):
+            live.require_initial_minute_slack(now,now+60000)
+        calls=[]
+        with self.assertRaises(live.ProofFailure) as caught:
+            with live.measurement_phase('PREFLIGHT'):
+                live.require_initial_minute_slack(now,now+10001)
+                calls.append('market')
+        self.assertEqual(calls,[])
+        self.assertEqual((caught.exception.phase,str(caught.exception)),('PREFLIGHT','INSUFFICIENT_INITIAL_MINUTE_SLACK'))
+        with self.assertRaises(live.ProofFailure) as caught:
+            with live.measurement_phase('COMMON'):
+                raise ValueError('Sealed live common frame crossed closed-bar boundary')
+        self.assertEqual((caught.exception.phase,str(caught.exception)),('COMMON','COMMON_CLOSED_BAR_BOUNDARY'))
+        with self.assertRaises(live.ProofFailure) as caught:
+            with live.measurement_phase('B_PREFLOW'):
+                with live.measurement_phase('PB_BOOTSTRAP'):
+                    raise ValueError('PRIVATE_PAYLOAD_DATA')
+        self.assertEqual((caught.exception.phase,str(caught.exception)),('PB_BOOTSTRAP','UNCLASSIFIED_VALUE_ERROR'))
+        self.assertNotIn('PRIVATE_PAYLOAD',str(caught.exception))
+
+    def test_first_common_wire_margin_latches_no_market_after_crossing(self):
+        import alfa_jit_live_adapter as live
+        import alfa_jit_live_transport as tr
+        from test_jit_live_transport_funding import COMMON,Fake
+        from types import SimpleNamespace
+        now=1800000000000
+        for initial,after_pace in ((now+10001,now+10001),(now+10000,now+10001)):
+            clock=[initial];f=Fake();pace=[]
+            b=tr.Broker._fixture_only([COMMON],lambda:(pace.append(1),clock.__setitem__(0,after_pace)),
+                f,lambda:10.,lambda:clock[0])
+            # Private deterministic fake only; no live Broker constructor.
+            b.fixture_only=False
+            policy=SimpleNamespace(checkpoint_ms=now)
+            scope=live.CommonScope(policy,SimpleNamespace(cut_ms=now),b,b.bind('COMMON'))
+            pt=live._POLICY_SCOPE.set(policy);ct=live._COMMON_SCOPE.set(scope)
+            try:
+                with patch.object(live,'_verified',return_value=True),patch('time.time_ns',side_effect=lambda:clock[0]*1000000):
+                    with self.assertRaisesRegex(tr.Hold,'INSUFFICIENT_INITIAL_MINUTE_SLACK'):
+                        b.fetch('COMMON',COMMON)
+                    with self.assertRaisesRegex(tr.Hold,'STOPPED_INSUFFICIENT_INITIAL_MINUTE_SLACK'):
+                        b.fetch('COMMON',COMMON)
+            finally:
+                live._COMMON_SCOPE.reset(ct);live._POLICY_SCOPE.reset(pt)
+            self.assertEqual(f.calls,[])
+            self.assertEqual(len(pace),0 if initial>now+10000 else 1)
+
     def test_subscribe_buffer_before_one_seed_preserves_actual_receive(self):
         from alfa_jit_live_transport import _BufferedPBStream
         from test_native_jit_depth import NOW

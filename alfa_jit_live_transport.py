@@ -179,6 +179,14 @@ class Broker:
             if sym in SYMBOLS and url in (_depth(sym),_pb_seed(sym)):
                 if any((arm,u) in self.ledger for u in (_depth(sym),_pb_seed(sym))):raise Hold("DUPLICATE_ATTEMPT")
                 if (url==_pb_seed(sym))!=(pb_guard is not None):raise Hold("PB_INITIALIZER_GUARD_SCOPE")
+            first_common=not self.fixture_only and arm=="COMMON" and not any(k[0]=="COMMON" for k in self.ledger)
+            if first_common:
+                from alfa_jit_live_adapter import guard_initial_common_market
+                try:guard_initial_common_market(self)
+                except Exception as exc:
+                    # Fixed safe reason, never raw source/exception data.
+                    reason=str(exc) if str(exc) in {"UNSEALED_LIVE_COMMON","STALE_CHECKPOINT","COMMON_BOUNDARY_ALREADY_MOVED","INSUFFICIENT_INITIAL_MINUTE_SLACK"} else "UNSEALED_LIVE_COMMON"
+                    self._halt(reason);raise Hold(reason) from None
             if pb_guard is not None:
                 if type(pb_guard) is not PBArmCapture or pb_guard.broker is not self or arm!='B':raise Hold('PB_SEED_GUARD_SCOPE')
                 pb_guard.before_seed_wire(url)
@@ -189,6 +197,11 @@ class Broker:
             def on_wire():
                 nonlocal wire,wire_mono
                 if wire is not None:raise Hold("MULTIPLE_WIRE_SEND")
+                if first_common:
+                    try:guard_initial_common_market(self)
+                    except Exception as exc:
+                        reason=str(exc) if str(exc) in {"UNSEALED_LIVE_COMMON","STALE_CHECKPOINT","COMMON_BOUNDARY_ALREADY_MOVED","INSUFFICIENT_INITIAL_MINUTE_SLACK"} else "UNSEALED_LIVE_COMMON"
+                        raise Hold(reason) from None
                 if pb_guard is not None:pb_guard.before_seed_wire(url)
                 wire=self.wall();wire_mono=self.mono()
                 if not 0<queue<=attempt<=wire:raise Hold("WIRE_CLOCK_ORDER")

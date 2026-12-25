@@ -77,14 +77,25 @@ def main(argv=None):
     policy=adapter.verify_checkpoint_and_policy(memory,state,events,args.policy_sha256,args.code_head,args.checkpoint_head)
     # Hard release check happens before even constructing a broker.
     with adapter.sealed_entrypoint(policy):
-        plan=adapter.plan_common_frame(memory,state,policy)
-        broker=Broker(plan.urls,optional_urls=plan.optional_urls)
-        frame=adapter.capture_common_native_frame(plan,memory,policy,broker)
-        require(adapter.digest(memory)==before and checkpoint_files(checkpoint)==initial,"CHECKPOINT_MUTATED")
-        paired=adapter.run_native_pair(frame,memory,policy,plan,broker,pb_priority=PB_PROOF_MODE)
-        require(adapter.digest(memory)==before and checkpoint_files(checkpoint)==initial,"CHECKPOINT_MUTATED")
+        broker=None
+        try:
+            with adapter.measurement_phase('PREFLIGHT'):
+                plan=adapter.plan_common_frame(memory,state,policy)
+                broker=Broker(plan.urls,optional_urls=plan.optional_urls)
+            with adapter.measurement_phase('COMMON'):
+                frame=adapter.capture_common_native_frame(plan,memory,policy,broker)
+                if adapter.digest(memory)!=before or checkpoint_files(checkpoint)!=initial:raise adapter.Hold("CHECKPOINT_MUTATED")
+            with adapter.measurement_phase('B_PREFLOW'):
+                paired=adapter.run_native_pair(frame,memory,policy,plan,broker,pb_priority=PB_PROOF_MODE)
+        except adapter.ProofFailure as exc:
+            paired={'status':str(exc),'failure_phase':exc.phase}
+        finally:
+            require(adapter.digest(memory)==before and checkpoint_files(checkpoint)==initial,"CHECKPOINT_MUTATED")
         # Emit only safe aggregate result. No raw candidate/market/ledger data.
         result={'status':paired['status'],'native_admission':None,'actual_performance':'NOT_EVALUATED'}
+        if 'failure_phase' in paired:result['failure_phase']=paired['failure_phase']
+        if broker is None:
+            return {**result,'REST_attempts':{'COMMON':0,'A':0,'B':0},'real_orders':0,'persistent_mutations':0,'production':'UNCHANGED'}
         if PB_PROOF_MODE:
             a=paired.get('A') or {};b=paired.get('B') or {};ag=a.get('native_gates') or {};bg=b.get('native_gates') or {}
             result.update(A={'native_final_ranked':ag.get('native_postflow_ranked_count'),
