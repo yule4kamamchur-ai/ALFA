@@ -129,11 +129,75 @@ def ttl_reach_budget(five, side, atr_m5, now, ttl_seconds):
     return dict(status='CONDITIONAL_HISTORICAL_SCREEN',budget=budget,windows=len(excursions),window_seconds=horizon*300)
 
 
-def displaced(c,series,zones,now,*,reachability_research=None):
+def _confirmed_st_detector_level(c, raw):
+    """Exact source binding for the OFF detector-owned retest proposal.
+
+    raw must come from a fresh native entries.select replay over the frozen
+    input, never a manufactured proof flag or an arbitrary price. Prepared
+    candidates retain the detector identity, level, anchor and quote.
+    """
+    keys=('symbol','side','signal_id','signal_event_key','signal_known_ts','trigger_tf',
+          'trigger_ts','retest_level','structural_stop','reference','entry','tick','quote_ts','bid','ask')
+    if (type(raw) is not dict or c.get('v167_route')!='ST_LIMIT_RETEST' or
+            raw.get('setup')!='ST_LIMIT_RETEST' or c.get('setup')!='ST_LIMIT_RETEST' or
+            c.get('v1686_zone') is not None or raw.get('order_type')!='LIMIT' or c.get('order_type')!='LIMIT' or
+            raw.get('status')!='READY' or c.get('status')!='READY' or
+            raw.get('valid') is not True or c.get('valid') is not True or
+            raw.get('alpha_limit_strict') is not True or c.get('alpha_limit_strict') is not True or
+            raw.get('maker_pullback') is not True or c.get('maker_pullback') is not True or
+            raw.get('rejection_codes') or c.get('rejection_codes') or
+            any(k not in raw or k not in c or raw[k]!=c[k] for k in keys)):
+        return None
+    level=raw['retest_level'];known=raw['signal_known_ts'];side=raw['side'];tick=raw['tick']
+    if (type(side) is not int or side not in (-1,1) or raw['trigger_tf']!='M1' or
+            type(known) is not int or type(raw['trigger_ts']) is not int or known!=raw['trigger_ts']+60000 or
+            not all(type(v) in (int,float) and math.isfinite(v) and v>0 for v in (level,tick,raw['structural_stop'],raw['reference'])) or
+            directional_round(level,tick,-side)!=raw['entry']):
+        return None
+    return level,known
+
+
+def detector_retest_origin_proposal(sc,c,series,zones,now,*,base,consumed,spec):
+    """Detached OFF proposal: preserve a native ST_LIMIT_RETEST's own level.
+
+    Re-run existing detector validation on the exact original source frame
+    and compare the resulting raw identity to the already prepared contender.
+    Never use a reconstructed H1 frame, a different signal, or the current
+    reachability B definition. Baseline native candidates stay intact. The
+    returned extra contender has ONLY native placeholder TP; caller's
+    existing target generation and *all* downstream gates are still required.
+    No runtime/market/production callsite and no admission.
+    """
+    if len(series)<4:
+        return dict(baseline=[],baseline_reason="HOLD_NATIVE_SOURCE_UNKNOWN",additional=[],status="HOLD_NATIVE_SOURCE_UNKNOWN")
+    baseline,why=displaced(c,series,zones,now)
+    result=dict(baseline=baseline,baseline_reason=why,additional=[],status='NOT_APPLICABLE')
+    if c.get('v167_route')!='ST_LIMIT_RETEST':return result
+    hour=complete(series[3],3600000,now)
+    if not contiguous(hour,3600000,12) or not 0<=now-hour[-1].ts-3600000<3600000:
+        result['status']='HOLD_NATIVE_H1_UNKNOWN';return result
+    import mexc_entry_v1683 as detector
+    raw_rows,diagnostics=detector.select(sc,base,consumed,now,m1=series[0],m5=series[1],m15=series[2],h1=series[3],
+                                        spec=spec,defer_target=True)
+    matches=[r for r in raw_rows if r.get('setup')==detector.RETEST and r.get('signal_id')==c.get('signal_id')
+             and r.get('signal_event_key')==c.get('signal_event_key')]
+    if len(matches)!=1 or _confirmed_st_detector_level(c,matches[0]) is None:
+        result.update(status='HOLD_NATIVE_DETECTOR_NOT_CONFIRMED',detector_reason=diagnostics.get(detector.RETEST));return result
+    extra,reason=displaced(c,series,zones,now,_confirmed_detector_retest=matches[0])
+    seen={(a['entry'],a['stop']) for a in baseline}
+    result.update(additional=[a for a in extra if (a['entry'],a['stop']) not in seen],
+                  proposal_reason=reason,detector_reason=diagnostics.get(detector.RETEST),status='NATIVE_ORIGIN_CANDIDATE_ONLY')
+    if not result['additional']:result['status']='NO_DISTINCT_VALID_NATIVE_GEOMETRY'
+    return result
+
+
+def displaced(c,series,zones,now,*,reachability_research=None,_confirmed_detector_retest=None):
     """Rest behind confirmed M5 liquidity or a live OB distal edge. H1 stop
     must be beyond a confirmed, unbroken swing in the requested 1.2--3.0% band.
     No invented H1 anchor or widening just to meet a dollar risk target.
     """
+    if _confirmed_detector_retest is not None and reachability_research is not None:
+        raise ValueError('Separate origin proposal; do not alter native reachability B epoch')
     if reachability_research is not None:
         if not isinstance(reachability_research,dict):raise TypeError('research receipt required')
         reachability_research.update(status='NOT_EVALUATED',budget=None,windows=0,window_seconds=None,screened=0,native_valid_examined=0)
@@ -146,7 +210,12 @@ def displaced(c,series,zones,now,*,reachability_research=None):
     # A named SMC route must retain its own detector zone. An unrelated
     # liquidity level is not evidence for this episode.
     source=c.get('v1686_zone')
-    if source:
+    if _confirmed_detector_retest is not None:
+        detector_level=_confirmed_st_detector_level(c,_confirmed_detector_retest)
+        if source or detector_level is None:return [],'V171_DETECTOR_RETEST_PROOF_UNKNOWN'
+        level,known=detector_level
+        levels=[(level,level,known,'ORIGIN_RETEST')]
+    elif source:
         lo,hi,known=source.get('low'),source.get('high'),source.get('known')
         if not all(isinstance(v,(int,float)) and math.isfinite(v) for v in (lo,hi,known)) or lo<=0 or hi<lo or known>now or source.get('side')!=s:
             return [],'V178_INVALID_ORIGIN_ZONE'
