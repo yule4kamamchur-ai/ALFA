@@ -151,6 +151,24 @@ class NativeReplayReceiptTests(unittest.TestCase):
                     {str(i):i for i in range(r.DELTA_MAX_OPS+1)}):
             self.assertEqual(r.make_model_book_delta({},bad,'1'*40,'2'*40,**opts)['status'],'UNKNOWN')
 
+    def test_recover_original_witness_after_native_runner_move(self):
+        _,a=self.native_admission('MARKET')
+        meta={k:a[k] for k in ('identity_sha256','witness_sha256','economics','phase','expires_ts')}
+        meta['status']='DETACHED_MODEL_PLACEMENT'
+        active=self.book[p.slot('LINK_USDT')+'_active']
+        active['stop']=active['entry']+.1
+        active['tp']+=.5
+        saved=copy.deepcopy(self.book)
+        recovered=r.recover_admission(meta,self.book)
+        self.assertIsNotNone(recovered)
+        self.assertEqual(recovered['identity'],a['identity'])
+        self.assertEqual(recovered['current_model_tp'],active['tp'])
+        self.assertEqual(self.book,saved)
+        bad=copy.deepcopy(meta);bad['identity_sha256']='0'*64
+        self.assertIsNone(r.recover_admission(bad,self.book))
+        bad=copy.deepcopy(meta);bad['economics']['v168_net_tp_usd']+=1
+        self.assertIsNone(r.recover_admission(bad,self.book))
+
 
 if __name__=='__main__':
     unittest.main()

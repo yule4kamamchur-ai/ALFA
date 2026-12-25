@@ -435,3 +435,47 @@ def restore_model_book_delta(baseline_prior,record,build_sha,anchor_runtime_sha,
         return model if _ordered_hash(model)==record['model_book_sha256'] else None
     except (AttributeError,KeyError,TypeError,ValueError,OverflowError,ArithmeticError):
         return None
+
+
+def recover_admission(placement_meta,prior_book):
+    """Recover exact original native admission from a still-active prior row.
+
+    Public journal stores only the original identity/witness digest and funded
+    scalars. No invented identity from a terminal history row, no new sizing,
+    no new mark lookup. Runner's current mutable stop/TP never replaces the
+    frozen original admission geometry.
+    """
+    try:
+        if (type(placement_meta) is not dict or type(prior_book) is not dict
+                or placement_meta.get('status') not in ('DETACHED_MODEL_PLACEMENT','EXACT_ACTUAL_PAPER_PLACEMENT')
+                or type(placement_meta.get('economics')) is not dict
+                or placement_meta.get('phase') not in ('PENDING_LIMIT','OPEN')):
+            return None
+        matches=[]
+        for a in p.positions(prior_book):
+            z=a.get('sizing')
+            if (type(z) is not dict or z.get('primary_leverage_witness_sha256')!=placement_meta.get('witness_sha256')
+                or not p._valid_primary_leverage_record(a,z)):continue
+            w=z['primary_leverage_witness'];c=w['candidate']
+            ident=_id(a);ident['tp']=c['tp']
+            if not _known_id(ident) or _digest(ident)!=placement_meta.get('identity_sha256'):continue
+            eco=placement_meta['economics']
+            fields=('portfolio_reserved_risk_usd','v168_net_tp_usd','v168_net_rr_usd',
+                    'v168_reserved_margin_usd','v168_leverage','position_usdt','risk_usd','contracts','contract_size','contract_step')
+            if set(eco)!=set(fields) or any(not _num(eco[k]) or eco[k]!=z.get(k) for k in fields):continue
+            if w.get('verified_ts')!=ident['placed_ts'] or w.get('funded_economics_policy')!=p.PRIMARY_FUNDED_ECONOMICS_POLICY:continue
+            if ident['order_type']=='LIMIT':
+                expiry=placement_meta.get('expires_ts');actual=a.get('expires_ts')
+                if (type(expiry) is not int or type(actual) is not int or
+                    not ident['placed_ts']<actual<=expiry or placement_meta['phase']!='PENDING_LIMIT'):continue
+            elif placement_meta['phase']!='OPEN':continue
+            if a.get('phase') not in ('PENDING_LIMIT','OPEN'):continue
+            matches.append(dict(version=VERSION,status='NATIVE_PLACEMENT_OBSERVED',reason=None,
+                identity=ident,identity_sha256=placement_meta['identity_sha256'],witness_sha256=placement_meta['witness_sha256'],
+                economics=deepcopy(eco),expires_ts=placement_meta.get('expires_ts'),phase=placement_meta['phase'],
+                opened_ts=ident['placed_ts'] if ident['order_type']=='MARKET' else None,
+                individually_observed_gates=False,execution_confirmed=False,
+                current_model_tp=a.get('tp'),current_model_stop=a.get('stop')))
+        return matches[0] if len(matches)==1 else None
+    except (AttributeError,KeyError,TypeError,ValueError,OverflowError,ArithmeticError):
+        return None
