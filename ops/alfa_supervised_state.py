@@ -20,7 +20,7 @@ import alfa_active_lifecycle_watch as watch
 
 PROFILE="V168_PROFIT_5_7"
 KEY="alfa_supervision_transition_v1"
-IDENTITY_FIELDS=("symbol","side","trade_id","signal_id","signal_event_key","placed_ts","order_type","entry","initial_stop","sizing","alpha_profile")
+IDENTITY_FIELDS=("symbol","side","trade_id","signal_id","signal_event_key","placed_ts","order_type","entry","initial_stop","sizing","alpha_profile","risk","tick","primary_target_frozen","primary_target_origin","primary_alt_horizon_sha256","model_schema")
 STATE_FIELDS=("main_summary","main_policy","defaults","portfolio","oil_slot","cm_slot","metal_slot","closed_history","instruments","top_pick","ready_count","watch_count")
 HEX40=re.compile(r"[a-f0-9]{40}")
 HEX64=re.compile(r"[a-f0-9]{64}")
@@ -32,7 +32,7 @@ def _need(ok,reason):
 
 
 def _digest(value):
-    return sha256(json.dumps(value,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+    return sha256(json.dumps(value,ensure_ascii=False,separators=(",",":"),allow_nan=False).encode()).hexdigest()
 
 
 def _book(memory):
@@ -150,6 +150,11 @@ def _transition_rows(before,after,now):
             _need(new is None,"SUPERVISION_NEW_ADMISSION")
             continue
         allowed.update(slot+x for x in ("_active","_history","_unfilled","_daily","_prior_daily"))
+        effective=deepcopy(old)
+        if old["phase"]=="PENDING_LIMIT":
+            import mexc_profit_v168 as native
+            native.gate.cap_pending_expiry([effective],now)
+            native.cap_night_limit(effective)
         tails={}
         for suffix in ("_history","_unfilled","_prior_daily"):
             prev=before.get(slot+suffix,[]);post=after.get(slot+suffix,[])
@@ -165,12 +170,13 @@ def _transition_rows(before,after,now):
                   "SUPERVISION_ACTIVE_IDENTITY_CHANGED")
             if old["phase"]=="PENDING_LIMIT" and new["phase"]=="OPEN":
                 _need(type(new.get("opened_ts")) is int and old["placed_ts"]<new["opened_ts"]<=now and
-                      new["opened_ts"]<=old["expires_ts"],"SUPERVISION_INVALID_FILL")
+                      new["opened_ts"]<=effective["expires_ts"],"SUPERVISION_INVALID_FILL")
                 changes.append({"kind":"OPEN","symbol":old["symbol"],"event":old["signal_event_key"],"opened_ts":new["opened_ts"]})
             elif old["phase"]=="OPEN":
                 _need(old["opened_ts"]==new["opened_ts"],"SUPERVISION_OPENED_REWRITTEN")
             else:
-                _need(new.get("opened_ts") is None and new["expires_ts"]<=old["expires_ts"],"SUPERVISION_TTL_EXTENDED")
+                _need(new.get("opened_ts") is None and new["expires_ts"]<=effective["expires_ts"] and
+                      all(new.get(k)==old.get(k) for k in ("stop","tp")),"SUPERVISION_PENDING_GEOMETRY_OR_TTL_CHANGED")
         else:
             _need(len(hist)+len(canc)==1,"SUPERVISION_ACTIVE_DISAPPEARED")
             if hist:
@@ -179,7 +185,12 @@ def _transition_rows(before,after,now):
                       row.get("symbol")==old["symbol"] and row.get("side")==old["side"] and
                       type(row.get("opened_ts")) is int and type(row.get("closed_ts")) is int and
                       old["placed_ts"]<=row["opened_ts"]<=row["closed_ts"]<=now and
-                      (row["opened_ts"]==old["opened_ts"] if old["phase"]=="OPEN" else row["opened_ts"]>old["placed_ts"]),
+                      (row["opened_ts"]==old["opened_ts"] if old["phase"]=="OPEN" else old["placed_ts"]<row["opened_ts"]<=effective["expires_ts"]) and
+                      all(row.get(k)==old.get(k) for k in ("entry","model_schema")) and
+                      row.get("risk_usd")==old["sizing"].get("risk_usd") and
+                      (old.get("alpha_limit_strict") is not True or
+                       (row.get("initial_stop")==old.get("initial_stop") and
+                        all(row.get(k)==old["sizing"].get(k) for k in ("contracts","contract_size","contract_step","portfolio_reserved_risk_usd")))),
                       "SUPERVISION_INVALID_CLOSE")
                 changes.append({"kind":"CLOSE","symbol":old["symbol"],"event":old["signal_event_key"],"opened_ts":row["opened_ts"],"closed_ts":row["closed_ts"],
                     "closure_event_id":sha256(f"{row['trade_id']}:{row['closed_ts']}".encode()).hexdigest()})
@@ -187,6 +198,7 @@ def _transition_rows(before,after,now):
                 row=canc[0]
                 _need(old["phase"]=="PENDING_LIMIT" and row.get("signal_event_key")==old.get("signal_event_key") and
                       row.get("signal_id")==old.get("signal_id") and row.get("symbol")==old["symbol"] and
+                      all(row.get(k)==old.get(k) for k in ("side","entry","risk","placed_ts","model_schema")) and
                       str(row.get("reason","")).startswith("LIMIT_") and type(row.get("ts")) is int and
                       old["placed_ts"]<=row["ts"]<=now,"SUPERVISION_INVALID_CANCEL")
                 changes.append({"kind":"CANCEL","symbol":old["symbol"],"event":old["signal_event_key"],"ts":row["ts"],"reason":row["reason"]})
@@ -226,6 +238,8 @@ def _financial_summary(book,now):
     # Native session finalizer subtracts original V2 baseline including cold
     # ledger history. It does not increment a cycle or change that baseline.
     p.paper_session.present(book,summary,hist,now)
+    summary["quiet_hours_active"]=p.is_quiet_hours(now)
+    if summary["quiet_hours_active"]:summary["allow_new"]=False
     return summary
 
 

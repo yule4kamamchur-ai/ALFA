@@ -86,6 +86,11 @@ class SupervisedNativeFixture(unittest.TestCase):
 
     def test_native_pending_fill_then_stop_under_distinct_generation(self):
         before=deepcopy((self.state,self.memory,self.events))
+        original=micro._book(self.memory);bad=deepcopy(original)
+        bad[self.slot+"_active"]["stop"]-=.01
+        with self.assertRaisesRegex(ValueError,"SUPERVISION_PENDING_GEOMETRY_OR_TTL_CHANGED"):
+            micro._transition_rows(original,bad,self.now+1000)
+        self.assertNotEqual(micro._digest({"a":1,"b":2}),micro._digest({"b":2,"a":1}))
         fill=self.batch(self.state,self.memory,self.events,self.now+1000,99.98,99.99)
         self.assertEqual(fill["status"],"PREPARED",fill)
         self.assertEqual((self.state,self.memory,self.events),before)
@@ -109,6 +114,11 @@ class SupervisedNativeFixture(unittest.TestCase):
         self.assertIsNone(nb[self.slot+"_active"])
         self.assertEqual(len(nb[self.slot+"_history"]),1)
         close=nb[self.slot+"_history"][0];self.assertEqual(close["reason"],"STOP")
+        # Terminal witness must bind native original quantity, not only event identity.
+        raw_bad=deepcopy(micro._book(m));raw_bad[self.slot+"_active"]=None
+        raw_bad[self.slot+"_history"]=[dict(close,contracts=close["contracts"]+1)]
+        with self.assertRaisesRegex(ValueError,"SUPERVISION_INVALID_CLOSE"):
+            micro._transition_rows(micro._book(m),raw_bad,self.now+3000)
         self.assertEqual(close["trade_id"],a["trade_id"])
         self.assertEqual(ns["main_summary"]["trades"],1);self.assertEqual(ns["main_summary"]["free_slots"],2)
         self.assertAlmostEqual(ns["main_summary"]["balance_usdt"],100+close["net_usd"])
