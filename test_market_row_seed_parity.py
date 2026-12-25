@@ -4,6 +4,44 @@ from unittest.mock import patch
 import test_alfa_runtime as stock_fixture
 
 class RowSeedNativeParityTests(unittest.TestCase):
+    def test_static_native_last_summary_access_inventory(self):
+        # Exact current checkout, no external source. Enumerate local import
+        # closure and literal read/write sites; independent review classifies
+        # every non-store access before any model-cache projection is allowed.
+        import ast,hashlib
+        from pathlib import Path
+        root=Path(__file__).resolve().parent
+        modules={p.stem:p for p in root.glob('*.py') if not p.name.startswith('test_')}
+        pending=['mexc_profit_v168','mexc_multi_scanner','mexc_storage_v1716'];seen=set();trees={}
+        while pending:
+            name=pending.pop()
+            if name in seen or name not in modules:continue
+            seen.add(name);tree=ast.parse(modules[name].read_text());trees[name]=tree
+            for n in ast.walk(tree):
+                if isinstance(n,ast.Import):pending.extend(a.name.split('.')[0] for a in n.names)
+                elif isinstance(n,ast.ImportFrom) and n.module:pending.append(n.module.split('.')[0])
+        refs=[]
+        for name in sorted(seen):
+            tree=trees[name];parents={child:n for n in ast.walk(tree) for child in ast.iter_child_nodes(n)}
+            lines=modules[name].read_text().splitlines()
+            for n in ast.walk(tree):
+                if not isinstance(n,ast.Constant) or n.value!='last_summary':continue
+                parent=parents.get(n);ancestor=parent;owner='<module>'
+                while ancestor is not None:
+                    if isinstance(ancestor,(ast.FunctionDef,ast.AsyncFunctionDef)):
+                        owner=ancestor.name;break
+                    ancestor=parents.get(ancestor)
+                access='STORE' if isinstance(parent,ast.Subscript) and isinstance(parent.ctx,ast.Store) else 'OTHER'
+                refs.append((modules[name].name,owner,n.lineno,access,lines[n.lineno-1].strip()[:220]))
+        digest=hashlib.sha256()
+        for name in sorted(seen):
+            digest.update(name.encode()+b'\0'+hashlib.sha256(modules[name].read_bytes()).digest())
+        print('CACHE_STATIC_CLOSURE count=%d sha256=%s'%(len(seen),digest.hexdigest()))
+        for row in sorted(refs):print('CACHE_STATIC_REF',row)
+        primary=[r for r in refs if r[0]=='mexc_profit_v168.py']
+        self.assertEqual([(r[1],r[3]) for r in primary],[('_update_core','STORE')])
+        self.assertTrue(any(r[3]=='OTHER' for r in refs),'Need inventory of actual fallback/export readers; do not claim closure without it')
+
     def test_row_aliases_and_order_exact_source_seam(self):
         import inspect,textwrap
         from copy import deepcopy
@@ -128,9 +166,20 @@ class RowSeedNativeParityTests(unittest.TestCase):
             data=src['_v164_inputs']['LINK_USDT'];data['_alpha_candidates']=list(data.get('_alpha_candidates',[]))+[raw]
             reference_cache=p.dna.EvidenceCache
             reference_admission=p.dna.admission
-            results=[]
-            for engine in (baseline,optimized):
-                x=deepcopy(src); root=deepcopy(seed); ev=[]; decisions=[]
+            reference_ranked=p.admit_ranked
+            class PoisonDisplay(dict):
+                # A replaced cached summary must never be consulted in the
+                # tested direct native decision path. Trial book deepcopy
+                # preserves the trap but does not read its contents.
+                def trap(self,*args,**kwargs):raise AssertionError('STALE_DISPLAY_CACHE_READ')
+                __getitem__=get=__bool__=__len__=__contains__=__iter__=items=keys=values=trap
+                def __deepcopy__(self,memo):return self
+            results=[];ranked_outputs=[]
+            for engine,cache in ((baseline,'reference'),(optimized,'absent'),(optimized,'placeholder'),(optimized,'poison')):
+                x=deepcopy(src); root=deepcopy(seed); ev=[]; decisions=[];ranked=[]
+                if cache=='absent':root.pop('last_summary',None)
+                if cache=='placeholder':root['last_summary']=None
+                if cache=='poison':root['last_summary']=PoisonDisplay({'balance_usdt':-1e9,'open_count':999,'invalid':'STALE_DISPLAY_ONLY'})
                 def evidence_cache(history,asof):
                     ev.append(deepcopy((history,asof)))
                     return reference_cache(history,asof)
@@ -142,9 +191,15 @@ class RowSeedNativeParityTests(unittest.TestCase):
                     decisions.append(deepcopy((c.get("signal_id"),
                         c.get("signal_event_key"),c.get("symbol"),c.get("v167_route"),result)))
                     return result
+                def rank(*args,**kwargs):
+                    fields=('signal_event_key','signal_id','symbol','order_type','entry','stop','tp','rank_score','sizing')
+                    before=[{k:deepcopy(c.get(k)) for k in fields} for c in args[2]]
+                    result=reference_ranked(*args,**kwargs)
+                    after=[{k:deepcopy(c.get(k)) for k in fields} for c in result]
+                    ranked.append((before,after));return result
                 with patch.object(p,"_update_core",engine),\
                      patch.object(p.dna,"EvidenceCache",side_effect=evidence_cache),\
-                     patch.object(p.dna,"admission",side_effect=admission):
+                     patch.object(p.dna,"admission",side_effect=admission),patch.object(p,"admit_ranked",side_effect=rank):
                     out=p.update(sc,root,x,x.pop("_v164_inputs"),
                         allow_new=True,flow=x.pop("_v164_flow"))
                 self.assertEqual(out["mode"],"PAPER_SEPARATE_ACCOUNT")
@@ -160,7 +215,25 @@ class RowSeedNativeParityTests(unittest.TestCase):
                 out_bytes=sc._json_bytes(out)
                 results.append((root,out,ev,decisions,packed_bytes,out_bytes,
                                 sc._json_bytes(x)))
+                ranked_outputs.append(ranked)
             self.assertEqual(results[0],results[1])
+            # Existing display key must retain its exact insertion position:
+            # placeholder None and poisoned contents both overwrite it.
+            self.assertEqual(results[2],results[3])
+            # Absent cache creates a key at the end, a real positional
+            # difference, not a decision difference. Never claim full byte
+            # equality across absence/position change. Compare every ordered
+            # decision-state byte and regenerated summary separately.
+            left,right=results[1],results[2]
+            decision_left={k:v for k,v in left[0].items() if k!='last_summary'}
+            decision_right={k:v for k,v in right[0].items() if k!='last_summary'}
+            self.assertEqual(sc._json_bytes(decision_left),sc._json_bytes(decision_right))
+            self.assertEqual(sc._json_bytes(pack_memory({par.KEY:{'books':{p.PROFILE:decision_left}}})),
+                             sc._json_bytes(pack_memory({par.KEY:{'books':{p.PROFILE:decision_right}}})))
+            self.assertEqual((left[1],left[2],left[3],left[5],left[6]),(right[1],right[2],right[3],right[5],right[6]))
+            self.assertTrue(ranked_outputs[1],"Native rank/admission path not executed")
+            self.assertEqual(ranked_outputs[1],ranked_outputs[2]);self.assertEqual(ranked_outputs[2],ranked_outputs[3])
+            print("CACHE_NATIVE_PARITY exact_placeholder_poison_full_bytes=true absent_ordered_decision_bytes_and_summary=true active_LIMIT+V171_evidence+rank+financial=true fixture_only")
             # Healthy unseeded native parallel profiles also remain equivalent.
             parallel=[]
             for engine in (baseline,optimized):

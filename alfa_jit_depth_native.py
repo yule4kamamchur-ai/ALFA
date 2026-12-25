@@ -268,6 +268,8 @@ def _native_tape_fields(snapshot):
 def _native_depth_flow_receipt_matches(receipt,flow,symbol,actual_ms):
     """Actual native parser, exact complete depth projection and receipt clocks."""
     import mexc_microstructure_v164 as micro
+    from alfa_jit_pb_bridge import is_pb,validate_record
+    if is_pb(receipt):return validate_record(receipt,flow,symbol,actual_ms)
     try:
         if (type(receipt) is not dict or type(flow) is not dict
             or receipt.get('url')!=ORIGIN+'/api/v1/contract/depth/'+symbol+'?limit=10'
@@ -302,7 +304,12 @@ def _native_funding_witness(candidate,receipt,depth_receipt,nominal_ms,actual_ms
         if (type(p) is not dict or p.get('success') is not True or type(p.get('code')) is not int or p['code']!=0
             or type(d) is not dict or d.get('symbol')!=sym):return out
         source=d['timestamp'];recv=receipt['receive_ms'];wire=receipt['wire_ms'];queue=receipt['queue_ms']
-        next_ts=d['nextSettleTime'];cycle=d['collectCycle'];depth_wire=depth_receipt['wire_ms']
+        next_ts=d['nextSettleTime'];cycle=d['collectCycle']
+        from alfa_jit_pb_bridge import is_pb,validate_record
+        if is_pb(depth_receipt):
+            if not validate_record(depth_receipt,None,sym,depth_receipt.get('decision_ms')):return out
+            depth_wire=depth_receipt['seed_wire_ms']
+        else:depth_wire=depth_receipt['wire_ms']
         if (not all(type(x) is int and x>0 for x in (source,recv,wire,queue,next_ts,cycle,depth_wire,nominal_ms,actual_ms))
             or not 1<=cycle<=24 or not queue<=wire<=recv<=depth_wire<=actual_ms
             or not 0<source<=recv or actual_ms-source>60000 or not nominal_ms<actual_ms):return out
@@ -457,14 +464,33 @@ class FixturePrimaryContinuation:
     def checkpoint(self):
         return deepcopy(self._checkpoint)
 
-    def evaluate_priority_batch_v2(self,flow,actual_ms,*,depth_receipts=None,funding_receipts=None):
+    def evaluate_priority_batch_v2(self,flow,actual_ms,*,depth_receipts=None,funding_receipts=None,pb_sources=None):
         """Re-evaluate actual native V171, postflow and funded gates on a t1 clone.
 
         Cannot resume or create an order at t1: independent native funding,
         V171 ancestry and actual portfolio lifecycle remain unverified.
         The normal t0 continuation remains untouched.
         """
-        return self._context.run(self._preview_t1,flow,actual_ms,depth_receipts,funding_receipts)
+        if pb_sources is None:
+            return self._context.run(self._preview_t1,flow,actual_ms,depth_receipts,funding_receipts)
+        return self._context.run(self._preview_pb_t1,flow,actual_ms,depth_receipts,funding_receipts,pb_sources)
+
+    def _preview_pb_t1(self,flow,actual_ms,depth_receipts,funding_receipts,pb_sources):
+        from alfa_jit_pb_bridge import fixture_scope
+        if self._live_scope is not None:
+            raise ValueError('PB live stream acquisition not released')
+        with fixture_scope(pb_sources,depth_receipts,self._preflow[1],self._checkpoint['priority_symbols'],
+            actual_ms,self._fixture_transport) as pb:
+            mixed,receipts=pb.project(flow,depth_receipts)
+            try:
+                report=self._preview_t1(mixed,actual_ms,receipts,funding_receipts)
+                return {**report,'pb_engine_priority_count':len(pb.items),'pb_source_only_fixture':True,
+                    'actual_market_source':'NOT_EVALUATED_LIVE_PB'}
+            finally:
+                # A detached PB preview cannot later resume outside the exact
+                # source scope or reuse a superseded receipt. Full paired live
+                # lifecycle remains a separate release requirement.
+                self._prepared_t1=None;self._prepared_t1_sha=None
 
     def preview_t1(self,flow,actual_ms):
         return self.evaluate_priority_batch_v2(flow,actual_ms)
@@ -1282,8 +1308,10 @@ class _OwnedT1NativeBatch:
             'funded_sha256':_book_digest(funded),'boundary':None,'batch':self}
         create=_T1_CREATION_SCOPE.set(scope)
         try:
-            sc._advance_single_slot(k,sc._slot_group(pick['cluster']),{'instruments':[pick]},book,
-                now_ms=now,budget=cap,primary_depth_required=True,primary_depth_snapshot=native_snapshot,detached_t1=True)
+            from alfa_jit_pb_bridge import final_source_lock
+            with final_source_lock(pick['symbol'],self.depths[pick['symbol']]):
+                sc._advance_single_slot(k,sc._slot_group(pick['cluster']),{'instruments':[pick]},book,
+                    now_ms=now,budget=cap,primary_depth_required=True,primary_depth_snapshot=native_snapshot,detached_t1=True)
             self.attempt['boundary']=deepcopy(scope['boundary'])
             native_receipt=pick.get('primary_depth_admission')
             if type(native_receipt) is dict and native_receipt.get('status')!='PASS':
@@ -1332,7 +1360,7 @@ class _FinancialMechanicsSession:
         self._t1_control_proof=('MECHANICS_ONLY',actual,_book_digest(flow))
 
 
-def run_t1_native_financial_mechanics_fixture(book,candidates,flow,depths,funds,actual_ms,*,fixture_transport):
+def run_t1_native_financial_mechanics_fixture(book,candidates,flow,depths,funds,actual_ms,*,fixture_transport,pb_sources=None):
     """Explicit network-free unit fixture of shared financial order mechanics.
 
     Does not assert native V171/rank source or actual market eligibility.
@@ -1360,6 +1388,15 @@ def run_t1_native_financial_mechanics_fixture(book,candidates,flow,depths,funds,
                 or type(receipt.get('http_status')) is not int or receipt['http_status']!=200
                 or receipt.get('payload')!=json.loads(fixture_transport._json.get(receipt.get('url'),'null'))):
                 raise ValueError('Financial mechanics fixture raw source mismatch')
+    if pb_sources is not None:
+        from alfa_jit_pb_bridge import fixture_scope
+        with fixture_scope(pb_sources,depths,candidates,priority,actual_ms,fixture_transport) as pb:
+            mixed,receipts=pb.project(flow,depths)
+            return _run_financial_mechanics_owned(book,candidates,mixed,receipts,funds,actual_ms,fixture_transport,nominal,priority)
+    return _run_financial_mechanics_owned(book,candidates,flow,depths,funds,actual_ms,fixture_transport,nominal,priority)
+
+
+def _run_financial_mechanics_owned(book,candidates,flow,depths,funds,actual_ms,fixture_transport,nominal,priority):
     owned=deepcopy(book);ranks=deepcopy(candidates)
     diag={c['symbol']:{'entry_routes':{}} for c in ranks}
     session=_FinancialMechanicsSession(fixture_transport,nominal,actual_ms,priority,flow)
@@ -1440,16 +1477,23 @@ def _t1_creation_boundary(book,candidate,actual_ms,witness,native_snapshot):
     frozen=json.loads(scope['depth_receipt'])
     try:
         sym=candidate['symbol']
-        if (frozen.get('url')!=depth.BASE+sym+'?limit=10' or frozen.get('redirected') is not False
-            or type(frozen.get('attempts')) is not int or frozen['attempts']!=1
-            or type(frozen.get('http_status')) is not int or frozen['http_status']!=200
-            or frozen.get('decision_ms')!=actual_ms):
-            raise ValueError('Receipt binding')
-        from alfa_primary_depth_gate import variant_id,VERSION
-        stamp,bid,ask=depth._book(frozen['payload'],sym)
+        from alfa_jit_pb_bridge import is_pb,level_witness,SOURCE_KIND
+        from alfa_primary_depth_gate import variant_id,VERSION,SOURCE
+        if is_pb(frozen):
+            if frozen.get('decision_ms')!=actual_ms:raise ValueError('PB receipt binding')
+            stamp,bid,ask=level_witness(frozen,sym)
+            expected_source=SOURCE_KIND
+        else:
+            if (frozen.get('url')!=depth.BASE+sym+'?limit=10' or frozen.get('redirected') is not False
+                or type(frozen.get('attempts')) is not int or frozen['attempts']!=1
+                or type(frozen.get('http_status')) is not int or frozen['http_status']!=200
+                or frozen.get('decision_ms')!=actual_ms):
+                raise ValueError('Receipt binding')
+            stamp,bid,ask=depth._book(frozen['payload'],sym)
+            expected_source=SOURCE
         receive=frozen.get('receive_ms')
         if (candidate.get('primary_depth_admission') is not witness
-            or witness.get('version')!=VERSION or witness.get('status')!='PASS'
+            or witness.get('version')!=VERSION or witness.get('status')!='PASS' or witness.get('source_kind')!=expected_source
             or witness.get('variant_sha256')!=variant_id(candidate) or witness.get('nominal_ms')!=actual_ms
             or witness.get('source_ts')!=stamp or witness.get('receive_ts')!=receive
             or not _native_depth_flow_receipt_matches(frozen,native_snapshot,sym,actual_ms)
@@ -1515,9 +1559,13 @@ def evaluate_native_creation_boundary_fixture(candidate,book,actual_ms,depth_rec
         'funding_receipt':gate['funding_receipt'] if live is not None else None}
     create_token=_T1_CREATION_SCOPE.set(scope)
     try:
-        result=sc._advance_single_slot(p.slot(candidate['symbol']),sc._slot_group(candidate['cluster']),
-            {'instruments':[candidate]},book,now_ms=actual_ms,budget=cap,primary_depth_required=True,
-            primary_depth_snapshot=__import__('mexc_microstructure_v164').parse_depth(depth_receipt['payload'],depth_receipt['receive_ms']),detached_t1=True)
+        from alfa_jit_pb_bridge import is_pb,projection_for,final_source_lock
+        native_snapshot=(projection_for(depth_receipt,candidate['symbol']) if is_pb(depth_receipt)
+            else __import__('mexc_microstructure_v164').parse_depth(depth_receipt['payload'],depth_receipt['receive_ms']))
+        with final_source_lock(candidate['symbol'],depth_receipt):
+            result=sc._advance_single_slot(p.slot(candidate['symbol']),sc._slot_group(candidate['cluster']),
+                {'instruments':[candidate]},book,now_ms=actual_ms,budget=cap,primary_depth_required=True,
+                primary_depth_snapshot=native_snapshot,detached_t1=True)
         if p.positions(book) or result.get('occupied'):
             raise RuntimeError('Detached t1 incomplete witness created native reservation')
         return {'status':'HOLD_T1_NATIVE_CREATION_BOUNDARY','native_admission':None,'funded':deepcopy(funded),

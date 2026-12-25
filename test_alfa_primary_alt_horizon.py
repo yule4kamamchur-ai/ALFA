@@ -200,4 +200,123 @@ class PricePath(unittest.TestCase):
         self.assertFalse(h.live_verified(c))
         self.assertFalse(h.historical_verified(c,now+1))
 
+
+class MissingSourceProvenance(unittest.TestCase):
+    NOW=3600000*500000
+
+    def candidate(self):
+        return dict(symbol='LTC_USDT',signal_event_key='LTC_USDT:1:EVENT:42',signal_id='test-sig',
+                    side=1,entry=100.,stop=95.,risk=5.,tp=109.,order_type='MARKET',tick=.1,
+                    signal_known_ts=self.NOW-1,v167_route='ST_M15_CONTROL',target_kind='V1684_CONFIRMED_ZONE',
+                    model_schema='TEST_BASE',v168_tp_band='BASE',ask=100.1)
+
+    def bars(self,step,high):
+        from types import SimpleNamespace
+        highs=[101.,102.,103.,high,103.,102.,101.]
+        return [SimpleNamespace(ts=self.NOW-(len(highs)-i)*step,open=100.,high=v,low=99.,close=100.)
+                for i,v in enumerate(highs)]
+
+    def missing(self,x):
+        y={**x,'primary_target_origin':'ALTERNATIVE_BASE'}
+        y['primary_target_frozen']=[y[k] for k in h.FIELDS]
+        return y
+
+    def report(self,candidates,*,outcomes=None,statuses=None):
+        import alfa_target_origin_diagnostics as origin
+        return h.source_missing_report([(1,c,{}) for c in candidates],[origin.snapshot(c) for c in candidates],
+               statuses or ['NOT_ATTEMPTED_SOURCE_MISSING']*len(candidates),
+               outcomes or ['ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN']*len(candidates),self.NOW)
+
+    def test_native_producer_merge_and_source_diagnostic_is_passive(self):
+        from unittest.mock import patch
+        import mexc_potential_v1684 as p
+        c=self.candidate();before=deepcopy(c)
+        # Actual native merge representative M5=110, M15=110.2 is a
+        # different-price member, not an allowed witness for 110.
+        for tail,expected in (([], 'UNSUPPORTED_PRODUCER'),
+                              (self.bars(h.M15,110.2),'MERGED_ALLOWED_DIFFERENT_PRICE')):
+            series=([],self.bars(300000,110.),tail,[],[])
+            with self.subTest(expected=expected),h.cycle(self.NOW,[{'symbol':c['symbol'],h.READY:self.NOW-2}],True):
+                with patch.object(h,'source_trace',return_value=None):
+                    control=p.levels(c,series,self.NOW,capture_alt=True)
+                observed=p.levels(c,series,self.NOW,capture_alt=True)
+                self.assertEqual(observed,control)
+                self.assertEqual(c,before)
+                target=self.missing(next(x for x in observed if x['tp']==110.))
+                self.assertNotIn(h.SOURCE,target)
+                h.note_diagnostic(target,self.NOW,'NOT_ATTEMPTED_SOURCE_MISSING')
+                self.assertEqual(h.diagnostic_status(target,self.NOW),'NOT_ATTEMPTED_SOURCE_MISSING')
+                result=self.report([target,target])
+                self.assertEqual(result['status'],'OBSERVED')
+                self.assertEqual(result['observations'],2)
+                self.assertEqual(result['by_reason'][expected],2)
+                self.assertEqual(result['by_producer']['SWING_M5'],2)
+                self.assertEqual(result['known_unique_variants'],1)
+                self.assertEqual(result['unique_variants_by_reason'][expected],1)
+                self.assertEqual(result['by_handoff']['NOT_APPLICABLE'],2)
+                self.assertTrue(h.diagnostic_complete(self.NOW))
+                import json
+                public=json.dumps(result)
+                for secret in ('LTC_USDT','test-sig','EVENT:42','110.0'):
+                    self.assertNotIn(secret,public)
+
+    def test_exact_allowed_match_remains_native_and_not_counted_as_missing(self):
+        import mexc_potential_v1684 as p
+        c=self.candidate();series=([],self.bars(300000,110.),self.bars(h.M15,110.),[],[])
+        with h.cycle(self.NOW,[{'symbol':c['symbol'],h.READY:self.NOW-2}],True):
+            rows=p.levels(c,series,self.NOW,capture_alt=True)
+            x=self.missing(next(x for x in rows if x['tp']==110.))
+            self.assertEqual(x[h.SOURCE]['step'],h.M15)
+            self.assertEqual(self.report([x],statuses=['FRAME_UNKNOWN'])['observations'],0)
+            # Detached fault-injection only: classify exact allowed source
+            # when native handoff were lost, without mutating a real candidate.
+            lost={k:v for k,v in x.items() if k!=h.SOURCE}
+            result=self.report([lost])
+            self.assertEqual(result['by_reason']['EXACT_ALLOWED_SOURCE_PRESENT_BUT_MISSING'],1)
+            self.assertEqual(result['by_handoff']['MISSING_BEFORE_ISSUE'],1)
+            self.assertIn(h.SOURCE,x)
+
+    def test_bounded_unknown_and_handoff_classification_does_not_change_horizon(self):
+        from unittest.mock import patch
+        c=self.missing(self.candidate())
+        for merged,forwarded,phase in ((False,False,'MISSING_AT_MERGE'),(True,False,'MISSING_AT_FORWARD')):
+            with h.cycle(self.NOW,[{'symbol':c['symbol'],h.READY:self.NOW-2}],True):
+                trace=h.source_trace(self.NOW);raw=(10.,h.M15,True)
+                h.source_raw(trace,raw,'SWING',h.M15)
+                m={h.SOURCE:{}} if merged else {}
+                h.source_merge(trace,m,raw,new=True,exact=True)
+                h.source_target(trace,m,{**c,**({h.SOURCE:{}} if forwarded else {})},self.NOW)
+                report=self.report([c])
+                self.assertEqual(report['by_handoff'][phase],1)
+                self.assertNotIn(h.SOURCE,c)
+        with h.cycle(self.NOW,[{'symbol':c['symbol'],h.READY:self.NOW-2}],True):
+            h.note_diagnostic(c,self.NOW,'NOT_ATTEMPTED_SOURCE_MISSING')
+            self.assertEqual(h.diagnostic_status(c,self.NOW),'NOT_ATTEMPTED_SOURCE_MISSING')
+            self.assertEqual(self.report([c])['by_reason']['UNKNOWN'],1)
+            trace=h.source_trace(self.NOW)
+            with patch.object(h,'MAX_DIAGNOSTIC_ROWS',0):
+                h.source_raw(trace,(10.,h.M15,True),'SWING',h.M15)
+            self.assertTrue(trace['failed'])
+            self.assertTrue(h.diagnostic_complete(self.NOW))
+            # Outside the original scope no report masquerades as observed.
+        self.assertEqual(self.report([c])['status'],'INCOMPLETE')
+
+    def test_ordinary_cycle_audit_joins_native_stable_variant_and_refusal(self):
+        import mexc_potential_v1684 as p
+        from alfa_decision_audit import CycleAudit
+        c=self.candidate();series=([],self.bars(300000,110.),[],[],[])
+        with h.cycle(self.NOW,[{'symbol':c['symbol'],h.READY:self.NOW-2}],True):
+            targets=p.levels(c,series,self.NOW,capture_alt=True)
+            x=self.missing(next(x for x in targets if x['tp']==110.))
+            h.note_diagnostic(x,self.NOW,'NOT_ATTEMPTED_SOURCE_MISSING')
+            audit=CycleAudit(self.NOW,origin_diagnostics=True)
+            audit.target(1,x,{'reason':'ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN'})
+            report=audit.finish({},[],[],[],[],[])['alt_origin_audit']
+            self.assertEqual(report['status'],'OBSERVED')
+            self.assertEqual(report['base_horizon_refused_status']['NOT_ATTEMPTED_SOURCE_MISSING'],1)
+            r=report['base_source_missing_provenance']
+            self.assertEqual(r['observations'],1)
+            self.assertEqual(r['by_reason']['UNSUPPORTED_PRODUCER'],1)
+            self.assertEqual(r['known_unique_variants'],1)
+
 if __name__=='__main__':unittest.main()

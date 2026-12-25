@@ -8,7 +8,7 @@ import hashlib
 import json
 import math
 
-from mexc_microstructure_v164 import REST_DEPTH_LAYOUT
+from mexc_microstructure_v164 import REST_DEPTH_LAYOUT,PB_DEPTH_LAYOUT
 MAX_AGE_MS=2000
 VERSION='ALFA_PRIMARY_FINAL_DEPTH_2000_V1'
 UNKNOWN='ALFA_PRIMARY_DEPTH_UNKNOWN'
@@ -43,6 +43,9 @@ def check(candidate,snapshot,nominal_ms,actual_ms):
     if vid is None or type(snapshot) is not dict:return out
     if type(nominal_ms) is not int or type(actual_ms) is not int or not 0<nominal_ms<=actual_ms:return out
     out['checked_ms']=actual_ms
+    if snapshot.get('depth_layout')==PB_DEPTH_LAYOUT:
+        from alfa_jit_pb_bridge import final_gate
+        return final_gate(candidate,snapshot,nominal_ms,actual_ms,out)
     ts=snapshot.get('depth_ts');rcv=snapshot.get('depth_received_ts')
     bid=snapshot.get('best_bid');ask=snapshot.get('best_ask')
     if (type(ts) is not int or type(rcv) is not int or not 0<ts<=rcv<=nominal_ms<=actual_ms
@@ -74,7 +77,9 @@ def report(eligible,selected):
     rows.sort(key=lambda r:r.get('attempt_ordinal') if type(r.get('attempt_ordinal')) is int else 10**9)
     prioritized=[r for r in rows if r['selected']]+[r for r in rows if not r['selected']]
     missing_selected=sum(not isinstance(c.get('primary_depth_admission'),dict) or c['primary_depth_admission'].get('status')!='PASS' for c in selected)
-    return dict(version=VERSION,threshold_ms=MAX_AGE_MS,source_kind=SOURCE,
+    kinds={r.get('source_kind',SOURCE) for r in rows}
+    source_kind=SOURCE if not any(k!=SOURCE for k in kinds) else next(iter(kinds)) if len(kinds)==1 else 'MIXED_SOURCE'
+    return dict(version=VERSION,threshold_ms=MAX_AGE_MS,source_kind=source_kind,
                 status='OBSERVED' if len(rows)<=MAX_RECORDS and not unknown_identity and not missing_selected else 'INCOMPLETE',
                 attempts=len(rows),counts=counts,unknown_identity=unknown_identity,selected_without_pass=missing_selected,
                 omitted=max(0,len(rows)-MAX_RECORDS),records=prioritized[:MAX_RECORDS])

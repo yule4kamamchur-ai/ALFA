@@ -215,6 +215,9 @@ class CycleAudit:
             trade_count_missing_reasons=dict(self.trade_count_missing_reasons),
             executable_size_status='NOT_COLLECTED_AS_EXECUTABLE_SIZE',
             observer_errors=self.errors)
+        if self.target_origins is not None and result.get('alt_origin_audit',{}).get('status')=='OBSERVED':
+            result['alt_origin_audit']['base_source_missing_provenance']=horizon_diag.source_missing_report(
+                self.targets,self.target_origins,self.target_horizons,origin_reasons,self.now)
         if self.market_diagnostics_requested:
             report=self._market('report')
             if report is None:report={'version':market_diag.CYCLE_VERSION,'status':'INCOMPLETE'}

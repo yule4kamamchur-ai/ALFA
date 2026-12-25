@@ -263,7 +263,10 @@ class NativeDepthJITTests(unittest.TestCase):
     def test_existing_preferred_market_with_native_venue_witness(self):
         self._seeded_native_fixture(True)
 
-    def _seeded_native_fixture(self,complete_preferred):
+    def test_existing_preferred_market_pb_native_t1_recheck(self):
+        self._seeded_native_fixture(True,pb_source=True)
+
+    def _seeded_native_fixture(self,complete_preferred,pb_source=False):
         # Existing PR84 nonempty native MARKET fixture or existing preferred SMC
         # MARKET + existing successful native venue witness inputs. No gate is mocked to
         # pass; each native function executes once at its normal algorithm stage.
@@ -298,6 +301,9 @@ class NativeDepthJITTests(unittest.TestCase):
                 if '/depth/' in url:
                     row.update(success=True,code=0);row['data']['version']=1
                     if complete_preferred and '/depth/SOL_USDT' in url:row['data']['asks'][0][0]=100.0
+                    if pb_source and '/depth/SOL_USDT' in url:
+                        from test_native_jit_pb_bridge import seed_payload
+                        row=seed_payload('SOL_USDT',99.99,100.,.01,now)
                 if complete_preferred and urlsplit(url).path.endswith('/detail'):
                     row['data']=[{**venue,'priceUnit':.01} if x['symbol']=='SOL_USDT' else x for x in row['data']]
                 if complete_preferred and urlsplit(url).path.endswith('/ticker'):
@@ -393,7 +399,18 @@ class NativeDepthJITTests(unittest.TestCase):
                             # Isolate the t1 observer receipts from the t0 parity trace.
                             before_dna=len(dna_rows);before_evidence=len(evidence)
                             with patch('time.time_ns',return_value=(now+100)*1000000):
-                                preview=continuation.evaluate_priority_batch_v2(flow,now+100,depth_receipts=receipts)
+                                if pb_source:
+                                    from test_native_jit_pb_bridge import source_pair
+                                    raw_seed=receipts[sym]
+                                    raw_seed.update(redirected=False,attempts=1,http_status=200,queue_ms=now-2,wire_ms=now-1)
+                                    candidate=continuation._preflow[1][0]
+                                    pb=source_pair(candidate,raw_seed,now+100)
+                                    preview=continuation.evaluate_priority_batch_v2(flow,now+100,depth_receipts=receipts,pb_sources={sym:pb})
+                                    self.assertEqual(preview['pb_engine_priority_count'],1)
+                                    self.assertEqual(preview['actual_market_source'],'NOT_EVALUATED_LIVE_PB')
+                                    self.assertIsNone(continuation._prepared_t1)
+                                else:
+                                    preview=continuation.evaluate_priority_batch_v2(flow,now+100,depth_receipts=receipts)
                                 self.assertEqual(preview['status'],'HOLD_T1_NATIVE_FILTERS_ONLY')
                                 self.assertEqual(preview['stage_counts']['preflow'],1)
                                 self.assertEqual(preview['stage_counts']['after_V171'],1)
