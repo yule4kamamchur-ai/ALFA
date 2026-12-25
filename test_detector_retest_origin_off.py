@@ -141,7 +141,8 @@ class DetectorRetestOriginOff(unittest.TestCase):
             rs=[dict(t=b.ts//1000,o=b.open,h=b.high,l=b.low,c=b.close,v=b.volume) for b in bars]
             base[key]=rs;base.setdefault('_potential_series',{})[tf]=rs
         state['instruments']=[base]
-        state['_v164_inputs']['SUI_USDT']['_alpha_candidates']=[]
+        # Use the same frozen prepared input, not the stock fixture's old tick/quote overlay.
+        state['_v164_inputs']['SUI_USDT']={**copy.deepcopy(base),'_alpha_candidates':[]}
         seed=dict(_v168_asof=NOW,_v167_slots=[p.slot(s) for s in p.universe.ACTIVE_SYMBOLS])
         native_displaced=dna.displaced;native_targets=p.potential_targets
         seen=[];target_calls=[]
@@ -163,7 +164,7 @@ class DetectorRetestOriginOff(unittest.TestCase):
                 out=p.update(sc,b,x,x.pop('_v164_inputs'),allow_new=True,flow=x.pop('_v164_flow'))
             results.append((b,out))
         self.assertEqual(len(calls),before_calls)  # no external market fetch
-        self.assertTrue(seen);self.assertTrue(any(v['additional'] for v in seen),seen)
+        self.assertTrue(seen,[v[1].get('v168',{}).get('SUI_USDT',{}).get('entry_routes') for v in results]);self.assertTrue(any(v['additional'] for v in seen),seen)
         self.assertTrue(any(e==.5947 for e,_ in target_calls),target_calls)
         # The actual native update owns every downstream decision; we don't
         # turn the synthetic candidate into an actual PAPER outcome.
