@@ -1611,6 +1611,22 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
         return _update(sc,book,state,inputs,transfers,allow_new,manual_requests,flow)
 
 def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None):
+    # Ordinary PAPER consumes the same native body synchronously, never stages.
+    runner=_update_core(sc,book,state,inputs,transfers,allow_new,manual_requests,flow)
+    try:
+        next(runner)
+    except StopIteration as done:
+        return done.value
+    finally:
+        runner.close()
+    raise RuntimeError('Ordinary primary cycle must not yield')
+
+
+def _update_core(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None,*,staged_fixture=False):
+    if staged_fixture:
+        from alfa_jit_depth_native import _staged_fixture_allowed
+        if not _staged_fixture_allowed(state.get('updated_ts')):
+            raise ValueError('Native primary staging requires the detached fixture scope')
     private_policy=independent_shadow.current_policy()
     if private_policy is None:independent_shadow.observe_feed(sc,book,state,inputs,flow)
     elif manual_requests:raise ValueError('Manual requests forbidden in independent Shadow')
@@ -1643,8 +1659,15 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     for active in existing:
         cap_night_limit(active)
     # v17.6: fresh public order-flow snapshots (spread / book / trade imbalance), same freshness rule as the research flow.
-    flow_snaps={sym:flow_fresh((flow or {}).get(sym),now) for sym in data}
-    gate.observe(book,flow_snaps,now)
+    if staged_fixture:
+        # Only preserve the native insertion position; actual flow observations
+        # are applied once immediately before their first consumer.
+        book.setdefault(gate.KEY,{})
+        flow_snaps=None
+        staged_audit_symbols=[]
+    else:
+        flow_snaps={sym:flow_fresh((flow or {}).get(sym),now) for sym in data}
+        gate.observe(book,flow_snaps,now)
     selected_manual,manual_results=manual.prepare_requests(book,manual_requests,now,positions(book),rows(book,'_history')) if manual_requests else ({},{})
     # Advance OPENs before PENDING_LIMIT, regardless of symbol order.
     for sym in sorted(data,key=lambda sym:bool((book.get(slot(sym)+'_active') or {}).get('phase')=='PENDING_LIMIT')):
@@ -1734,7 +1757,9 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     dna_cache=dna.EvidenceCache(evidence_history,now) if dna.enabled() else None
     for sym,(base,raw,m1,m5,m15,h1,h4) in data.items():
         series=(m1,m5,m15,h1,h4)
-        audit.symbol(sym,base,series,flow_snaps[sym])
+        if staged_fixture:
+            staged_audit_symbols.append((sym,{k:base.get(k) for k in ('quote_ts','bid','ask','quote_valid')},series))
+        else:audit.symbol(sym,base,series,flow_snaps[sym])
         event_index=None
         d=diag[sym]=dict(disposition='WATCH',candidates=0,rejections=[],target_options=[],entry_routes={},detected=0)
         # Observe each symbol even while new entries are disabled; stale data
@@ -1965,6 +1990,25 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
             if _sym in diag:
                 _rj=diag[_sym].setdefault('rejections',[])
                 if 'QUIET_HOURS_00_07' not in _rj:_rj.append('QUIET_HOURS_00_07')
+    if staged_fixture:
+        # Actual native management, evidence, candidate construction and funded
+        # previews ran ONCE on a detached clone. Preserve these local objects.
+        # This is a PRE-FLOW pool, not final admission or live timing evidence.
+        fields=('symbol','signal_event_key','signal_id','side','entry','stop','tp','order_type','v167_route','model_schema')
+        ranked=ranked_candidates(eligible)
+        priority=[]
+        for pick in ranked:
+            if pick['symbol'] not in priority:priority.append(pick['symbol'])
+            if len(priority)==2:break
+        funded_fields=('contracts','portfolio_reserved_risk_usd','v168_net_tp_usd','v168_net_rr_usd','v168_leverage','v168_reserved_margin_usd')
+        checkpoint={'stage':'NATIVE_PRE_FLOW_FIXED_FIXTURE','nominal_ms':now,'eligible':[[pick.get(k) for k in fields] for pick in ranked],
+                    'funded_previews':[{k:(pick.get('sizing') or {}).get(k) for k in funded_fields} for pick in ranked],
+                    'priority_symbols':priority,'final_eligible':None,'actual_decision_clock':'NOT_EVALUATED'}
+        flow=yield checkpoint
+        flow_snaps={sym:flow_fresh((flow or {}).get(sym),now) for sym in data}
+        gate.observe(book,flow_snaps,now)
+        for sym,public_base,series in staged_audit_symbols:
+            audit.symbol(sym,public_base,series,flow_snaps[sym])
     audit_available=list(eligible);audit_after_gate=list(eligible)
     # v17.6: signal freshness + order-flow veto, main account only. Shadow probes keep the unfiltered candidates.
     if eligible:

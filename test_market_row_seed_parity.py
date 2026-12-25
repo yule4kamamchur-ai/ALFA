@@ -8,7 +8,7 @@ class RowSeedNativeParityTests(unittest.TestCase):
         import inspect,textwrap
         from copy import deepcopy
         import mexc_profit_v168 as p
-        source=inspect.getsource(p._update)
+        source=inspect.getsource(p._update_core)
         start=source.index('    row_keys=(')
         end=source.index('        data[sym]=',start)
         code=textwrap.dedent(source[start:end]+'        result.append((base,raw.get(\'_alpha_candidates\',[])))\n')
@@ -47,15 +47,15 @@ class RowSeedNativeParityTests(unittest.TestCase):
         # Exact, source-bound reference inversion: ONLY skip placeholders and
         # reproduce prior whole-row copy; everything else is today's main,
         # including admitted MARKET/LIMIT and all existing diagnostic hooks.
-        source=inspect.getsource(p._update)
+        source=inspect.getsource(p._update_core)
         old_token="row_seed={k:(None if k in row_keys else v) for k,v in row.items()}"
         self.assertEqual(source.count(old_token),1,
                          "Native optimization must have one exact reversible seam")
         baseline_namespace=dict(vars(p))
         exec(compile(source.replace(old_token,"row_seed=row",1),
-                     inspect.getsourcefile(p._update), "exec"),baseline_namespace)
-        baseline=baseline_namespace["_update"]
-        optimized=p._update
+                     inspect.getsourcefile(p._update_core), "exec"),baseline_namespace)
+        baseline=baseline_namespace["_update_core"]
+        optimized=p._update_core
         calls=[]; lock=Lock()
         def fetch(url):
             with lock: calls.append(url)
@@ -142,7 +142,7 @@ class RowSeedNativeParityTests(unittest.TestCase):
                     decisions.append(deepcopy((c.get("signal_id"),
                         c.get("signal_event_key"),c.get("symbol"),c.get("v167_route"),result)))
                     return result
-                with patch.object(p,"_update",engine),\
+                with patch.object(p,"_update_core",engine),\
                      patch.object(p.dna,"EvidenceCache",side_effect=evidence_cache),\
                      patch.object(p.dna,"admission",side_effect=admission):
                     out=p.update(sc,root,x,x.pop("_v164_inputs"),
@@ -165,7 +165,7 @@ class RowSeedNativeParityTests(unittest.TestCase):
             parallel=[]
             for engine in (baseline,optimized):
                 x=deepcopy(stock);root={}
-                with patch.object(p,'_update',engine):
+                with patch.object(p,'_update_core',engine):
                     out=par.update(sc,root,x,x.pop('_v164_inputs'),x.pop('_v164_flow'),
                         allow_new=True,primary_profit=True,allow_new_primary=True)
                 self.assertFalse(any(r.get('mode')=='ERROR' for r in out['accounts'].values()))

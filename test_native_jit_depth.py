@@ -215,8 +215,8 @@ class NativeDepthJITTests(unittest.TestCase):
                 data=state['_v164_inputs'][raw_symbol];data['_alpha_candidates']=list(data.get('_alpha_candidates',[]))+[raw]
                 bases.append(state)
             self.assertEqual(bases[0],bases[1])
-            for state in bases:
-                x=deepcopy(state);book=deepcopy(helper.book);trace={};audits=[];dna_rows=[];funded=[];cats=[];liqs=[];evidence=[]
+            for arm,state in enumerate(bases):
+                x=deepcopy(state);book=deepcopy(helper.book);trace={};audits=[];dna_rows=[];funded=[];cats=[];liqs=[];evidence=[];checkpoint=None
                 def identity(pool):
                     return [tuple(c.get(k) for k in ('symbol','signal_event_key','signal_id','side','entry','stop','tp','order_type','v167_route','model_schema')) for c in pool]
                 def observe_gate(name,fn):
@@ -252,8 +252,24 @@ class NativeDepthJITTests(unittest.TestCase):
                 def observe_audit(*args,**kwargs):
                     obj=real_audit(*args,**kwargs);audits.append(obj);return obj
                 with patch.object(p.gate,'filter_pool',side_effect=observe_gate('V176',p.gate.filter_pool)), patch.object(p.v175,'filter_pool',side_effect=observe_gate('BTC',p.v175.filter_pool)), patch.object(p.alt_trend_pilot,'filter_pool',side_effect=observe_gate('ALT_PILOT',p.alt_trend_pilot.filter_pool)), patch.object(p,'weak_route_paper_pool',side_effect=observe_gate('WEAK',p.weak_route_paper_pool)), patch.object(p,'admit_ranked',side_effect=observe_admit), patch.object(p.dna,'admission',side_effect=observe_dna), patch.object(p,'size',side_effect=observe_size), patch.object(p,'_cat_a_admit_check',side_effect=observe_cat), patch.object(p.liquidation,'verify',side_effect=observe_liq), patch.object(p.dna,'EvidenceCache',side_effect=observe_cache),patch.object(p,'CycleAudit',side_effect=observe_audit):
-                    out=p.update(sc,book,x,x.pop('_v164_inputs'),allow_new=True,flow=x.pop('_v164_flow'))
+                    inputs=x.pop('_v164_inputs');flow=x.pop('_v164_flow')
+                    if complete_preferred and arm==1:
+                        before=deepcopy((book,x,inputs,flow))
+                        with native.open_primary_fixture(sc,book,x,inputs,fixture_transport=frozen,allow_new=True) as continuation:
+                            checkpoint=continuation.checkpoint()
+                            self.assertEqual(checkpoint['stage'],'NATIVE_PRE_FLOW_FIXED_FIXTURE')
+                            self.assertIsNone(checkpoint['final_eligible'])
+                            self.assertEqual(checkpoint['priority_symbols'],['SOL_USDT'])
+                            self.assertEqual(len(checkpoint['eligible']),1)
+                            staged_book,out,staged_state=continuation.resume(flow)
+                            with self.assertRaises(ValueError):continuation.resume(flow)
+                        self.assertEqual((book,x,inputs,flow),before)
+                        book,x=staged_book,staged_state
+                    else:out=p.update(sc,book,x,inputs,allow_new=True,flow=flow)
                 self.assertEqual(out['mode'],'PAPER_SEPARATE_ACCOUNT')
+                if checkpoint is not None:
+                    self.assertEqual([tuple(v) for v in checkpoint['eligible']],trace['V176'][0])
+                    print('NATIVE_RESUMABLE_CHECKPOINT',{'stage':checkpoint['stage'],'preflow':len(checkpoint['eligible']),'priority':checkpoint['priority_symbols'],'final_eligible':checkpoint['final_eligible']})
                 self.assertTrue(dna_rows,'named actual native V171 decision required')
                 self.assertTrue(evidence and any(h.get('signal_event_key')==witness['signal_event_key'] for rows,asof in evidence for h in rows))
                 target_rows=[(identity([c])[0],o.get('reason'),o.get('final_admission_status'),o.get('final_admission_reason')) for a in audits for _,c,o in a.targets if c.get('signal_id')=='FIXTURE_READY_MARKET']

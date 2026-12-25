@@ -9,6 +9,9 @@ import math
 import json
 import hashlib
 import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import deepcopy
 import time
 from mexc_direction import signal_event_key
 from alfa_jit_depth_off import _book
@@ -234,3 +237,79 @@ def inspect_predepth(frame):
     return {'status':'HOLD_NATIVE_PREFLOW_CONTINUATION','frame_sha256':frame.sha256,
             'raw_precursor':raw,'priority_symbols':[],'final_eligible':None,'blockers':blockers,
             'active_slots':len(active),'active_probes':len(probes),'active_pairs':len(pairs)}
+
+
+_PRIMARY_FIXTURE_SCOPE=ContextVar('alfa_native_primary_fixture_stage',default=None)
+
+
+def _staged_fixture_allowed(nominal_ms):
+    return _PRIMARY_FIXTURE_SCOPE.get()==nominal_ms and type(nominal_ms) is int and time.time_ns()//1000000==nominal_ms
+
+
+class FixturePrimaryContinuation:
+    """One suspended actual native primary body on an owned detached clone."""
+    def __init__(self,runner,book,state,checkpoint):
+        self._runner=runner
+        self._book=book
+        self._state=state
+        self._checkpoint=deepcopy(checkpoint)
+        self._done=False
+
+    def checkpoint(self):
+        return deepcopy(self._checkpoint)
+
+    def resume(self,flow):
+        if self._done:
+            raise ValueError('Native primary stage already consumed')
+        self._done=True
+        now=self._checkpoint['nominal_ms']
+        symbols={r.get('symbol') for r in self._state.get('instruments',())}
+        try:
+            if not _staged_fixture_allowed(now) or type(flow) is not dict or set(flow)!=symbols:
+                raise ValueError('Native primary fixture needs exact complete flow roster')
+            for snap in flow.values():
+                if (type(snap) is not dict or type(snap.get('depth_ts')) is not int or type(snap.get('depth_received_ts')) is not int
+                    or not 0<snap['depth_ts']<=snap['depth_received_ts']<=now):
+                    raise ValueError('Native fixture depth clock unavailable or future')
+            try:self._runner.send(deepcopy(flow))
+            except StopIteration as done:
+                return self._book,done.value,self._state
+            raise RuntimeError('Native primary fixture unexpectedly yielded twice')
+        finally:self._runner.close()
+
+    def close(self):
+        self._done=True
+        self._runner.close()
+
+
+@contextmanager
+def open_primary_fixture(sc,book,state,inputs,transfers=(),*,fixture_transport,allow_new=True):
+    """Actual native resumable primary stage, only at a known fixture clock.
+
+    Caller must provide independently prepared control transfer inputs; this is
+    not a production or live adapter. Active management/evidence/candidates
+    run exactly once on a cloned book. No private observers or external writes.
+    """
+    import mexc_profit_v168 as p
+    import alfa_decision_audit as da
+    nominal=state.get('updated_ts')
+    if (type(fixture_transport) is not FrozenFixtureTransport or type(nominal) is not int
+        or nominal!=time.time_ns()//1000000 or (state.get('health') or {}).get('source')!='WORKER_OR_LOCAL'
+        or not p._primary_budget_enabled() or p.independent_shadow._FEED.get() is not None
+        or p.candidate_v2.enabled() or p.market_receipts.current() is not None
+        or da._PRIVATE.get() is not None or _PRIMARY_FIXTURE_SCOPE.get() is not None):
+        raise ValueError('Native primary staging is restricted to a private-observers-OFF frozen fixture')
+    if {r.get('symbol') for r in state.get('instruments',())}!=set(p.universe.ACTIVE_SYMBOLS):
+        raise ValueError('Native primary staged fixture requires the full active roster')
+    b=deepcopy(book);x=deepcopy(state);raw=deepcopy(inputs);transfer_copy=deepcopy(transfers)
+    token=_PRIMARY_FIXTURE_SCOPE.set(nominal)
+    try:
+        with p.alt_horizon.cycle(nominal,x['instruments'],p._primary_budget_enabled()):
+            runner=p._update_core(sc,b,x,raw,transfer_copy,allow_new,(),{},staged_fixture=True)
+            try:
+                cp=next(runner)
+                session=FixturePrimaryContinuation(runner,b,x,cp)
+                try:yield session
+                finally:session.close()
+            finally:runner.close()
+    finally:_PRIMARY_FIXTURE_SCOPE.reset(token)
