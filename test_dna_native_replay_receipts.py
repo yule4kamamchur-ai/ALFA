@@ -196,6 +196,56 @@ class NativeReplayReceiptTests(unittest.TestCase):
         result=r.make_model_book_delta(base,malformed,'1'*40,'2'*40,**opts)
         self.assertEqual(result['privacy_diagnostic']['kind'],'DISPLAY_MARKET_COUNTER_SCHEMA')
 
+    def test_funded_preview_joint_legacy_and_strict_public_delta(self):
+        from alfa_market_diagnostics import MarketCycle,PREVIEW_JOINT_VERSION
+        cycle=MarketCycle(self.now)
+        candidate={'symbol':'SOL_USDT','side':1,'signal_event_key':'SOL_USDT:1:EVENT:9',
+            'order_type':'MARKET','entry':100.,'stop':98.,'tp':104.,
+            'signal_id':'fixture','v167_route':'SMC_ORDER_BLOCK','model_schema':'fixture'}
+        cycle.target(0,candidate,{'reference_money_ok':True,'money_ok':True},
+            'ALFA_WEAK_ROUTE_PAPER_V1',[set()]*6,{},[])
+        groups=cycle.report()['by_raw_and_target_order']
+        def root(g):return {'last_summary':{'decision_audit':{'market_limit_funnel':{'by_raw_and_target_order':g}}}}
+        model=root(groups)
+        legacy=copy.deepcopy(groups)
+        for g in legacy.values():g.pop('funded_preview_pass_joint')
+        base=root(legacy);opts=dict(source_frame_sha256='a'*64,nominal_asof=self.now)
+        delta=r.make_model_book_delta(base,model,'1'*40,'2'*40,**opts)
+        self.assertEqual(delta['status'],'READY_EXACT_MODEL_DELTA')
+        self.assertEqual(r.restore_model_book_delta(base,delta,'1'*40,'2'*40,**opts),model)
+        self.assertTrue(all(r._market_count_bucket(g) for g in legacy.values()))
+        for order in ('MARKET','LIMIT','UNKNOWN'):
+            for bad in (
+                {'version':'OTHER'},
+                {'observations':True},
+                {'expected_funded_preview_pass':99},
+                {'unknown_reason_observations':1},
+                {'status':'UNKNOWN_REASON_PRESENT'},
+                {'status':'UNSUPPORTED'},
+                {'status':'OBSERVED','by_stage_and_reason':{'PRE_FINAL_NOT_ELIGIBLE':{'PRIVATE_SIGNAL_123':1}}},
+                {'by_stage_and_reason':{'UNKNOWN_STAGE':{'ALFA_WEAK_ROUTE_PAPER_V1':1}}},
+                {'by_stage_and_reason':{'PRE_FINAL_NOT_ELIGIBLE':{'UNKNOWN_REASON':{'raw':1}}}},
+                {'by_stage_and_reason':{'PRE_FINAL_NOT_ELIGIBLE':{'ALFA_WEAK_ROUTE_PAPER_V1':0}}},
+                {'by_stage_and_reason':{'PRE_FINAL_NOT_ELIGIBLE':{'ALFA_PRIMARY_GROSS_RR_LT_2_00':1}}},
+                {'extra':1},
+            ):
+                malformed=copy.deepcopy(model)
+                joint=malformed['last_summary']['decision_audit']['market_limit_funnel']['by_raw_and_target_order'][order]['funded_preview_pass_joint']
+                joint.update(bad)
+                fail=r.make_model_book_delta(base,malformed,'1'*40,'2'*40,**opts)
+                self.assertEqual(fail['reason'],'DELTA_RAW_SOURCE_SHAPE')
+                self.assertEqual(fail['privacy_diagnostic']['kind'],'DISPLAY_MARKET_COUNTER_SCHEMA')
+                self.assertNotIn('PRIVATE_SIGNAL',str(fail['privacy_diagnostic']))
+        for alias in ('funded_preview_pass_joint','fundedPreviewPassJoint'):
+            forged=copy.deepcopy(model)
+            forged['last_summary']['unrelated']={alias:copy.deepcopy(groups['MARKET']['funded_preview_pass_joint'])}
+            fail=r.make_model_book_delta(base,forged,'1'*40,'2'*40,**opts)
+            self.assertEqual(fail['reason'],'DELTA_RAW_SOURCE_SHAPE')
+            self.assertEqual(fail['privacy_diagnostic']['kind'],'DISPLAY_MARKET_COUNTER_SCHEMA')
+            with self.assertRaises(r._PrivacyShape):
+                r._check_path(['last_summary','unrelated',alias,'status'])
+        self.assertEqual(groups['MARKET']['funded_preview_pass_joint']['version'],PREVIEW_JOINT_VERSION)
+
     def test_compact_verified_native_receipt_rows_and_operation_overflow(self):
         from alfa_native_dna_ab_receipts import NativeABReceipts
         import test_native_dna_ab_receipts as rf
@@ -265,6 +315,48 @@ class NativeReplayReceiptTests(unittest.TestCase):
         self.assertEqual(delta['status'],'READY_EXACT_MODEL_DELTA')
         self.assertEqual(delta['op_count'],3);self.assertEqual(measure['compacted_display_rows'],3)
         self.assertEqual(r.restore_model_book_delta(a,delta,'1'*40,'2'*40,**opts),b)
+
+    def test_explicit_v2_cache_placeholder_projection_caps_and_privacy(self):
+        # Controlled generated display-only overflow, not the lost live third
+        # source. Every native noncache key remains exact and order-sensitive.
+        def summary(n):return dict(mode='PAPER_SEPARATE_ACCOUNT',strategy_version='V1712_TWO_RISK_SLOTS',
+            asof_ts=self.now,counter_fixture={f'COUNT_{i}':i+n for i in range(320)})
+        a={'cycles':1,'last_summary':summary(0),'consumed_signals':{}}
+        b={'cycles':2,'last_summary':summary(1),'consumed_signals':{}}
+        opts=dict(source_frame_sha256='a'*64,nominal_asof=self.now)
+        old=r.make_model_book_delta(a,b,'1'*40,'2'*40,**opts)
+        self.assertEqual(old['reason'],'DELTA_OP_CAP')
+        self.assertEqual(old['operation_diagnostic']['histogram'],{'DISPLAY_OTHER':320,'NATIVE_OTHER':1})
+        self.assertFalse(old['operation_diagnostic']['prefix_only'])
+        measure={}
+        v2=r.make_model_book_delta(a,b,'1'*40,'2'*40,cache_contract=r.PROJECTED_CACHE_CONTRACT,operation_measure=measure,**opts)
+        self.assertEqual(v2['status'],r.PROJECTED_READY)
+        self.assertEqual(v2['op_count'],1);self.assertEqual(measure['histogram'],{'NATIVE_OTHER':1})
+        self.assertEqual(v2['baseline_cache']['position'],1);self.assertEqual(v2['model_cache']['position'],1)
+        self.assertEqual(v2['baseline_cache']['summary_sha256'],r._ordered_hash(a['last_summary']))
+        self.assertEqual(v2['model_cache']['summary_sha256'],r._ordered_hash(b['last_summary']))
+        self.assertNotIn('COUNT_319',str(v2));self.assertIsNone(r.restore_model_book_delta(a,v2,'1'*40,'2'*40,**opts))
+        want,proof=r._project_regenerated_display(b,self.now)
+        got=r.restore_model_book_delta(a,v2,'1'*40,'2'*40,cache_contract=r.PROJECTED_CACHE_CONTRACT,**opts)
+        self.assertEqual(r._json_bytes(got),r._json_bytes(want))
+        self.assertIsNone(got['last_summary']);self.assertEqual(list(got).index('last_summary'),1)
+        # Baseline actual full summary proof must independently match.
+        wrong=copy.deepcopy(a);wrong['last_summary']['counter_fixture']['COUNT_0']=-1
+        self.assertIsNone(r.restore_model_book_delta(wrong,v2,'1'*40,'2'*40,cache_contract=r.PROJECTED_CACHE_CONTRACT,**opts))
+        wrong_order={'last_summary':a['last_summary'],'cycles':1,'consumed_signals':{}}
+        self.assertIsNone(r.restore_model_book_delta(wrong_order,v2,'1'*40,'2'*40,cache_contract=r.PROJECTED_CACHE_CONTRACT,**opts))
+        forged=copy.deepcopy(v2);forged['model_cache']['position']=0
+        forged['delta_sha256']=r._ordered_hash({k:v for k,v in forged.items() if k!='delta_sha256'})
+        self.assertIsNone(r.restore_model_book_delta(a,forged,'1'*40,'2'*40,cache_contract=r.PROJECTED_CACHE_CONTRACT,**opts))
+        forbidden=copy.deepcopy(b);forbidden['v168_probes']={'x':{'closed_m15':[[1,2,3,4,5]]}}
+        self.assertEqual(r.make_model_book_delta(a,forbidden,'1'*40,'2'*40,cache_contract=r.PROJECTED_CACHE_CONTRACT,**opts)['reason'],'DELTA_FORBIDDEN_PATH')
+        overflow=copy.deepcopy(b);overflow['consumed_signals']={str(i):i for i in range(300)}
+        o=r.make_model_book_delta(a,overflow,'1'*40,'2'*40,cache_contract=r.PROJECTED_CACHE_CONTRACT,**opts)
+        self.assertEqual(o['reason'],'DELTA_OP_CAP');self.assertGreaterEqual(o['operation_diagnostic']['observed_operations'],257)
+        self.assertEqual(r.DELTA_MAX_OPS,256);self.assertEqual(r.DELTA_MAX_BYTES,65536)
+        invalid=copy.deepcopy(b);invalid['last_summary']['mode']='ERROR'
+        self.assertEqual(r.make_model_book_delta(a,invalid,'1'*40,'2'*40,cache_contract=r.PROJECTED_CACHE_CONTRACT,**opts)['reason'],'DELTA_CACHE_PROOF_UNKNOWN')
+        print("CACHE_V2_CONTROLLED_GENERATED exact_v1_ops=321 v2_ops=1 full_other_state_order=true unchanged_caps=true; not live failed source")
 
     def test_nested_native_alt_proof_raw_source_privacy(self):
         opts=dict(source_frame_sha256='a'*64,nominal_asof=self.now)

@@ -247,6 +247,12 @@ def terminal_receipt(admission,book,asof):
 
 # ---------------------------------------------------------------- bounded B continuation
 DELTA_VERSION='ALFA_DNA_NATIVE_MODEL_BOOK_DELTA_V1'
+# Prototype only. No runtime caller selects this contract; no existing epoch
+# can use it implicitly. A future independently authorized prospect may.
+PROJECTED_DELTA_VERSION='ALFA_DNA_NATIVE_MODEL_DECISION_STATE_DELTA_V2'
+PROJECTED_CACHE_CONTRACT='NATIVE_V168_REGENERATED_LAST_SUMMARY_PLACEHOLDER_V1'
+PROJECTED_HASH_SCOPE='ORDERED_NATIVE_DECISION_STATE_WITH_SAME_POSITION_SUMMARY_PLACEHOLDER'
+PROJECTED_READY='READY_EXACT_DECISION_STATE_DELTA'
 DELTA_MAX_OPS=256
 DELTA_MAX_BYTES=65536
 DELTA_MAX_VALUE_BYTES=16384
@@ -256,7 +262,8 @@ _DELTA_FORBIDDEN=frozenset(('authorization','api_key','api_secret','private_key'
     'raw_market','prepared_input','market_receipts','execution_payload','closed_m1','closed_m5','closed_m15','closed_h1','closed_h4',
     'closed_bars','_v164_inputs','_v164_flow','orderbook','order_book','trade_tape','raw_trades','raw_depth','raw_orderbook'))
 _DELTA_SAFE_REASONS=frozenset(('DELTA_FORBIDDEN_PATH','DELTA_RAW_SOURCE_SHAPE','DELTA_VALUE_CAP','DELTA_VALUE_DEPTH','DELTA_VALUE_SHAPE',
-    'DELTA_OP_CAP','DELTA_BYTE_CAP','DELTA_PATH','DELTA_PATH_DEPTH','DELTA_RESTORE_MISMATCH','DELTA_SCOPE_UNKNOWN','BOOK_SHAPE'))
+    'DELTA_OP_CAP','DELTA_BYTE_CAP','DELTA_PATH','DELTA_PATH_DEPTH','DELTA_RESTORE_MISMATCH','DELTA_SCOPE_UNKNOWN','BOOK_SHAPE',
+    'DELTA_CACHE_CONTRACT_UNKNOWN','DELTA_CACHE_PROOF_UNKNOWN'))
 _DELTA_RAW_ALIASES=frozenset(('closedbars','closedcandles','closedohlc','closedohlcv','marketdata','rawdata','rawsource',
     'preparedinput','executionpayload','marketreceipts','sourceframe','inputframe','rawframe','v164inputs','v164flow',
     'orderbook','orderbookdepth','orderbookbids','orderbookasks','depthlevels','depthbids','depthasks','bids','asks',
@@ -423,13 +430,56 @@ _MARKET_COUNT_SCALARS=frozenset(('raw_observations','raw_known_unique_events','r
     'target_known_unique_variants','target_unknown_variant_observations'))
 _MARKET_COUNT_MAPS=frozenset(('raw_outcomes','dna_variant_observations','dna_market_absence_reasons',
     'target_from_raw_order','funded_preview','stages','outcomes','final_rejection_reasons','native_selected_receipts'))
+_PREVIEW_JOINT_KEY='funded_preview_pass_joint'
+def _market_preview_joint(group):
+    # Only the producer's fixed aggregate schema, never arbitrary identifiers
+    # or nested records. It is optional for older exact runtime snapshots.
+    from alfa_market_diagnostics import PREVIEW_JOINT_VERSION, PREVIEW_JOINT_REASONS, PREVIEW_JOINT_STAGES
+    j=group.get(_PREVIEW_JOINT_KEY)
+    if type(j) is not dict or set(j)!={'version','status','observations','expected_funded_preview_pass','unknown_reason_observations','by_stage_and_reason'}:
+        return False
+    if j['version']!=PREVIEW_JOINT_VERSION or j['status'] not in ('OBSERVED','UNKNOWN_REASON_PRESENT','INCOMPLETE'):
+        return False
+    if not all(type(j[k]) is int and j[k]>=0 for k in ('observations','expected_funded_preview_pass','unknown_reason_observations')):
+        return False
+    by=j['by_stage_and_reason']
+    if type(by) is not dict or not set(by)<=set(PREVIEW_JOINT_STAGES):
+        return False
+    total=unknown=0
+    reasons={}
+    for stage,counts in by.items():
+        if (type(counts) is not dict or not counts or not set(counts)<=PREVIEW_JOINT_REASONS|{'UNKNOWN_REASON'}
+            or not all(type(n) is int and n>0 for n in counts.values())):
+            return False
+        n=sum(counts.values())
+        if n>group['stages'].get(stage,0):return False
+        total+=n;unknown+=counts.get('UNKNOWN_REASON',0)
+        for reason,count in counts.items():
+            if reason!='UNKNOWN_REASON':reasons[reason]=reasons.get(reason,0)+count
+    # Exact native outcome marginals precede this joint count. Legacy marginal
+    # overflow is bounded by __OTHER__, never used to infer a known label.
+    missing=0
+    for reason,count in reasons.items():
+        if reason in group['outcomes']:
+            if count>group['outcomes'][reason]:return False
+        else:missing+=count
+    if missing>group['outcomes'].get('__OTHER__',0):return False
+    expected=group['funded_preview'].get('FUNDED_PREVIEW_PASS',0)
+    if (total!=j['observations'] or expected!=j['expected_funded_preview_pass'] or unknown!=j['unknown_reason_observations']
+        or not 0<=total<=expected<=group['target_observations']):
+        return False
+    if j['status']=='INCOMPLETE':return True
+    return total==expected and j['status']==('UNKNOWN_REASON_PRESENT' if unknown else 'OBSERVED')
+
 def _market_count_bucket(v):
     import re
-    return (type(v) is dict and set(v)==_MARKET_COUNT_SCALARS|_MARKET_COUNT_MAPS
+    fields=_MARKET_COUNT_SCALARS|_MARKET_COUNT_MAPS
+    return (type(v) is dict and set(v) in (fields,fields|{_PREVIEW_JOINT_KEY})
         and all(type(v[k]) is int and v[k]>=0 for k in _MARKET_COUNT_SCALARS)
         and all(type(v[k]) is dict and len(v[k])<=64 and all(type(n) is int and n>=0
             and type(s) is str and re.fullmatch(r'[A-Z0-9_]{1,128}',s)
-            for s,n in v[k].items()) for k in _MARKET_COUNT_MAPS))
+            for s,n in v[k].items()) for k in _MARKET_COUNT_MAPS)
+        and (_PREVIEW_JOINT_KEY not in v or _market_preview_joint(v)))
 
 class _PrivacyShape(ValueError):
     def __init__(self,kind,path):
@@ -443,10 +493,19 @@ class _PrivacyShape(ValueError):
 
 def _validate_market_summary(book):
     node=book
-    for key in _MARKET_COUNT_PATH:
+    for key in _MARKET_GROUP_PATH:
         if type(node) is not dict or key not in node:return
         node=node[key]
-    if not _market_count_bucket(node):raise _PrivacyShape('DISPLAY_MARKET_COUNTER_SCHEMA',_MARKET_COUNT_PATH)
+    if type(node) is not dict:return
+    # Retain legacy strict MARKET check. Validate optional new joint in every
+    # producer order group, including LIMIT and UNKNOWN which were not raw
+    # container exceptions before.
+    for order in ('MARKET','LIMIT','UNKNOWN'):
+        if order not in node:continue
+        group=node[order]
+        if order=='MARKET' or (type(group) is dict and _PREVIEW_JOINT_KEY in group):
+            if not _market_count_bucket(group):
+                raise _PrivacyShape('DISPLAY_MARKET_COUNTER_SCHEMA',_MARKET_GROUP_PATH+(order,))
 
 def _check_path(path):
     if type(path) is not list or not path or len(path)>DELTA_MAX_DEPTH:
@@ -458,6 +517,8 @@ def _check_path(path):
             if k<0:raise ValueError('DELTA_PATH')
         else:
             _check_key(k)
+            if _normalized_key(k)==_normalized_key(_PREVIEW_JOINT_KEY) and (k!=_PREVIEW_JOINT_KEY or not _is_market_group_path(path[:i])):
+                raise _PrivacyShape('DISPLAY_MARKET_COUNTER_SCHEMA',path[:i+1])
             if i<len(path)-1 and _normalized_key(k) in ('trades','deals','depth','book','tape','volumelevels','pricelevels','market'):
                 if tuple(path[:i+1])!=_MARKET_COUNT_PATH:raise _PrivacyShape('RAW_CONTAINER_PATH',path[:i+1])
 
@@ -479,6 +540,8 @@ def _check_value(value,path=()):
                 raise _PrivacyShape('RAW_TRADE_DICT',where)
             for k,x in v.items():
                 _check_key(k)
+                if _normalized_key(k)==_normalized_key(_PREVIEW_JOINT_KEY) and (k!=_PREVIEW_JOINT_KEY or not _is_market_group_path(where)):
+                    raise _PrivacyShape('DISPLAY_MARKET_COUNTER_SCHEMA',tuple(where)+(k,))
                 if _normalized_key(k) in ('trades','deals','depth','book','tape','volumelevels','pricelevels','market') and type(x) in (dict,list):
                     if tuple(where)+(k,)!=_MARKET_COUNT_PATH or not _market_count_bucket(x):
                         raise _PrivacyShape('RAW_CONTAINER_VALUE',tuple(where)+(k,))
@@ -501,18 +564,50 @@ def _same(a,b):
     return a==b
 
 
-def make_model_book_delta(baseline_after,model_after,build_sha,anchor_runtime_sha,*,source_frame_sha256,nominal_asof,operation_measure=None):
+def _project_regenerated_display(book,nominal_asof):
+    """Prototype projection of one exact regenerated cache value, not its key.
+
+    Input is the full actual native successful after-book. Keep every native
+    position, ledger/evidence/archive field, root key order and numeric type.
+    Cache full digest is immutable proof only, not a promised reconstruction.
+    No raw summary or rows are serialized in the model delta.
+    """
+    model=_normalized_book(book)
+    summary=model.get('last_summary')
+    # Successful native p.update always writes a complete dictionary. An
+    # absent or already projected cache is NOT a new native after-summary.
+    if (type(summary) is not dict or 'last_summary' not in model
+        or summary.get('mode')!='PAPER_SEPARATE_ACCOUNT' or summary.get('strategy_version')!='V1712_TWO_RISK_SLOTS'
+        or type(summary.get('asof_ts')) is not int or summary['asof_ts']!=nominal_asof):
+        raise ValueError('DELTA_CACHE_PROOF_UNKNOWN')
+    cache=dict(field='last_summary',position=list(model).index('last_summary'),summary_sha256=_ordered_hash(summary))
+    model['last_summary']=None
+    return model,cache
+
+def _valid_cache_proof(proof):
+    return (type(proof) is dict and set(proof)=={'field','position','summary_sha256'}
+        and proof['field']=='last_summary' and type(proof['position']) is int and proof['position']>=0
+        and type(proof['summary_sha256']) is str and len(proof['summary_sha256'])==64
+        and all(x in '0123456789abcdef' for x in proof['summary_sha256']))
+
+def make_model_book_delta(baseline_after,model_after,build_sha,anchor_runtime_sha,*,source_frame_sha256,nominal_asof,operation_measure=None,cache_contract=None):
     """Bounded deterministic continuation; never a standalone order model.
 
     Call after both actual native detached updates on the same sealed source.
     Store the result only outside the primary book. No frame/book dump,
     truncated operation list, root replacement, or assumed next-state hash.
     """
-    unknown=dict(version=DELTA_VERSION,status=UNKNOWN,reason='DELTA_SOURCE_IDENTITY_UNKNOWN')
+    projected=cache_contract==PROJECTED_CACHE_CONTRACT
+    unknown=dict(version=PROJECTED_DELTA_VERSION if projected else DELTA_VERSION,status=UNKNOWN,reason='DELTA_SOURCE_IDENTITY_UNKNOWN')
+    if cache_contract is not None and not projected:return {**unknown,'reason':'DELTA_CACHE_CONTRACT_UNKNOWN'}
     if not (_sha40(build_sha) and _sha40(anchor_runtime_sha) and type(source_frame_sha256) is str and len(source_frame_sha256)==64
             and all(c in '0123456789abcdef' for c in source_frame_sha256) and type(nominal_asof) is int and nominal_asof>0):return unknown
     try:
-        a=_normalized_book(baseline_after);b=_normalized_book(model_after)
+        if projected:
+            a,ac=_project_regenerated_display(baseline_after,nominal_asof)
+            b,bc=_project_regenerated_display(model_after,nominal_asof)
+        else:
+            a=_normalized_book(baseline_after);b=_normalized_book(model_after)
         _validate_market_summary(a);_validate_market_summary(b)
         ops=[]
         op_classes={}
@@ -536,6 +631,7 @@ def make_model_book_delta(baseline_after,model_after,build_sha,anchor_runtime_sh
             if cap_class is not None:
                 count_budget();return  # count only; retain/export no extra values
             if op!='dict_order' or path:_check_path(path)
+            if projected and path and path[0]=='last_summary':raise ValueError('DELTA_CACHE_PROOF_UNKNOWN')
             if len(ops)>=DELTA_MAX_OPS:
                 cap_class=cls;count_deadline=time.perf_counter_ns()+100_000_000
                 return
@@ -581,14 +677,17 @@ def make_model_book_delta(baseline_after,model_after,build_sha,anchor_runtime_sh
         count_complete=True
         if cap_class is not None:raise ValueError('DELTA_OP_CAP')
         if type(operation_measure) is dict:operation_measure.update(op_diagnostic())
-        body=dict(version=DELTA_VERSION,status='READY_EXACT_MODEL_DELTA',
+        body=dict(version=PROJECTED_DELTA_VERSION if projected else DELTA_VERSION,status=PROJECTED_READY if projected else 'READY_EXACT_MODEL_DELTA',
                   build_sha=build_sha,anchor_runtime_sha=anchor_runtime_sha,source_frame_sha256=source_frame_sha256,nominal_asof=nominal_asof,
                   baseline_book_sha256=_ordered_hash(a),model_book_sha256=_ordered_hash(b),
                   op_count=len(ops),ops=ops)
+        if projected:body.update(cache_contract=PROJECTED_CACHE_CONTRACT,hash_scope=PROJECTED_HASH_SCOPE,
+            baseline_cache=ac,model_cache=bc)
         result={**body,'delta_sha256':_ordered_hash(body)}
         if len(_json_bytes(result))>DELTA_MAX_BYTES:raise ValueError('DELTA_BYTE_CAP')
         # Never publish a delta which cannot reproduce the complete exact B.
-        check=restore_model_book_delta(a,result,build_sha,anchor_runtime_sha,source_frame_sha256=source_frame_sha256,nominal_asof=nominal_asof)
+        check=restore_model_book_delta(baseline_after if projected else a,result,build_sha,anchor_runtime_sha,
+            source_frame_sha256=source_frame_sha256,nominal_asof=nominal_asof,cache_contract=cache_contract)
         if check is None or _ordered_hash(check)!=body['model_book_sha256']:
             raise ValueError('DELTA_RESTORE_MISMATCH')
         return result
@@ -599,12 +698,17 @@ def make_model_book_delta(baseline_after,model_after,build_sha,anchor_runtime_sh
             **({'operation_diagnostic':op_diagnostic()} if reason=='DELTA_OP_CAP' else {})}
 
 
-def restore_model_book_delta(baseline_prior,record,build_sha,anchor_runtime_sha,*,source_frame_sha256,nominal_asof):
-    """Return an owned exact B book, or None. No fallback to baseline."""
+def restore_model_book_delta(baseline_prior,record,build_sha,anchor_runtime_sha,*,source_frame_sha256,nominal_asof,cache_contract=None):
+    """Return an owned exact V1 B book or explicit V2 decision-state only.
+    V2 is not a reconstructed full display cache. No fallback to baseline.
+    """
     try:
         keys={'version','status','build_sha','anchor_runtime_sha','source_frame_sha256','nominal_asof','baseline_book_sha256','model_book_sha256','op_count','ops','delta_sha256'}
-        if (type(record) is not dict or set(record)!=keys or record['version']!=DELTA_VERSION
-            or record['status']!='READY_EXACT_MODEL_DELTA' or not _sha40(build_sha) or not _sha40(anchor_runtime_sha)
+        projected=cache_contract==PROJECTED_CACHE_CONTRACT
+        if cache_contract is not None and not projected:return None
+        if projected:keys|={'cache_contract','hash_scope','baseline_cache','model_cache'}
+        if (type(record) is not dict or set(record)!=keys or record['version']!=(PROJECTED_DELTA_VERSION if projected else DELTA_VERSION)
+            or record['status']!=(PROJECTED_READY if projected else 'READY_EXACT_MODEL_DELTA') or not _sha40(build_sha) or not _sha40(anchor_runtime_sha)
             or record['build_sha']!=build_sha or record['anchor_runtime_sha']!=anchor_runtime_sha
             or type(source_frame_sha256) is not str or len(source_frame_sha256)!=64 or not all(c in '0123456789abcdef' for c in source_frame_sha256)
             or type(nominal_asof) is not int or nominal_asof<=0 or record['source_frame_sha256']!=source_frame_sha256 or record['nominal_asof']!=nominal_asof
@@ -613,7 +717,12 @@ def restore_model_book_delta(baseline_prior,record,build_sha,anchor_runtime_sha,
             return None
         body={k:v for k,v in record.items() if k!='delta_sha256'}
         if _ordered_hash(body)!=record['delta_sha256']:return None
-        model=_normalized_book(baseline_prior)
+        if projected:
+            if (record.get('cache_contract')!=PROJECTED_CACHE_CONTRACT or record.get('hash_scope')!=PROJECTED_HASH_SCOPE
+                or not _valid_cache_proof(record.get('baseline_cache')) or not _valid_cache_proof(record.get('model_cache'))):return None
+            model,actual_cache=_project_regenerated_display(baseline_prior,nominal_asof)
+            if actual_cache!=record['baseline_cache']:return None
+        else:model=_normalized_book(baseline_prior)
         _validate_market_summary(model)
         if _ordered_hash(model)!=record['baseline_book_sha256']:return None
         def child(parent,key):
@@ -624,6 +733,7 @@ def restore_model_book_delta(baseline_prior,record,build_sha,anchor_runtime_sha,
             if type(op) is not dict:raise ValueError('DELTA_OP')
             path=op.get('path');kind=op.get('op')
             if kind!='dict_order' or path!=[]:_check_path(path)
+            if projected and path and path[0]=='last_summary':raise ValueError('DELTA_CACHE_PROOF_UNKNOWN')
             if kind=='set' and _is_market_group_path(path) and not _market_count_bucket(op.get('value')):raise ValueError('DELTA_DISPLAY_COMPACT_SCHEMA')
             if kind=='set' and _is_receipt_row_path(path) and not _native_receipt_row(op.get('value')):raise ValueError('DELTA_DISPLAY_COMPACT_SCHEMA')
             if kind=='dict_order':
@@ -663,6 +773,8 @@ def restore_model_book_delta(baseline_prior,record,build_sha,anchor_runtime_sha,
                 del node[key]
             else:raise ValueError('DELTA_OP')
         _validate_market_summary(model)
+        if projected and ('last_summary' not in model or model['last_summary'] is not None
+                or list(model).index('last_summary')!=record['model_cache']['position']):return None
         return model if _ordered_hash(model)==record['model_book_sha256'] else None
     except (AttributeError,KeyError,TypeError,ValueError,OverflowError,ArithmeticError):
         return None

@@ -200,12 +200,95 @@ def detector_retest_origin_proposal(sc,c,series,zones,now,*,base,consumed,spec):
     return result
 
 
-def displaced(c,series,zones,now,*,reachability_research=None,_confirmed_detector_retest=None):
+_SMC_DETECTOR_PROXIMAL_SCOPE=ContextVar('SMC_DETECTOR_PROXIMAL_SCOPE',default=None)
+
+
+def _confirmed_smc_proximal(c,raw):
+    """Bind only a native detector's own proximal LIMIT, not a fitted price."""
+    keys=('symbol','side','signal_id','signal_event_key','signal_known_ts','trigger_tf',
+          'trigger_ts','retest_level','structural_stop','reference','entry','tick','quote_ts','bid','ask','v1686_zone')
+    name=c.get('v167_route')
+    if (type(raw) is not dict or name not in ('SMC_ORDER_BLOCK','SMC_ACCUMULATION') or
+            raw.get('setup')!=name or c.get('setup')!=name or any(k not in raw or k not in c or raw[k]!=c[k] for k in keys)):
+        return None
+    for row in (raw,c):
+        if (row.get('order_type')!='LIMIT' or row.get('status')!='READY' or row.get('valid') is not True or
+                row.get('alpha_limit_strict') is not True or row.get('maker_pullback') is not True or row.get('rejection_codes')):
+            return None
+    z=raw['v1686_zone'];side=raw['side'];tick=raw['tick'];known=raw['signal_known_ts']
+    if type(z) is not dict or type(side) is not int or side not in (-1,1) or z.get('side')!=side or 'SMC_'+str(z.get('kind'))!=name:
+        return None
+    lo,hi,zone_known=z.get('low'),z.get('high'),z.get('known')
+    if (not all(type(v) in (int,float) and math.isfinite(v) and v>0 for v in (lo,hi,tick,raw['reference'],raw['structural_stop'])) or
+            lo>=hi or type(zone_known) is not int or type(known) is not int or zone_known>known or
+            raw['trigger_tf'] not in ('M1','M5') or type(raw['trigger_ts']) is not int or
+            known!=raw['trigger_ts']+({'M1':60000,'M5':300000}[raw['trigger_tf']])):
+        return None
+    proximal=hi if side==1 else lo;distal=lo if side==1 else hi
+    if raw.get('retest_level')!=proximal or raw['structural_stop']!=distal:
+        return None  # overextended midpoint is not the detector's proximal.
+    e=directional_round(proximal,tick,-side);old=directional_round(distal,tick,-side)
+    if raw.get('v177_two_step_limit') is True:
+        for k in ('v177_two_step_limit','v177_limit_stage','v177_distal_entry','v177_prox_entry'):
+            if raw.get(k)!=c.get(k):return None
+        if (raw.get('v177_limit_stage')!='DISTAL' or raw.get('v177_distal_entry')!=old or
+                raw.get('v177_prox_entry')!=e or raw['entry']!=old):
+            return None
+    elif raw['entry']!=e or c.get('v177_two_step_limit') is True:
+        return None
+    return proximal,known
+
+
+def detector_smc_origin_proposal(sc,c,series,zones,now,*,base,consumed,spec):
+    """Detached OFF: add the detector-owned proximal only from exact same inputs.
+
+    Recreate native zones and local detector context; require exact original
+    source and raw/prepared identity. Never use the generic OB of another
+    episode or invent an earlier quote. The extra contender has a native
+    placeholder target only; downstream native target search and all gates
+    remain mandatory. Never combines with reachability B.
+    """
+    if len(series)<5:
+        return dict(baseline=[],baseline_reason='HOLD_NATIVE_SOURCE_UNKNOWN',additional=[],status='HOLD_NATIVE_SOURCE_UNKNOWN')
+    baseline,why=displaced(c,series,zones,now)
+    result=dict(baseline=baseline,baseline_reason=why,additional=[],status='NOT_APPLICABLE')
+    if c.get('v167_route') not in ('SMC_ORDER_BLOCK','SMC_ACCUMULATION'):return result
+    hour=complete(series[3],3600000,now)
+    if not contiguous(hour,3600000,12) or not 0<=now-hour[-1].ts-3600000<3600000:
+        result['status']='HOLD_NATIVE_H1_UNKNOWN';return result
+    import mexc_smc_v1686 as detector
+    import mexc_early_v1687 as early
+    try:
+        replay_zones=detector.structure_map(series,now,float(base['tick']),symbol=base['symbol'])
+        if replay_zones!=zones:
+            result['status']='HOLD_NATIVE_ZONE_SOURCE_UNKNOWN';return result
+        _,_,local=early.select(sc,base,consumed,now,m1=series[0],m5=series[1],m15=series[2],h1=series[3],spec=spec)
+        rows,diagnostics=detector.select(sc,base,series,spec,now,consumed,replay_zones,local=local)
+    except (KeyError,ValueError,TypeError,AttributeError,IndexError,OverflowError):
+        result['status']='HOLD_NATIVE_SOURCE_UNKNOWN';return result
+    matches=[r for r in rows if r.get('setup')==c.get('v167_route') and r.get('signal_id')==c.get('signal_id')
+             and r.get('signal_event_key')==c.get('signal_event_key')]
+    if len(matches)!=1 or _confirmed_smc_proximal(c,matches[0]) is None:
+        result.update(status='HOLD_NATIVE_DETECTOR_NOT_CONFIRMED',detector_reason=diagnostics.get(c.get('v167_route')));return result
+    token=object()
+    scope=_SMC_DETECTOR_PROXIMAL_SCOPE.set((token,c,now,matches[0]))
+    try:
+        extra,reason=displaced(c,series,zones,now,_confirmed_smc_origin=token)
+    finally:
+        _SMC_DETECTOR_PROXIMAL_SCOPE.reset(scope)
+    seen={(a['entry'],a['stop']) for a in baseline}
+    result.update(additional=[a for a in extra if (a['entry'],a['stop']) not in seen],
+                  proposal_reason=reason,detector_reason=diagnostics.get(c.get('v167_route')),status='NATIVE_ORIGIN_CANDIDATE_ONLY')
+    if not result['additional']:result['status']='NO_DISTINCT_VALID_NATIVE_GEOMETRY'
+    return result
+
+
+def displaced(c,series,zones,now,*,reachability_research=None,_confirmed_detector_retest=None,_confirmed_smc_origin=None):
     """Rest behind confirmed M5 liquidity or a live OB distal edge. H1 stop
     must be beyond a confirmed, unbroken swing in the requested 1.2--3.0% band.
     No invented H1 anchor or widening just to meet a dollar risk target.
     """
-    if _confirmed_detector_retest is not None and reachability_research is not None:
+    if ((_confirmed_detector_retest is not None or _confirmed_smc_origin is not None) and reachability_research is not None) or (_confirmed_detector_retest is not None and _confirmed_smc_origin is not None):
         raise ValueError('Separate origin proposal; do not alter native reachability B epoch')
     if reachability_research is not None:
         if not isinstance(reachability_research,dict):raise TypeError('research receipt required')
@@ -227,12 +310,23 @@ def displaced(c,series,zones,now,*,reachability_research=None,_confirmed_detecto
         if source or detector_level is None:return [],'V171_DETECTOR_RETEST_PROOF_UNKNOWN'
         level,known=detector_level
         levels=[(level,level,known,'ORIGIN_RETEST')]
+    elif _confirmed_smc_origin is not None and not source:
+        return [],'V171_DETECTOR_SMC_PROOF_UNKNOWN'
     elif source:
         lo,hi,known=source.get('low'),source.get('high'),source.get('known')
         if not all(isinstance(v,(int,float)) and math.isfinite(v) for v in (lo,hi,known)) or lo<=0 or hi<lo or known>now or source.get('side')!=s:
             return [],'V178_INVALID_ORIGIN_ZONE'
         distal=lo if s==1 else hi
-        levels=[(distal,distal,known,'ORIGIN_DISTAL'),((lo+hi)/2,distal,known,'ORIGIN_MID')]
+        if _confirmed_smc_origin is not None:
+            proof=_SMC_DETECTOR_PROXIMAL_SCOPE.get()
+            if proof is None or proof[0] is not _confirmed_smc_origin or proof[1] is not c or proof[2]!=now:
+                return [],'V171_DETECTOR_SMC_PROOF_UNKNOWN'
+            detector_level=_confirmed_smc_proximal(c,proof[3])
+            if detector_level is None:return [],'V171_DETECTOR_SMC_PROOF_UNKNOWN'
+            level,detector_known=detector_level
+            levels=[(level,level,detector_known,'ORIGIN_PROXIMAL')]
+        else:
+            levels=[(distal,distal,known,'ORIGIN_DISTAL'),((lo+hi)/2,distal,known,'ORIGIN_MID')]
     elif str(c.get('v167_route','')).startswith('R24_') or c.get('v167_route') in ('RETEST_12','MEMORY_RETEST'):
         # A confirmed retest retains its detector level, not an OB from a
         # different event. The detector anchor also constrains the new stop.

@@ -354,6 +354,102 @@ def active_epoch_rows(previous):
     boundary=_epoch_boundary(marker,rows,(previous or {}).get('continuity_privacy_diagnostic'),(previous or {}).get('continuity_cap_diagnostic'))
     return rows[boundary:]
 
+# Retain the actual bounded cause of every ordinary failed model delta.
+# Previous code persisted only reason, losing the count/shape receipt when
+# the ephemeral raw source was erased.
+FAILURE_VERSION='ALFA_NATIVE_DNA_AB_MODEL_FAILURE_V1'
+FAILURE_MAX_RECEIPTS=8
+FAILURE_CLASSES=frozenset(('NATIVE_ROOT_ORDER','DISPLAY_MARKET_COUNTERS','DISPLAY_NATIVE_RECEIPTS','DISPLAY_OTHER',
+    'NATIVE_PROBES','NATIVE_PAIRS','NATIVE_ACTIVE','NATIVE_LEDGER','NATIVE_OTHER'))
+FAILURE_REASONS=frozenset(('DELTA_RAW_SOURCE_SHAPE','DELTA_FORBIDDEN_PATH','DELTA_VALUE_CAP','DELTA_VALUE_DEPTH',
+    'DELTA_VALUE_SHAPE','DELTA_OP_CAP','DELTA_BYTE_CAP','DELTA_PATH','DELTA_PATH_DEPTH','DELTA_RESTORE_MISMATCH',
+    'DELTA_SCOPE_UNKNOWN','BOOK_SHAPE','DELTA_SOURCE_IDENTITY_UNKNOWN','DELTA_SOURCE_OR_CAP_UNKNOWN','MODEL_DELTA_MISSING'))
+FAILURE_PRIVACY_CLASSES=frozenset(('DISPLAY_MARKET_COUNTER','OTHER_REVIEWED_SLOT','_v167_slots','_v168_asof','admissions',
+    'archived','archived_last_closed_ts','cat_a_counts','cat_a_cycle','cat_a_rejections','consumed_signals','cycles',
+    'last_run_ts','last_summary','mdd','peak','started_ts','v168_probe_history','v168_probe_seen','v168_probe_unfilled',
+    'v168_probes','v168_quota_cancelled_total','v1712_restore_cancelled','v1718_archived_asset_stats','v178_pairs',
+    'v176_gate','v175_pressure','v172_capital','v179_contexts','v180_rehabilitation'))
+FAILURE_PRIVACY_KINDS=frozenset(('RAW_CONTAINER_PATH','RAW_CONTAINER_VALUE','RAW_OHLC_DICT','RAW_TRADE_DICT',
+    'RAW_TIMESTAMP_PRICE_TUPLE','DISPLAY_MARKET_COUNTER_SCHEMA'))
+
+def _safe_failure_parts(delta):
+    d=delta if type(delta) is dict else {}
+    reason=d.get('reason')
+    reason=reason if type(reason) is str and reason in FAILURE_REASONS else 'MODEL_DELTA_MISSING' if not d else 'DELTA_SOURCE_OR_CAP_UNKNOWN'
+    ops=d.get('operation_diagnostic');privacy=d.get('privacy_diagnostic')
+    if not (type(ops) is dict and set(ops)=={'observed_operations','histogram','cap_class','compacted_display_rows','prefix_only'}
+        and type(ops['observed_operations']) is int and 0<=ops['observed_operations']<=4097
+        and type(ops['histogram']) is dict and set(ops['histogram'])<=FAILURE_CLASSES
+        and all(type(n) is int and n>=0 for n in ops['histogram'].values())
+        and sum(ops['histogram'].values())==ops['observed_operations']
+        and (ops['cap_class'] is None or type(ops['cap_class']) is str and ops['cap_class'] in FAILURE_CLASSES)
+        and type(ops['compacted_display_rows']) is int and 0<=ops['compacted_display_rows']<=ops['observed_operations']
+        and type(ops['prefix_only']) is bool
+        and (reason!='DELTA_OP_CAP' or ops['observed_operations']>=257 and ops['cap_class'] in FAILURE_CLASSES)):
+        ops=None
+    if not (type(privacy) is dict and set(privacy)=={'kind','path_class','structure_sha256'}
+        and type(privacy['kind']) is str and privacy['kind'] in FAILURE_PRIVACY_KINDS
+        and type(privacy['path_class']) is str and privacy['path_class'] in FAILURE_PRIVACY_CLASSES
+        and _digest64(privacy['structure_sha256'])):privacy=None
+    return reason,ops,privacy
+
+def _failure_chain(previous):
+    rows=(previous or {}).get('model_failure_receipts') or []
+    if type(rows) is not list or len(rows)>FAILURE_MAX_RECEIPTS:raise ValueError('MODEL_FAILURE_CHAIN_CAP')
+    head=GENESIS
+    for i,r in enumerate(rows,1):
+        if (type(r) is not dict or r.get('version')!=FAILURE_VERSION or r.get('sequence')!=i
+            or r.get('previous_sha256')!=head or not _digest64(r.get('record_sha256'))
+            or digest({k:v for k,v in r.items() if k!='record_sha256'})!=r['record_sha256']):
+            raise ValueError('MODEL_FAILURE_CHAIN_DIGEST')
+        src=r.get('source');reason,op,pd=_safe_failure_parts(r)
+        if (set(r)!={'version','sequence','previous_sha256','epoch_sha256','reason','source','immutable_failure_runtime_sha',
+                 'last_good_delta_sha256','decision_count_at_failure','operation_diagnostic','privacy_diagnostic',
+                 'observed_minimum_operations','diagnostic_status','continuity_broken','failed_model_state_available','record_sha256'}
+            or r['reason']!=reason or r['operation_diagnostic']!=op or r['privacy_diagnostic']!=pd
+            or (r['epoch_sha256'] is not None and not _digest64(r['epoch_sha256']))
+            or type(src) is not dict or set(src)!=set(EPOCH_SOURCE_KEYS)
+            or type(src.get('asof_ts')) is not int or not all(_sha(src.get(k)) for k in ('code_build_sha','prior_runtime_sha'))
+            or not all(_digest64(src.get(k)) for k in ('frame_sha256','prior_book_sha256','baseline_receipt_sha256','actual_depth_report_sha256'))
+            or (r['immutable_failure_runtime_sha'] is not None and not _sha(r['immutable_failure_runtime_sha']))
+            or (r['last_good_delta_sha256'] is not None and not _digest64(r['last_good_delta_sha256']))
+            or type(r['decision_count_at_failure']) is not int or not 0<=r['decision_count_at_failure']<=JOURNAL_MAX_DECISIONS
+            or r['continuity_broken'] is not True or r['failed_model_state_available'] is not False
+            or r['diagnostic_status'] not in ('OBSERVED_SANITIZED','UNKNOWN_DETAIL_NOT_AVAILABLE','NOT_RETAINED_BY_PREVIOUS_BUILD')
+            or (r['observed_minimum_operations'] is not None and (type(r['observed_minimum_operations']) is not int or r['observed_minimum_operations']<257))):
+            raise ValueError('MODEL_FAILURE_CHAIN_SCOPE')
+        head=r['record_sha256']
+    if (previous or {}).get('model_failure_head_sha256',GENESIS)!=head:raise ValueError('MODEL_FAILURE_CHAIN_HEAD')
+    return list(rows),head
+
+def _append_failure(rows,head,body):
+    if any(r.get('epoch_sha256')==body.get('epoch_sha256') and r.get('source')==body.get('source') for r in rows):
+        return rows,head
+    if len(rows)>=FAILURE_MAX_RECEIPTS:raise ValueError('MODEL_FAILURE_CHAIN_CAP')
+    r=dict(version=FAILURE_VERSION,sequence=len(rows)+1,previous_sha256=head,**body)
+    r['record_sha256']=digest(r)
+    return rows+[r],r['record_sha256']
+
+def _known_second_epoch_failure(previous,marker,head,count,delta):
+    # Exact immutable runtime 81985b... (11:37:51.840), observed in owner
+    # control. No missing operation class is fabricated, no history rewritten.
+    if (type(marker) is not dict or marker.get('epoch_sha256')!='fbad2b74b036d920b7ae17025d66e06ef73953fa3e4bdd59196478775dde0153'
+        or head!='7857ec998a0752f57fd8649103ed5fd727cd6d762508f0dbfdc33e580f2879f0' or count!=12
+        or (previous or {}).get('model_failure')!='DELTA_OP_CAP'
+        or type(delta) is not dict or delta.get('delta_sha256')!='b6927d7a7eed4552231178a30daee102a32bdf5c03355130b213549df5c68a0c'):
+        return None
+    return dict(epoch_sha256=marker['epoch_sha256'],reason='DELTA_OP_CAP',
+        source={'asof_ts':1798191471840,'code_build_sha':'19cfaf3246336c3331efa8815762bbd456530b25',
+            'prior_runtime_sha':'db2aedc8c1eaf7c1e3216c2c6d9002d9f08779d0',
+            'frame_sha256':'cb1bd787854ec2ce9d830c95bee4112dc7be1f8c9308e979a95d5e32c536b412',
+            'prior_book_sha256':'57e0354366e6dc4c63a034b0c98e965c8bb2c6432dd5568a0bc42714378ae840',
+            'baseline_receipt_sha256':'6aa4d99f3d08353cdb3ce025526f24750e41d4967866487cc97dff7ca6ff91ef',
+            'actual_depth_report_sha256':'e01a4d7c2ecd2e18c92467f492354648ae0c8d9c3847c7ccf9e29571f52a0b6b'},
+        immutable_failure_runtime_sha='81985b39876d6116dba3f2ea5c9e795d0330a06f',last_good_delta_sha256=delta['delta_sha256'],
+        decision_count_at_failure=12,operation_diagnostic=None,privacy_diagnostic=None,
+        observed_minimum_operations=257,diagnostic_status='NOT_RETAINED_BY_PREVIOUS_BUILD',
+        continuity_broken=True,failed_model_state_available=False)
+
 def append_decisions(previous,result,meta):
     """Enroll each exact native prepared event once; no hypothetical terminal
     completion or prior-revision overwrite. Ordinary Git snapshot is durable.
@@ -496,6 +592,9 @@ def append_decisions(previous,result,meta):
                                     and _digest64(pd['structure_sha256'])))):
                 cap_receipt=proposed_cap
     prior_delta_sha=(model_delta or {}).get('delta_sha256')
+    failures,failure_head=_failure_chain(previous)
+    historical=_known_second_epoch_failure(previous,marker,head,len(rows),model_delta)
+    if historical is not None:failures,failure_head=_append_failure(failures,failure_head,historical)
     if result.get('model_epoch_started'):
         next_delta=result.get('model_delta')
         if _delta_ready(result,meta):
@@ -504,7 +603,18 @@ def append_decisions(previous,result,meta):
             continuation_status='READY_EXACT_MODEL_DELTA';model_failure=None
         else:
             continuation_status='MODEL_DELTA_UNKNOWN'
-            model_failure=(next_delta or {}).get('reason') if isinstance(next_delta,dict) else 'MODEL_DELTA_MISSING'
+            reason,ops,privacy=_safe_failure_parts(next_delta)
+            model_failure=reason
+            if (type(meta.get('asof_ts')) is int
+                and all(_sha(meta.get(k)) for k in ('code_build_sha','prior_runtime_sha'))
+                and all(_digest64(meta.get(k)) for k in ('frame_sha256','prior_book_sha256','baseline_receipt_sha256','actual_depth_report_sha256'))):
+                body=dict(epoch_sha256=marker['epoch_sha256'] if marker is not None else None,reason=reason,
+                    source={k:meta[k] for k in EPOCH_SOURCE_KEYS},immutable_failure_runtime_sha=None,last_good_delta_sha256=prior_delta_sha,
+                    decision_count_at_failure=len(rows),operation_diagnostic=ops,privacy_diagnostic=privacy,
+                    observed_minimum_operations=(ops['observed_operations'] if ops is not None else 257) if reason=='DELTA_OP_CAP' else None,
+                    diagnostic_status='OBSERVED_SANITIZED' if ops is not None or privacy is not None else 'UNKNOWN_DETAIL_NOT_AVAILABLE',
+                    continuity_broken=True,failed_model_state_available=False)
+                failures,failure_head=_append_failure(failures,failure_head,body)
     elif model_started:
         continuation_status='MODEL_CONTINUITY_HOLD'
     ready_receipts=[]
@@ -543,6 +653,7 @@ def append_decisions(previous,result,meta):
         previous_model_delta_sha256=prior_delta_sha,model_delta=model_delta,model_source=model_source,
         continuity_privacy_diagnostic=diagnostic,continuity_cap_diagnostic=cap_receipt,
         model_epoch_transition=marker,prospective_epoch_attempt=attempt,
+        model_failure_receipts=failures,model_failure_head_sha256=failure_head,model_failure_receipt_count=len(failures),
         censored_old_decision_count=boundary,prospective_decision_count=len(active_decisions) if marker is not None else 0,
         prospective_ready_receipts=ready_receipts,prospective_consecutive_ready=len(ready_receipts),
         prospective_three_cycle_ready=len(ready_receipts)==3,
@@ -566,12 +677,52 @@ def after_stage(previous_path,stage_path,state,previous_state):
     result=dict(status='HOLD',reason='SOURCE_NOT_STORED')
     stage_start=time.perf_counter_ns()
     root=_root()
+    # No new epoch from old HOLD. Only provider-bound owner input can create
+    # one new prospective V2 scope. Subsequent ordinary runs may continue its
+    # exact durable marker, never initiate or retry a failed attempt.
+    import alfa_native_dna_ab_v2_scope as v2
+    owner_context=v2.owner_launch_context(previous)
+    continuation=v2.continuation_context(previous)
+    context=owner_context if owner_context is not None else continuation
+    if owner_context is not None and owner_context.get('mode')=='REFUSED' and owner_context.get('unauthorized') is not True and continuation is not None:
+        context=continuation if continuation.get('mode')=='CONTINUE' else dict(mode='HOLD')
+        if context.get('mode')=='CONTINUE':
+            # Duplicate permit request does not trigger another replay/epoch.
+            try:state[RUNTIME_KEY]=v2.force_hold(previous,context,{'code_build_sha':os.environ.get('GITHUB_SHA'),'prior_runtime_sha':os.environ.get('ALFA_RESET_PRIOR_RUNTIME_SHA'),**(meta or {})},'V2_CONTINUITY_HOLD')
+            except Exception:state[RUNTIME_KEY]={**previous,'v2_launch_refusal':dict(status='HOLD_PRIOR_CHAIN',continuity_broken=True)}
+            context=dict(mode='HOLD',already_handled=True)
+    if context is not None and context.get('mode') in ('REFUSED','HOLD'):
+        if not context.get('already_handled'):
+            state[RUNTIME_KEY]=dict(previous or {})
+            if context['mode']=='REFUSED' and context.get('unauthorized') is not True:
+                marker=dict(status='HOLD_OWNER_PERMIT',reason=context['reason'],continuity_broken=context.get('fatal') is True)
+                if context.get('fatal') is True:
+                    # New successor attempt failed before a usable epoch.
+                    # Preserve immutable previous refusal proof; never retry.
+                    for key in ('attempted_scope_sha256','prior_denied_scope_proof_sha256'):
+                        if _digest64(context.get(key)):marker[key]=context[key]
+                    earlier=(previous or {}).get('v2_launch_refusal')
+                    if isinstance(earlier,dict):marker['previous_refusal_sha256']=digest(earlier)
+                state[RUNTIME_KEY]['v2_launch_refusal']=marker
+        if root is not None:
+            for name in (SOURCE_NAME,META_NAME):
+                f=root/name
+                try:
+                    if not f.is_symlink() and f.is_file():f.unlink()
+                except OSError:pass
+        return
+    if context is not None:
+        # Preserve permit consumption when a valid attempt cannot seal source.
+        if not isinstance(meta,dict):meta={}
+        meta={'code_build_sha':os.environ.get('GITHUB_SHA'),'prior_runtime_sha':os.environ.get('ALFA_RESET_PRIOR_RUNTIME_SHA'),**meta}
     if (root is not None and previous_path is not None and isinstance(meta,dict)
             and meta.get('status')=='SOURCE_STORED_EPHEMERAL'):
         try:
             env={k:os.environ[k] for k in ('RUNNER_TEMP','GITHUB_SHA','ALFA_RESET_PRIOR_RUNTIME_SHA') if k in os.environ}
-            call=subprocess.run([sys.executable,'-B','-m','alfa_native_dna_ab_post_persist',str(previous_path),str(stage_path)],
-                env=env,capture_output=True,timeout=8,check=True)
+            args=[sys.executable,'-B','-m','alfa_native_dna_ab_post_persist',str(previous_path),str(stage_path)]
+            if context is not None:args.append('--v2-owner-context')
+            request_input={'input':_json_bytes(context)} if context is not None else {}
+            call=subprocess.run(args,env=env,capture_output=True,timeout=8,check=True,**request_input)
             if len(call.stdout)>JOURNAL_MAX_BYTES:raise ValueError('RESULT_CAP')
             result=json.loads(call.stdout)
             if (not isinstance(result,dict) or result.get('version')!='ALFA_NATIVE_DNA_AB_POST_PERSIST_V1'
@@ -589,6 +740,29 @@ def after_stage(previous_path,stage_path,state,previous_state):
                 try:
                     if not f.is_symlink() and f.is_file():f.unlink()
                 except OSError:pass
+    if context is not None:
+        # Clean both fixed ephemeral source files even when the stage/source
+        # was incomplete and the child never ran. No raw retain on V2 HOLD.
+        if root is not None:
+            for name in (SOURCE_NAME,META_NAME):
+                f=root/name
+                try:
+                    if not f.is_symlink() and f.is_file():f.unlink()
+                except OSError:pass
+        try:
+            state[RUNTIME_KEY]=v2.append(previous,result,meta or {},context)
+        except Exception:
+            try:state[RUNTIME_KEY]=v2.force_hold(previous,context,meta or {},'V2_CONTINUITY_HOLD')
+            except Exception:
+                state[RUNTIME_KEY]={**previous,'v2_launch_refusal':dict(status='HOLD_PRIOR_CHAIN',continuity_broken=True)}
+        if isinstance(state[RUNTIME_KEY].get(v2.KEY),dict):
+            record=state[RUNTIME_KEY][v2.KEY]
+            if v2._verified(record):
+                body={k:v for k,v in record.items() if k!='record_sha256'}
+                body['stage_replay_ms']=round((time.perf_counter_ns()-stage_start)/1e6,3)
+                state[RUNTIME_KEY][v2.KEY]=v2._signed(body)
+        # No V1 update, state reseed, or normal fallback from this branch.
+        return
     if (isinstance(previous,dict) and previous.get('model_epoch_started') is True
             and previous.get('model_failure')=='DELTA_RAW_SOURCE_SHAPE' and previous.get('model_delta') is None
             and previous.get('continuity_privacy_diagnostic') is None

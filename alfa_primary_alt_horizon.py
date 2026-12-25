@@ -19,6 +19,11 @@ READY='_primary_alt_inputs_ready_ms'
 _SCOPE=ContextVar('primary_alt_price_path',default=None)
 _DIAGNOSTIC=ContextVar('primary_alt_price_path_diagnostic',default=None)
 MAX_DIAGNOSTIC_ROWS=10000
+SOURCE_DIAG_VERSION='ALFA_ALT_BASE_SOURCE_MISSING_V1'
+SOURCE_DIAG_PRODUCERS=tuple(f'{kind}_{step}' for kind in ('SWING','OPPOSING_ZONE') for step in ('M1','M5','M15','H1','H4'))+('UNKNOWN',)
+SOURCE_DIAG_REASONS=('UNSUPPORTED_PRODUCER','MERGED_ALLOWED_DIFFERENT_PRICE','EXACT_ALLOWED_SOURCE_PRESENT_BUT_MISSING','UNKNOWN')
+SOURCE_DIAG_HANDOFF=('MISSING_AT_MERGE','MISSING_AT_FORWARD','MISSING_BEFORE_ISSUE','NOT_APPLICABLE','UNKNOWN')
+_SOURCE_DIAG_TF={60000:'M1',300000:'M5',900000:'M15',3600000:'H1',14400000:'H4'}
 BASE_STATUS=('VERIFIED_CONDITIONAL_PRICE_PATH','NOT_ATTEMPTED_INPUT_CLOCK','NOT_ATTEMPTED_SOURCE_MISSING','NOT_ATTEMPTED_FRAME_MISSING',
              'TARGET_POLICY_UNKNOWN','TARGET_IDENTITY_UNKNOWN','TARGET_CLOCK_UNKNOWN','TARGET_GEOMETRY_UNKNOWN','SOURCE_UNKNOWN',
              'FRAME_UNKNOWN','SOURCE_PIVOT_UNKNOWN','SOURCE_CLOCK_UNKNOWN','SOURCE_GEOMETRY_UNKNOWN','ATR_HISTORY_UNKNOWN',
@@ -39,7 +44,7 @@ def cycle(now,rows,enabled):
         if isinstance(r,dict) and isinstance(r.get('symbol'),str):
             sym=r['symbol'];ready[sym]=None if sym in ready else r.get(READY)
     token=_SCOPE.set((now,ready,{}) if enabled and any(_time(v) and v<now for v in ready.values()) else None)
-    diagnostic=_DIAGNOSTIC.set({'now':now,'rows':{},'observed':set(),'failed':False} if enabled else None)
+    diagnostic=_DIAGNOSTIC.set({'now':now,'rows':{},'observed':set(),'failed':False,'source_rows':{},'source_failed':False} if enabled else None)
     try:yield
     finally:
         _DIAGNOSTIC.reset(diagnostic)
@@ -84,6 +89,105 @@ def diagnostic_status(c,now):
 def diagnostic_complete(now):
     d=_DIAGNOSTIC.get()
     return bool(d is not None and d['now']==now and not d['failed'] and d['rows'].keys()==d['observed'])
+
+def _source_key(c):
+    # Source is recorded before target policy tags and joined after native tags.
+    # No identity or price leaves the process in this aggregate.
+    return _digest([c.get(k) for k in FIELDS+('v167_route','signal_known_ts','tick','target_kind')])
+
+def source_trace(now):
+    """A per-levels-call, bounded sidecar; never changes native targets."""
+    try:
+        d=_DIAGNOSTIC.get()
+        return {'raw':{},'merged':{},'failed':False} if d is not None and d['now']==now and not d['source_failed'] else None
+    except Exception:return None
+
+def source_raw(trace,raw,kind,step):
+    if trace is None:return
+    try:
+        if trace['failed']:return
+        if len(trace['raw'])>=MAX_DIAGNOSTIC_ROWS:raise ValueError('SOURCE_TRACE_CAP')
+        producer=f'{kind}_{_SOURCE_DIAG_TF.get(step,"UNKNOWN")}'
+        if producer not in SOURCE_DIAG_PRODUCERS:producer='UNKNOWN'
+        # Independent producer classification, not inferred from presence of SOURCE.
+        trace['raw'][id(raw)]=(producer,kind=='SWING' and step in (M15,H1))
+    except Exception:trace['failed']=True
+
+def source_merge(trace,merged,raw,*,new,exact):
+    if trace is None:return
+    try:
+        if trace['failed']:return
+        producer,allowed=trace['raw'][id(raw)]
+        if new:
+            if len(trace['merged'])>=MAX_DIAGNOSTIC_ROWS:raise ValueError('SOURCE_TRACE_CAP')
+            trace['merged'][id(merged)]=(producer,allowed,False)
+        else:
+            first,has_exact,has_other=trace['merged'][id(merged)]
+            trace['merged'][id(merged)]=(first,has_exact or (allowed and exact),has_other or (allowed and not exact))
+    except Exception:trace['failed']=True
+
+def source_target(trace,merged,target,now):
+    """Record only immutable classification and actual handoff booleans."""
+    if trace is None:return
+    d=_DIAGNOSTIC.get()
+    if d is None:return
+    try:
+        if d['now']!=now or d['source_failed']:return
+        key=_source_key(target);rows=d['source_rows']
+        value=None
+        if not trace['failed']:
+            producer,exact,other=trace['merged'][id(merged)]
+            value=(producer,exact,other,SOURCE in merged,SOURCE in target)
+        if key in rows:
+            if rows[key]!=value:rows[key]=None  # ambiguous producer, never pick a convenient witness
+        elif len(rows)>=MAX_DIAGNOSTIC_ROWS:d['source_failed']=True
+        else:rows[key]=value
+    except Exception:d['source_failed']=True
+
+def source_missing_report(targets,snapshots,history_statuses,outcomes,now):
+    """Aggregate only native ALTERNATIVE_BASE actual SOURCE_MISSING refusals.
+    Known stable variant identity is identical to the existing origin audit.
+    Conflicting observations of the same variant count as UNKNOWN once.
+    No raw producer coordinates, IDs, hashes or prices are exported.
+    """
+    unavailable={'version':SOURCE_DIAG_VERSION,'status':'INCOMPLETE'}
+    try:
+        d=_DIAGNOSTIC.get()
+        if (d is None or d['now']!=now or d['source_failed'] or
+            not len(targets)==len(snapshots)==len(history_statuses)==len(outcomes) or
+            len(targets)>MAX_DIAGNOSTIC_ROWS):return unavailable
+        counts=dict.fromkeys(SOURCE_DIAG_REASONS,0)
+        producers=dict.fromkeys(SOURCE_DIAG_PRODUCERS,0)
+        handoffs=dict.fromkeys(SOURCE_DIAG_HANDOFF,0)
+        unique={};unknown_identity=total=0
+        for (_,c,_),snap,hs,outcome in zip(targets,snapshots,history_statuses,outcomes):
+            if hs!='NOT_ATTEMPTED_SOURCE_MISSING' or outcome!='ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN':continue
+            if snap is None or snap[0]!='ALTERNATIVE_BASE':return unavailable
+            total+=1
+            data=d['source_rows'].get(_source_key(c))
+            producer=reason=handoff='UNKNOWN'
+            if data is not None:
+                producer,exact,other,merged,forwarded=data
+                if exact:
+                    reason='EXACT_ALLOWED_SOURCE_PRESENT_BUT_MISSING'
+                    handoff='MISSING_AT_MERGE' if not merged else 'MISSING_AT_FORWARD' if not forwarded else 'MISSING_BEFORE_ISSUE'
+                elif other:
+                    reason='MERGED_ALLOWED_DIFFERENT_PRICE';handoff='NOT_APPLICABLE'
+                elif producer!='UNKNOWN':
+                    reason='UNSUPPORTED_PRODUCER';handoff='NOT_APPLICABLE'
+            counts[reason]+=1;producers[producer]+=1;handoffs[handoff]+=1
+            variant=snap[5]
+            if variant is None:unknown_identity+=1
+            elif variant in unique:
+                if unique[variant]!=reason:unique[variant]='UNKNOWN'
+            else:unique[variant]=reason
+        by_unique=dict.fromkeys(SOURCE_DIAG_REASONS,0)
+        for reason in unique.values():by_unique[reason]+=1
+        return dict(version=SOURCE_DIAG_VERSION,status='OBSERVED',observations=total,
+                    by_reason=counts,by_producer=producers,by_handoff=handoffs,
+                    known_unique_variants=len(unique),unknown_variant_identity_observations=unknown_identity,
+                    unique_variants_by_reason=by_unique)
+    except Exception:return unavailable
 
 def _frame(rows,step,cutoff):
     out=[]

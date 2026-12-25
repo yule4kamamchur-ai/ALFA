@@ -177,4 +177,131 @@ class DetectorRetestOriginOff(unittest.TestCase):
         print('DETECTOR_ORIGIN_SYNTHETIC_NATIVE_TARGETS',target_calls)
         print('DETECTOR_ORIGIN_SYNTHETIC_ACTUAL_ADMISSIONS',[v[1]['admissions'] for v in results])
 
+
+# Purely generated SMC source to exercise the same native detector,
+# not a reconstruction of any market event or prospective result.
+SMC_NOW=1798200000000
+
+
+def smc_fixture_series():
+    def rows(n,step,ohlc):
+        return [sc.Bar(SMC_NOW-n*step+i*step,*ohlc,1000.) for i in range(n)]
+    one=rows(40,60000,(.6000,.6002,.5998,.6000))
+    five=rows(30,300000,(.5904,.5952,.5856,.5904))
+    five[-3]=sc.Bar(five[-3].ts,.5904,.6012,.5898,.6000,1000.)
+    five[-2]=sc.Bar(five[-2].ts,.6000,.6030,.5982,.6000,1000.)
+    five[-1]=sc.Bar(five[-1].ts,.6000,.6024,.5988,.6000,1000.)
+    fifteen=rows(30,900000,(.6000,.6050,.5960,.6000))
+    hour=rows(30,3600000,(.6000,.6072,.5904,.6000))
+    hour[-8]=sc.Bar(hour[-8].ts,.6000,.6072,.5832,.6000,1000.)
+    # An earlier complete high is a natural target candidate for this
+    # generated series. It is not a fitted real price.
+    hour[-18]=sc.Bar(hour[-18].ts,.6200,.6380,.6150,.6250,1000.)
+    four=rows(20,14400000,(.6000,.6300,.5850,.6000))
+    return (one,five,fifteen,hour,four)
+
+
+class DetectorSmcOriginOff(unittest.TestCase):
+    def setUp(self):
+        self.env=patch.dict(os.environ)
+        self.env.start();self.addCleanup(self.env.stop)
+        stock.a._paper_environment()
+        os.environ.pop('GITHUB_RUN_ID',None)
+        os.environ['GITHUB_SHA']='a'*40
+        self.spec=sc.instrument_spec('SUI_USDT')
+        self.base=fixture_base(self.spec)
+        self.base.update(price=.6000,bid=.5999,ask=.6000,quote_ts=SMC_NOW-1000)
+        if isinstance(self.base.get('liquidation_metadata'),dict):
+            self.base['liquidation_metadata']['received_ts']=SMC_NOW-2000
+        if isinstance(self.base.get('liquidation_mark'),dict):
+            self.base['liquidation_mark'].update(exchange_ts=SMC_NOW-1000,received_ts=SMC_NOW-500,fair_price=.6000,bid=.5999,ask=.6000)
+        self.series=smc_fixture_series()
+
+    def detector_inputs(self,base,series):
+        import mexc_smc_v1686 as smc
+        import mexc_early_v1687 as early
+        zones=smc.structure_map(series,SMC_NOW,float(base['tick']),symbol=base['symbol'])
+        _,_,local=early.select(sc,base,{},SMC_NOW,m1=series[0],m5=series[1],m15=series[2],h1=series[3],spec=self.spec)
+        rows,reasons=smc.select(sc,base,series,self.spec,SMC_NOW,{},zones,local=local)
+        hits=[r for r in rows if r['setup']=='SMC_ACCUMULATION' and r['side']==1 and r['order_type']=='LIMIT']
+        self.assertEqual(len(hits),1,(reasons,zones))
+        raw=hits[0]
+        self.assertEqual(raw['retest_level'],raw['v1686_zone']['high'])
+        return raw,zones
+
+    def test_native_generated_smc_proximal_exact_zone_and_source(self):
+        raw,zones=self.detector_inputs(self.base,self.series)
+        c={**raw,'v167_route':raw['setup']}
+        before=copy.deepcopy((c,self.series,zones,self.base))
+        baseline,why=dna.displaced(c,self.series,zones,SMC_NOW)
+        out=dna.detector_smc_origin_proposal(sc,c,self.series,zones,SMC_NOW,base=self.base,consumed={},spec=self.spec)
+        self.assertEqual(out['baseline'],baseline)
+        self.assertEqual(out['status'],'NATIVE_ORIGIN_CANDIDATE_ONLY',out)
+        self.assertEqual(len(out['additional']),1,out)
+        extra=out['additional'][0]
+        self.assertEqual(extra['entry'],raw['retest_level'])
+        self.assertEqual(extra['v171_entry']['kind'],'ORIGIN_PROXIMAL')
+        self.assertEqual(extra['v171_entry']['known'],raw['signal_known_ts'])
+        self.assertEqual(extra['target_kind'],'SMC_PLACEHOLDER')
+        self.assertGreaterEqual(extra['risk']/extra['entry'],.012)
+        self.assertLessEqual(extra['risk']/extra['entry'],.03)
+        self.assertEqual((c,self.series,zones,self.base),before)
+        self.assertEqual(dna.displaced(c,self.series,zones,SMC_NOW,_confirmed_smc_origin=raw),([], 'V171_DETECTOR_SMC_PROOF_UNKNOWN'))
+        with self.assertRaises(ValueError):
+            dna.displaced(c,self.series,zones,SMC_NOW,_confirmed_smc_origin=raw,reachability_research={'ttl_seconds':900})
+        wrong=copy.deepcopy(c);wrong['retest_level']-=raw['tick']
+        self.assertEqual(dna.detector_smc_origin_proposal(sc,wrong,self.series,zones,SMC_NOW,base=self.base,consumed={},spec=self.spec)['status'],'HOLD_NATIVE_DETECTOR_NOT_CONFIRMED')
+        altered=copy.deepcopy(zones);altered[0]['known']-=60000
+        self.assertEqual(dna.detector_smc_origin_proposal(sc,c,self.series,altered,SMC_NOW,base=self.base,consumed={},spec=self.spec)['status'],'HOLD_NATIVE_ZONE_SOURCE_UNKNOWN')
+        future=sc.Bar(SMC_NOW,.6,.9,.1,.7,1000.)
+        self.assertEqual(dna.detector_smc_origin_proposal(sc,c,(self.series[0]+[future],*self.series[1:]),zones,SMC_NOW,base=self.base,consumed={},spec=self.spec),out)
+
+    def test_generated_smc_proximal_enters_only_the_native_pipeline(self):
+        # No synthetic admission override: inject only the separately scoped
+        # detached generator, and call the same native target/economics path.
+        with patch('time.time',return_value=SMC_NOW/1000),patch('time.time_ns',return_value=(SMC_NOW-1)*1000000):
+            calls=[]
+            def fetch(url):
+                calls.append(url);return stock.fixture(url)
+            state=sc.run_scan(fetcher=fetch,now_ms=SMC_NOW,memory={},apply_locks=False,primary_profit=True)
+        row=next(x for x in state['instruments'] if x['symbol']=='SUI_USDT')
+        base={**row,**self.base}
+        base.update(symbol='SUI_USDT',quote_valid=True,analysis_fresh=True,trend_tick_valid=True)
+        for key,tf,bars in zip(('candles_1m','candles_5m','candles_15m','_trend_h1','_trend_h4'),('Min1','Min5','Min15','Min60','Hour4'),self.series):
+            rs=[dict(t=b.ts//1000,o=b.open,h=b.high,l=b.low,c=b.close,v=b.volume) for b in bars]
+            base[key]=rs;base.setdefault('_potential_series',{})[tf]=rs
+        state['instruments']=[base]
+        state['_v164_inputs']['SUI_USDT']={**copy.deepcopy(base),'_alpha_candidates':[]}
+        seed=dict(_v168_asof=SMC_NOW,_v167_slots=[p.slot(s) for s in p.universe.ACTIVE_SYMBOLS])
+        native_displaced=dna.displaced;native_targets=p.potential_targets
+        seen=[];target_calls=[]
+        def inject(c,series,zones,now,**kw):
+            if c.get('v167_route')!='SMC_ACCUMULATION':return native_displaced(c,series,zones,now,**kw)
+            with patch.object(dna,'displaced',native_displaced):
+                result=dna.detector_smc_origin_proposal(sc,c,series,zones,now,base=base,consumed={},spec=self.spec)
+            seen.append(result)
+            return result['baseline']+result['additional'],result['baseline_reason']
+        def observe(c,series,now,zones=()):
+            out=native_targets(c,series,now,zones)
+            if (c.get('v171_entry') or {}).get('kind')=='ORIGIN_PROXIMAL':
+                target_calls.append((c['entry'],[(v['entry'],v['stop'],v['tp']) for v in out]))
+            return out
+        results=[];before_calls=len(calls)
+        for proposed in (False,True):
+            x=copy.deepcopy(state);b=copy.deepcopy(seed)
+            with patch('time.time',return_value=SMC_NOW/1000),patch('time.time_ns',return_value=(SMC_NOW-1)*1000000),patch.object(dna,'displaced',side_effect=inject if proposed else native_displaced),patch.object(p,'potential_targets',side_effect=observe):
+                out=p.update(sc,b,x,x.pop('_v164_inputs'),allow_new=True,flow=x.pop('_v164_flow'))
+            results.append((b,out))
+        self.assertEqual(len(calls),before_calls)
+        self.assertTrue(any(v['additional'] for v in seen),seen)
+        self.assertTrue(any(rows for e,rows in target_calls),target_calls)
+        for b,out in results:
+            self.assertEqual(out['mode'],'PAPER_SEPARATE_ACCOUNT')
+            for active in p.positions(b):
+                self.assertGreaterEqual(active['sizing']['v168_net_tp_usd']+1e-7,10)
+                self.assertLessEqual(active['sizing']['portfolio_reserved_risk_usd'],7.5+1e-7)
+                self.assertLessEqual(active['expires_ts']-active['placed_ts'],900000)
+        print('SMC_ORIGIN_GENERATED_NATIVE_TARGETS',target_calls)
+        print('SMC_ORIGIN_GENERATED_NATIVE_ADMISSIONS',[v[1]['admissions'] for v in results])
+
 if __name__=='__main__':unittest.main()
