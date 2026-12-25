@@ -93,7 +93,7 @@ def _active_receipt(c,variant,active,now):
         return dict(status=UNKNOWN)
     a=exact[0]
     placed,expires=a.get('placed_ts'),a.get('expires_ts')
-    if not (type(placed) is int and placed==now and type(expires) is int and expires>=placed
+    if not (type(placed) is int and placed==now and type(expires) is int and expires>placed
             and a.get('phase')=='PENDING_LIMIT' and a.get('opened_ts') is None
             and _sizing_matches(c,a)):
         return dict(status=UNKNOWN)
