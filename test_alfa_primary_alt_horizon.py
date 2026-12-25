@@ -319,4 +319,141 @@ class MissingSourceProvenance(unittest.TestCase):
             self.assertEqual(r['by_reason']['UNSUPPORTED_PRODUCER'],1)
             self.assertEqual(r['known_unique_variants'],1)
 
+
+class H1OpposingZoneDetachedProof(unittest.TestCase):
+    """Synthetic, native-producer OFF fixtures only. No actual PAPER outcomes."""
+    def fixture(self):
+        import alfa_h1_opposing_zone_alt_off as off
+        import alfa_market_receipt_provenance as market
+        import alfa_target_origin_diagnostics as origins
+        from types import SimpleNamespace
+        start=3600000*500000
+        hr=[]
+        for i in range(40):
+            o,hi,lo,cl=103.,103.6,102.5,103.3
+            if i==19:o,hi,lo,cl=102.3,103.,102.,102.7
+            elif i==20:o,hi,lo,cl=103.,103.1,99.7,100.
+            elif i>20:o,hi,lo,cl=100.,100.5,99.5,100.1
+            hr.append(SimpleNamespace(ts=start+i*h.H1,open=o,high=hi,low=lo,close=cl,volume=100.))
+        signal=start+40*h.H1+1;now=signal+200;ready=signal+100
+        m=[[start+25*h.H1+i*h.M15,70.5+i*.5,70.8+i*.5,70.2+i*.5,70.5+i*.5] for i in range(60)]
+        # An exact causal native H1 bearish OB, not a manually constructed zone.
+        zones=off._native_zones(hr,now,.1)
+        hits=[z for z in zones if z['kind']=='ORDER_BLOCK' and z['side']==-1 and z['known']==hr[20].ts+h.H1 and z['low']==102.]
+        self.assertEqual(len(hits),1)
+        zone=deepcopy(hits[0])
+        c=dict(symbol='LTC_USDT',signal_event_key='LTC_USDT:1:EVENT:42',signal_id='synthetic-h1-zone',side=1,
+               entry=100.,stop=99.,tp=102.,order_type='MARKET',tick=.1,target_kind='V1684_CONFIRMED_ZONE',
+               v168_tp_band='BASE',primary_target_origin='ALTERNATIVE_BASE',signal_known_ts=signal,
+               v167_route='ST_M15_CONTROL',model_schema='MEXC_V1711_ALT_ST_M15_CONTROL_BASE')
+        c[h.READY]=ready;c['primary_target_frozen']=[c[k] for k in h.FIELDS]
+        records={};ids=[]
+        for b in hr[5:]:
+            rid='fixture-h1:'+str(b.ts);ids.append(rid)
+            records[rid]=dict(symbol=c['symbol'],tf='Min60',open_ms=b.ts,
+                              bar_sha256=market.sha(market.bar_tuple(b)),known=[signal+10,10])
+        source=dict(source_kind='OPPOSING_ZONE',symbol=c['symbol'],step=h.H1,native_level=102.,
+                    confirmed_ms=zone['known'],input_decode_receipt_clock=[signal+5,5],
+                    input_known_clock=[signal+10,10],observed_clock=[now+1,20],input_receipt_ids=ids,
+                    side=-1,zone=zone)
+        source['source_id']=market.sha(source)
+        receipt=dict(status='OBSERVED_SOURCE_FIELDS_ONLY',variant_id=market.sha(list(origins.snapshot(c)[5])),
+            event_id=c['signal_event_key'],signal_id=c['signal_id'],origin=c['primary_target_origin'],
+            target_kind=c['target_kind'],frozen=c['primary_target_frozen'],native_rounded_tp=c['tp'],
+            target_assembly=[now+2,30],raw_signal=dict(event_id=c['signal_event_key'],signal_known_ts=signal,
+            actual_raw_observed=[now,15]),target_source=source)
+        receipt['source_receipt_sha256']=market.sha(receipt)
+        return c,m,hr,now,receipt,dict(records=records)
+
+    def rehash(self,receipt):
+        import alfa_market_receipt_provenance as market
+        s=receipt['target_source'];s['source_id']=market.sha({k:v for k,v in s.items() if k!='source_id'})
+        receipt['source_receipt_sha256']=market.sha({k:v for k,v in receipt.items() if k!='source_receipt_sha256'})
+
+    def test_same_frozen_target_A_unknown_B_causal_native_H1_zone(self):
+        import alfa_h1_opposing_zone_alt_off as off
+        import mexc_profit_v168 as p
+        c,m,hr,now,r,b=self.fixture();before=deepcopy((c,r,b))
+        q=off.compare_off(c,m,hr,now,target_receipt=r,bar_receipts=b)
+        self.assertEqual(q['mode'],'OFF_ONLY')
+        self.assertEqual(q['baseline']['reason'],'NOT_ATTEMPTED_SOURCE_MISSING')
+        self.assertEqual(q['alternative']['status'],'CONDITIONAL_H1_ZONE_PRICE_PATH_ONLY',q)
+        self.assertTrue(any(x[3]=='TP' for x in q['alternative']['paths']))
+        self.assertEqual((q['financial_status'],q['execution_status'],q['activation_allowed']),
+                         ('NOT_EVALUATED','NOT_EVALUATED',False))
+        self.assertEqual((c,r,b),before)
+        self.assertNotIn(h.PROOF,c);self.assertNotIn(h.DIGEST,c)
+        # OFF receipt never grants current PAPER's native gate.
+        self.assertEqual(p._primary_target_origin_reason(c,required=True),'ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN')
+
+    def test_no_convenient_zone_without_original_representative_receipt(self):
+        import alfa_h1_opposing_zone_alt_off as off
+        c,m,hr,now,r,b=self.fixture()
+        q=off.compare_off(c,m,hr,now,bar_receipts=b)
+        self.assertEqual(q['alternative']['reason'],'ORIGINAL_TARGET_RECEIPT_UNKNOWN')
+        for edit in ('bad_digest','changed_level','changed_zone','wrong_tf','wrong_identity','wrong_time','missing_bar','bad_hash'):
+            with self.subTest(edit=edit):
+                rr,bb=deepcopy((r,b));s=rr['target_source']
+                if edit=='bad_digest':rr['source_receipt_sha256']='bad'
+                elif edit=='changed_level':s['native_level']+=.1
+                elif edit=='changed_zone':s['zone']['high']+=.1
+                elif edit=='wrong_tf':s['step']=h.M15
+                elif edit=='wrong_identity':rr['event_id']='other'
+                elif edit=='wrong_time':s['input_known_clock']=[now+10,25]
+                elif edit=='missing_bar':bb['records'].pop(s['input_receipt_ids'][0])
+                elif edit=='bad_hash':bb['records'][s['input_receipt_ids'][0]]['bar_sha256']='bad'
+                if edit!='bad_digest':self.rehash(rr)
+                q=off.compare_off(c,m,hr,now,target_receipt=rr,bar_receipts=bb)
+                self.assertEqual(q['alternative']['status'],'UNKNOWN',q)
+
+    def test_future_prefix_invariance_and_no_proof_after_signal(self):
+        import alfa_h1_opposing_zone_alt_off as off
+        from types import SimpleNamespace
+        c,m,hr,now,r,b=self.fixture()
+        q=off.compare_off(c,m,hr,now,target_receipt=r,bar_receipts=b)
+        future=SimpleNamespace(ts=hr[-1].ts+h.H1,open=100.,high=150.,low=90.,close=140.,volume=100.)
+        # Future frame cannot change either arm or the exact source receipt.
+        self.assertEqual(q,off.compare_off(c,m+[[m[-1][0]+h.M15,100.,150.,90.,140.]],hr+[future],now,target_receipt=r,bar_receipts=b))
+        after=deepcopy(r);after['target_source']['confirmed_ms']=c['signal_known_ts']
+        after['target_source']['zone']['known']=c['signal_known_ts'];self.rehash(after)
+        self.assertEqual(off.compare_off(c,m,hr,now,target_receipt=after,bar_receipts=b)['alternative']['status'],'UNKNOWN')
+        # A gap or absence of original H1 bars is not reconstructed.
+        self.assertEqual(off.compare_off(c,m,hr[:10]+hr[11:],now,target_receipt=r,bar_receipts=b)['alternative']['status'],'UNKNOWN')
+
+    def test_short_mirror_native_proximal_and_existing_gross_protection(self):
+        import alfa_h1_opposing_zone_alt_off as off
+        import alfa_market_receipt_provenance as market
+        import alfa_target_origin_diagnostics as origins
+        from types import SimpleNamespace
+        c,m,hr,now,r,b=self.fixture()
+        mirror=lambda x:200.-x
+        hr2=[SimpleNamespace(ts=x.ts,open=mirror(x.open),high=mirror(x.low),low=mirror(x.high),close=mirror(x.close),volume=x.volume) for x in hr]
+        m2=[[x[0],mirror(x[1]),mirror(x[3]),mirror(x[2]),mirror(x[4])] for x in m]
+        c={**c,'side':-1,'stop':101.,'tp':98.,'signal_event_key':'LTC_USDT:-1:EVENT:42'}
+        c['primary_target_frozen']=[c[k] for k in h.FIELDS]
+        r=deepcopy(r);z=r['target_source']['zone']
+        matched=[x for x in off._native_zones(hr2,now,c['tick']) if x['kind']==z['kind'] and x['side']==1 and x['known']==z['known'] and x['high']==98.]
+        self.assertEqual(len(matched),1)
+        r['target_source'].update(zone=matched[0],side=1,native_level=98.)
+        r.update(event_id=c['signal_event_key'],frozen=c['primary_target_frozen'],native_rounded_tp=98.,
+                 variant_id=market.sha(list(origins.snapshot(c)[5])))
+        r['raw_signal']['event_id']=c['signal_event_key'];self.rehash(r)
+        for rid,x in zip(r['target_source']['input_receipt_ids'],hr2[5:]):
+            b['records'][rid]['bar_sha256']=market.sha(market.bar_tuple(x))
+        self.assertEqual(off.compare_off(c,m2,hr2,now,target_receipt=r,bar_receipts=b)['alternative']['status'],'CONDITIONAL_H1_ZONE_PRICE_PATH_ONLY')
+        bad={**c,'tp':98.1};bad['primary_target_frozen']=[bad[k] for k in h.FIELDS]
+        self.assertEqual(off.compare_off(bad,m2,hr2,now,target_receipt=r,bar_receipts=b)['alternative']['reason'],'PROTECTED_GROSS_OR_BASE_BAND')
+
+    def test_path_criterion_exact_native_swing_parity_and_no_scope_activation(self):
+        import alfa_h1_opposing_zone_alt_off as off
+        orig=PricePath();c,m,hr,now=orig.fixture()
+        native=h.verify_alt_horizon(c,m,hr,now)
+        self.assertIsNotNone(native)
+        cutoff=c['signal_known_ts']
+        x=off._paths(h._frame(m,h.M15,cutoff),h._frame(hr,h.H1,cutoff),c['side'],c['entry'],c['stop'],c['tp'])
+        self.assertEqual(x,{k:native[k] for k in x})
+        c,m,hr,now,r,b=self.fixture()
+        with h.cycle(now,[{'symbol':c['symbol'],h.READY:c[h.READY]}],True):
+            self.assertEqual(off.compare_off(c,m,hr,now,target_receipt=r,bar_receipts=b)['alternative']['reason'],'ACTIVE_NATIVE_OR_PRIVATE_SCOPE_FORBIDDEN')
+
 if __name__=='__main__':unittest.main()
