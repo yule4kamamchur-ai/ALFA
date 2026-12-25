@@ -306,6 +306,14 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
                 elif os.getenv('ALFA_NATIVE_DNA_AB_SOURCE_CAPTURE')=='true':
                     state['native_dna_ab_replay']={'version':'ALFA_NATIVE_DNA_AB_JOURNAL_V1','status':'HOLD_STAGE_ERROR','paired_complete':0,'pair_report_threshold':30}
             state['alfa_runtime'] = identity
+            # Optional typed V2 ordinary proof, bound by the existing state
+            # blob and sole public V1 persist receipt. No new I/O to markets;
+            # already-loaded verified native memory, flat invariant only.
+            try:
+                from ops.alfa_v2_ordinary_proof import try_embed
+                try_embed(root,previous_state,previous_memory,state,staged_memory)
+            except Exception:
+                state.pop('native_v2_ordinary_proof',None)
             _write_json(stage / STATE, state)
             _write_json(stage / EVENTS, event_index(state))
             dest = snapshots / f'{when}-{uuid4().hex[:12]}'

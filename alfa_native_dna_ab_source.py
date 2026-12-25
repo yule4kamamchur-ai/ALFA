@@ -684,7 +684,7 @@ def after_stage(previous_path,stage_path,state,previous_state):
     owner_context=v2.owner_launch_context(previous)
     continuation=v2.continuation_context(previous)
     context=owner_context if owner_context is not None else continuation
-    if owner_context is not None and owner_context.get('mode')=='REFUSED' and continuation is not None:
+    if owner_context is not None and owner_context.get('mode')=='REFUSED' and owner_context.get('unauthorized') is not True and continuation is not None:
         context=continuation if continuation.get('mode')=='CONTINUE' else dict(mode='HOLD')
         if context.get('mode')=='CONTINUE':
             # Duplicate permit request does not trigger another replay/epoch.
@@ -694,7 +694,16 @@ def after_stage(previous_path,stage_path,state,previous_state):
     if context is not None and context.get('mode') in ('REFUSED','HOLD'):
         if not context.get('already_handled'):
             state[RUNTIME_KEY]=dict(previous or {})
-            if context['mode']=='REFUSED':state[RUNTIME_KEY]['v2_launch_refusal']=dict(status='HOLD_OWNER_PERMIT',reason=context['reason'],continuity_broken=False)
+            if context['mode']=='REFUSED' and context.get('unauthorized') is not True:
+                marker=dict(status='HOLD_OWNER_PERMIT',reason=context['reason'],continuity_broken=context.get('fatal') is True)
+                if context.get('fatal') is True:
+                    # New successor attempt failed before a usable epoch.
+                    # Preserve immutable previous refusal proof; never retry.
+                    for key in ('attempted_scope_sha256','prior_denied_scope_proof_sha256'):
+                        if _digest64(context.get(key)):marker[key]=context[key]
+                    earlier=(previous or {}).get('v2_launch_refusal')
+                    if isinstance(earlier,dict):marker['previous_refusal_sha256']=digest(earlier)
+                state[RUNTIME_KEY]['v2_launch_refusal']=marker
         if root is not None:
             for name in (SOURCE_NAME,META_NAME):
                 f=root/name
