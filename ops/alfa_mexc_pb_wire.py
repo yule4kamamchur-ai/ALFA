@@ -34,9 +34,13 @@ def validate_handshake(head,key):
 
 class WS:
     def __init__(self,deadline,guard=None):
-        self.deadline=deadline;self.buf=bytearray();self.sock=None;self.guard=guard
+        self.deadline=deadline;self.buf=bytearray();self.sock=None;self.guard=guard;self.send_guard=None
     def _permit(self):
         if self.guard is not None:self.guard()
+    def _send(self,payload,stamp):
+        def invoke():
+            self._permit();stamp();return self.sock.sendall(payload)
+        return invoke() if self.send_guard is None else self.send_guard(invoke)
     def _timeout(self,limit=3.0):
         left=self.deadline-time.monotonic()
         if left<=0:raise Hold("DEADLINE")
@@ -56,7 +60,7 @@ class WS:
             self.sock=ssl.create_default_context().wrap_socket(raw,server_hostname=WS_HOST)
             key=base64.b64encode(os.urandom(16)).decode("ascii")
             msg=("GET "+WS_PATH+" HTTP/1.1\r\nHost: "+WS_HOST+"\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: "+key+"\r\nSec-WebSocket-Version: 13\r\n\r\n").encode("ascii")
-            self.sock.settimeout(self._timeout());self._permit();self.handshake_send_ns=time.monotonic_ns();self.sock.sendall(msg)
+            self.sock.settimeout(self._timeout());self._send(msg,lambda:setattr(self,'handshake_send_ns',time.monotonic_ns()))
             while b"\r\n\r\n" not in self.buf:
                 self.sock.settimeout(self._timeout());chunk=self.sock.recv(4096)
                 if not chunk:raise Hold("HANDSHAKE_CLOSED")
@@ -72,7 +76,7 @@ class WS:
     def send(self,opcode,payload):
         if type(payload) is not bytes or len(payload)>=126:raise Hold("OUTGOING_FRAME_SIZE")
         key=os.urandom(4);masked=bytes(x^key[i%4] for i,x in enumerate(payload))
-        self.sock.settimeout(self._timeout());self._permit();self.last_send_ns=time.monotonic_ns();self.sock.sendall(bytes([0x80|opcode,0x80|len(payload)])+key+masked);self.last_send_return_ns=time.monotonic_ns()
+        self.sock.settimeout(self._timeout());self._send(bytes([0x80|opcode,0x80|len(payload)])+key+masked,lambda:setattr(self,'last_send_ns',time.monotonic_ns()));self.last_send_return_ns=time.monotonic_ns()
     def receive(self):
         a,b=self._read(2);opcode=a&15;n=b&127
         if a&0x70 or not a&0x80 or b&0x80 or opcode not in (1,2,8,9,10):raise Hold("WS_FRAME_FLAGS")

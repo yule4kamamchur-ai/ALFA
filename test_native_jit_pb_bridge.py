@@ -210,7 +210,7 @@ class BoundedPBAcquisitionTests(unittest.TestCase):
             b,f,pace=case.setup_broker()
             for sym in sorted(tr.SYMBOLS-{LTC,SOL}):b.fetch('B',tr._depth(sym))
             for sym in (LTC,SOL):b.fetch('B',tr._funding(sym))
-            cap=object.__new__(tr.PBArmCapture);cap.broker=b;cap.priority=(LTC,SOL);cap.closed=False;cap.failure=None;cap.started={LTC,SOL}
+            cap=object.__new__(tr.PBArmCapture);cap.broker=b;cap.priority=(LTC,SOL);cap.closed=False;cap.failure=None;cap.started={LTC,SOL};cap.send_latch=tr._AtomicSendLatch()
             cap.scope=SimpleNamespace(nominal_ms=T);cap.deadline=11.
             cap.streams={sym:SimpleNamespace(error=None,closing=False,source=None,
                 thread=SimpleNamespace(is_alive=lambda:True)) for sym in cap.priority}
@@ -233,6 +233,40 @@ class BoundedPBAcquisitionTests(unittest.TestCase):
             with self.assertRaisesRegex(tr.Hold,'PB_GLOBAL_SOURCE_STOP'):b.fetch('B',tr._depth(SOL),pb_guard=cap)
         self.assertEqual(len(f.calls),before)
         self.assertNotIn(('B',tr._depth(SOL)),b.ledger)
+
+    def test_actual_send_latch_race_no_queued_send_after_failure(self):
+        from alfa_jit_live_transport import _AtomicSendLatch,Hold
+        from threading import Thread,Event
+        latch=_AtomicSendLatch();entered=Event();release=Event();reported=Event();latched=Event()
+        sent=Event();response=Event();trace=[];errors=[]
+        def check():
+            if reported.is_set():raise Hold('SOURCE_FAILED_BEFORE_SEND')
+        def first_write():
+            trace.append('wire1');entered.set()
+            if not release.wait(2):raise RuntimeError('fixture send timeout')
+        def first():
+            latch.invoke(check,first_write);sent.set()
+            # Simulated in-flight response outside the atomic send lock.
+            response.wait(2)
+        def failure():
+            reported.set();latch.stop('WS_FAILED');latched.set()
+        def queued():
+            try:latch.invoke(check,lambda:trace.append('wire2'))
+            except Hold as exc:errors.append(str(exc))
+        one=Thread(target=first);one.start();self.assertTrue(entered.wait(2))
+        fail=Thread(target=failure);fail.start();self.assertTrue(reported.wait(2))
+        two=Thread(target=queued);two.start()
+        self.assertFalse(latched.wait(.05))
+        release.set();self.assertTrue(sent.wait(2));self.assertTrue(latched.wait(2))
+        # The already-authorized first response remains in flight, not under
+        # the latch; the second actual application send never occurs.
+        two.join(2);self.assertFalse(two.is_alive());self.assertTrue(one.is_alive())
+        self.assertEqual(trace,['wire1']);self.assertEqual(len(errors),1)
+        response.set();one.join(2);fail.join(2)
+        self.assertFalse(one.is_alive());self.assertFalse(fail.is_alive())
+        with self.assertRaisesRegex(Hold,'PB_ATOMIC_SEND_STOP'):
+            latch.invoke(lambda:None,lambda:trace.append('wire3'))
+        self.assertEqual(trace,['wire1'])
 
     def test_process_deadline_alarm_fences_and_restores(self):
         import signal
@@ -268,7 +302,9 @@ class BoundedPBAcquisitionTests(unittest.TestCase):
             def receipt(self,arm,url):return {}
         cap=object.__new__(PBArmCapture);cap.priority=priority;cap.scope=SimpleNamespace(nominal_ms=1800000000000)
         cap.broker=Broker();cap.streams={sym:Stream(sym) for sym in priority};cap.seed_count=0;cap.deadline=10.
-        cap.closed=False;cap.failure=None;cap.started=set()
+        cap.closed=False;cap.failure=None;cap.started=set();
+        from alfa_jit_live_transport import _AtomicSendLatch
+        cap.send_latch=_AtomicSendLatch()
         with patch('alfa_jit_live_transport._wall',return_value=1800000000100),patch('time.monotonic',return_value=0.):
             cap.collect()
         self.assertEqual(calls,[('subscribe','LINK_USDT'),('subscribe','SOL_USDT'),

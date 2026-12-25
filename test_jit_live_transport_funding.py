@@ -13,8 +13,11 @@ class Response(io.BytesIO):
     status=200;headers={"Retry-After":"22"}
 class Fake:
     def __init__(self):self.calls=[];self.override={};self.entered=None;self.release=None
-    def __call__(self,request,timeout,on_wire):
-        url=request.full_url;on_wire();self.calls.append(url)
+    def __call__(self,request,timeout,on_wire,*,send_guard=None):
+        url=request.full_url
+        def send():on_wire();self.calls.append(url)
+        if send_guard is None:send()
+        else:send_guard(send)
         if self.entered is not None and url in self.override:self.entered.set();assert self.release.wait(2)
         sym=url.split("/")[-1].split("?")[0]
         p=self.override.get(url,api([]) if url==COMMON else depth(sym) if "/depth/" in url else funding(sym))
@@ -92,6 +95,11 @@ class TransportTests(unittest.TestCase):
         with patch.object(urllib.request,"build_opener",side_effect=build),patch.object(urllib.request.AbstractHTTPHandler,"do_open",do_open):
             result=m._open(urllib.request.Request(COMMON),1,lambda:trace.append("wire"))
         self.assertEqual(result,"mocked");self.assertEqual(trace,["connect","wire","send"])
+        trace.clear();latch=m._AtomicSendLatch()
+        with patch.object(urllib.request,"build_opener",side_effect=build),patch.object(urllib.request.AbstractHTTPHandler,"do_open",do_open):
+            result=m._open(urllib.request.Request(COMMON),1,lambda:trace.append("wire"),
+                send_guard=lambda send:latch.invoke(lambda:trace.append("guard"),send))
+        self.assertEqual(result,"mocked");self.assertEqual(trace,["connect","guard","wire","send"])
     def test_source_validation(self):
         p=funding(LTC)
         for k,v in (("symbol","SOL_USDT"),("collectCycle",0),("timestamp",T+1),("nextSettleTime",T-500),("fairPrice","NaN"),("fundingRate","inf")):

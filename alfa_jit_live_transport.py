@@ -17,7 +17,7 @@ def _wall():return time.time_ns()//1_000_000
 def _depth(sym):return HOST+"/api/v1/contract/depth/"+sym+"?limit=10"
 def _funding(sym):return HOST+"/api/v1/contract/funding_rate/"+sym
 
-def _open(request,timeout,on_wire):
+def _open(request,timeout,on_wire,*,send_guard=None):
     """Stamp actual low-level HTTP socket-send invocation after DNS/TLS connect.
     No packet-level delivery proof; accepted receipt also requires HTTP 200.
     """
@@ -26,8 +26,10 @@ def _open(request,timeout,on_wire):
             if self.sock is None:
                 if not self.auto_open:raise Hold("NO_SOCKET")
                 self.connect()
-            on_wire()
-            return super().send(data)
+            def invoke():
+                on_wire()
+                return super(WitnessHTTP,self).send(data)
+            return invoke() if send_guard is None else send_guard(invoke)
     class WitnessHandler(urllib.request.HTTPSHandler):
         def https_open(self,req):
             return self.do_open(WitnessHTTP,req,context=self._context)
@@ -178,27 +180,34 @@ class Broker:
                 wire=self.wall();wire_mono=self.mono()
                 if not 0<queue<=attempt<=wire:raise Hold("WIRE_CLOCK_ORDER")
             request=urllib.request.Request(url,method="GET",headers={"User-Agent":"ALFA-PAPER/1","Accept":"application/json","Connection":"close"})
+            def halt(reason,headers=None):
+                if pb_guard is not None:pb_guard.latch_failure(reason)
+                self._halt(reason,headers)
             try:
-                with self.open(request,timeout,on_wire) as resp:
+                # Exact live opener supports a short atomic send/latch guard;
+                # response body/headers are never held under that guard.
+                response=(self.open(request,timeout,on_wire,send_guard=pb_guard.atomic_send)
+                          if pb_guard is not None else self.open(request,timeout,on_wire))
+                with response as resp:
                     status=resp.status
                     if status!=200:
-                        self._halt("HTTP_"+str(status),resp.headers);raise Hold("HTTP_"+str(status))
+                        halt("HTTP_"+str(status),resp.headers);raise Hold("HTTP_"+str(status))
                     headers=resp.headers
                     raw=resp.read(MAX_BODY+1);recv=self.wall()
                 if wire is None or recv<wire or len(raw)>MAX_BODY:raise Hold("INVALID_RECEIVE")
                 payload=json.loads(raw.decode("utf-8"))
                 if type(payload) is dict and type(payload.get("code")) is int and payload["code"]==429:
-                    self._halt("API_429",headers);raise Hold("API_429")
+                    halt("API_429",headers);raise Hold("API_429")
                 ts=_validate(payload,url,recv)
                 immutable=json.dumps(payload,sort_keys=True,separators=(",",":"),allow_nan=False)
                 self.receipts[key]=RawReceipt(arm,url,queue,attempt,wire,recv,ts,immutable)
                 result="VALID";return json.loads(immutable)
             except urllib.error.HTTPError as exc:
-                status=exc.code;self._halt("HTTP_"+str(status),exc.headers);exc.close()
+                status=exc.code;halt("HTTP_"+str(status),exc.headers);exc.close()
                 result=self.stop;raise Hold(result) from None
             except Exception as exc:
                 result=exc.args[0] if isinstance(exc,Hold) else type(exc).__name__
-                self._halt(result);raise Hold(result) from None
+                halt(result);raise Hold(result) from None
             finally:self.attempt_log.append({"arm":arm,"url":url,"queue_ms":queue,"attempt_ms":attempt,"wire_ms":wire,"wire_mono":wire_mono,"receive_ms":recv,"http_status":status,"result":result})
     def bind(self,arm):
         return BoundFetcher(self,arm)
@@ -239,6 +248,25 @@ PB_MAX_BUFFER_BYTES=2_097_152
 PB_MAX_TOTAL_FRAMES=128
 
 
+class _AtomicSendLatch:
+    """Short physical application-send invocation vs failure latch.
+
+    An invocation already holding the lock may finish its bounded socket
+    write. No queued invocation starts after the latch. Never hold this lock
+    while reading HTTP/WS responses or while acquiring broker.lock.
+    """
+    def __init__(self):
+        self._lock=Lock();self.reason=None
+    def stop(self,reason):
+        with self._lock:
+            self.reason=self.reason or reason
+    def invoke(self,check,send):
+        with self._lock:
+            if self.reason is not None:raise Hold('PB_ATOMIC_SEND_STOP')
+            check()
+            return send()
+
+
 class _BufferedPBStream:
     """One subscriber, exact actual receive clocks, one REST seed, no reconnect."""
     def __init__(self,symbol,candidate,deadline):
@@ -275,9 +303,10 @@ class _BufferedPBStream:
             with self.condition:
                 if not self.closing:
                     self.error=str(exc) if isinstance(exc,(PBHold,Hold)) else type(exc).__name__;notify=True
-                    if self.source is not None:self.source.invalidate()
                 self.condition.notify_all()
-            if notify and self.failure_callback is not None:self.failure_callback(self.error)
+            if notify:
+                if self.failure_callback is not None:self.failure_callback(self.error)
+                if self.source is not None:self.source.invalidate()
 
     def _consume(self,body,receive):
         # Must be called under condition. No market payload written/logged.
@@ -343,7 +372,7 @@ class PBArmCapture:
         if auth is not _PB_CAPTURE_AUTH:raise Hold('PB_CAPTURE_AUTH')
         from alfa_jit_pb_bridge import native_spec_digest
         self.scope=scope;self.stage=stage;self.broker=broker;self.priority=tuple(priority)
-        self.deadline=deadline;self.streams={};self.seed_count=0;self.closed=False;self.started=set();self.failure=None
+        self.deadline=deadline;self.streams={};self.seed_count=0;self.closed=False;self.started=set();self.failure=None;self.send_latch=_AtomicSendLatch()
         eligible=stage.primary._preflow[1]
         for sym in self.priority:
             candidates=[c for c in eligible if c.get('symbol')==sym]
@@ -351,23 +380,31 @@ class PBArmCapture:
                 raise Hold('PB_NATIVE_PRIORITY_OR_SPEC_UNKNOWN')
             stream=_BufferedPBStream(sym,deepcopy(candidates[0]),deadline)
             stream.wire.guard=self.check_all_started
+            stream.wire.send_guard=self.atomic_send
             stream.failure_callback=self.fail_stream
             self.streams[sym]=stream
+
+    def latch_failure(self,reason):
+        self.send_latch.stop(reason)
+        self.failure=self.failure or reason
 
     def fail_stream(self,reason):
         # Reader sets stream.error before requesting this global stop; the
         # actual wire callback can observe failure even while broker lock is held.
-        self.failure=self.failure or reason
+        self.latch_failure(reason)
         with self.broker.lock:self.broker._halt('PB_STREAM_'+reason)
 
     def check_all_started(self):
-        if (self.closed or self.failure or self.broker.stop or time.monotonic()>=self.deadline
+        if (self.closed or self.failure or self.send_latch.reason is not None or self.broker.stop or time.monotonic()>=self.deadline
             or _wall()//60000!=self.scope.nominal_ms//60000):
             raise Hold('PB_GLOBAL_SOURCE_STOP')
         for sym in tuple(self.started):
             stream=self.streams[sym]
             if stream.error or stream.closing or stream.thread is None or not stream.thread.is_alive():
                 raise Hold('PB_GLOBAL_SOURCE_STOP')
+
+    def atomic_send(self,send):
+        return self.send_latch.invoke(self.check_all_started,send)
 
     def before_seed_wire(self,url):
         self.check_all_started()
@@ -415,7 +452,7 @@ class PBArmCapture:
             return actual,pairs
 
     def close(self):
-        self.closed=True;failed=False
+        self.closed=True;self.send_latch.stop('PB_CAPTURE_CLOSED');failed=False
         for s in self.streams.values():
             try:s.close()
             except Exception:failed=True
@@ -456,7 +493,9 @@ def capture_pb_priority_arm(scope,stage,broker,priority):
             captured.collect();yield captured
         except Exception as exc:
             # No reconnect, no second seed, no fallback REST decision on this arm.
-            with broker.lock:broker._halt(str(exc) if isinstance(exc,(Hold,PBHold)) else type(exc).__name__)
+            reason=str(exc) if isinstance(exc,(Hold,PBHold)) else type(exc).__name__
+            if captured is not None:captured.latch_failure(reason)
+            with broker.lock:broker._halt(reason)
             raise
         finally:
             disarm()
