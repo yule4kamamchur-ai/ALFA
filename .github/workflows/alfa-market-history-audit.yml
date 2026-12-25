@@ -1,0 +1,22 @@
+name: ALFA one bounded MARKET history audit
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+permissions: {}
+jobs:
+  audit:
+    if: github.repository == 'yule4kamamchur-ai/ALFA' && github.repository_id == '1503999681' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'research/market-history-audit-20261225-0700-1200' && github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.event.sender.id == 286479969 && github.event.action == 'opened'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 -B ops/research_market_history_audit.py
