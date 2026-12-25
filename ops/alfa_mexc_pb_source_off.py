@@ -10,6 +10,16 @@ from threading import RLock
 from ops.alfa_mexc_pb_depth_off import Book, Hold, decode, _d
 
 @dataclass(frozen=True)
+class EngineFrameAnchor:
+    generation: str
+    version: int
+    cts_ms: int
+    system_ms: int
+    receive_ms: int
+    apply_ms: int
+    frame_sha256: str
+
+@dataclass(frozen=True)
 class TopChange:
     side: str
     previous: tuple
@@ -24,6 +34,26 @@ class TopChange:
     # Merged updates can hide transient top changes. This is the frame's
     # engine-clock upper bound, not a per-level timestamp or a fill.
     timing: str = "CONTIGUOUS_FRAME_BOUND_NOT_PER_LEVEL"
+    prior_frame: EngineFrameAnchor | None = None
+
+@dataclass(frozen=True)
+class PriceChangeInterval:
+    """Only exchange-clock bounds of net top-price change, no quote event.
+
+    The local/exchange clock offset is not proven by a receive timestamp.
+    This detached receipt must never be passed as a native fill or quote_ts.
+    """
+    symbol: str
+    generation: str
+    side: str
+    change: TopChange | None
+    lower_engine_cts_ms: int | None
+    upper_engine_cts_ms: int | None
+    decision_ms: int
+    status: str
+    exact_bbo_event_ms: None = None
+    local_chronology_status: str = "UNKNOWN_NO_VERIFIED_CLOCK_BOUND"
+    execution: str = "UNKNOWN"
 
 @dataclass(frozen=True)
 class BookReceipt:
@@ -109,13 +139,19 @@ class Source:
                     raise Hold("SYSTEM_CLOCK_REGRESSION")
                 self._units(u.bids);self._units(u.asks)
                 before=self._top()
+                previous=b.last
+                # REST seed has no matching-engine CTS. Only a prior actual
+                # contiguous PB update can supply the lower exchange-clock bound.
+                prior_frame=(EngineFrameAnchor(self._generation,previous.end,previous.engine_ms,
+                    previous.system_ms,previous.receive_ms,self._applied,self._frame_hash)
+                    if previous is not None else None)
                 digest=sha256(frame).hexdigest()
                 b.apply(u)
                 after=self._top()
                 for side in ("bid","ask"):
                     if before[side]!=after[side]:
                         c=TopChange(side,before[side],after[side],u.begin,u.end,
-                          u.engine_ms,u.system_ms,u.receive_ms,apply_ms,digest)
+                          u.engine_ms,u.system_ms,u.receive_ms,apply_ms,digest,prior_frame=prior_frame)
                         self._change[side]=c
                         if before[side][0]!=after[side][0]:self._price_change[side]=c
                 self._applied=apply_ms
@@ -142,6 +178,34 @@ class Source:
               u.receive_ms,self._applied,decision_ms,self._frame_hash,bids,asks,
               self._change["bid"],self._change["ask"],self._price_change["bid"],self._price_change["ask"])
             return self._issued
+    def price_change_interval(self, receipt, side, *, decision_ms):
+        """Return the actual previous/current frame interval, if observed.
+
+        Exact source receipt and current source generation are mandatory.
+        A later unchanged/quantity-only frame cannot move the price interval.
+        This API does not verify a native active slot, clock offset, strict
+        fill threshold, queue, or earlier lifecycle barriers; no admission.
+        """
+        with self._lock:
+            self.require_current(receipt,decision_ms=decision_ms)
+            if side not in ("bid","ask"):raise Hold("INTERVAL_SIDE")
+            c=self._price_change[side]
+            if c is None:
+                return PriceChangeInterval(receipt.symbol,receipt.generation,side,None,None,None,
+                    decision_ms,"UNKNOWN_NO_PRICE_CHANGE")
+            p=c.prior_frame
+            if p is None:
+                return PriceChangeInterval(receipt.symbol,receipt.generation,side,c,None,c.observed_cts_ms,
+                    decision_ms,"UNKNOWN_NO_PREVIOUS_ENGINE_FRAME")
+            if p.generation!=receipt.generation or p.version+1!=c.begin or p.cts_ms>c.observed_cts_ms:
+                raise Hold("INTERVAL_CONTINUITY")
+            if p.cts_ms==c.observed_cts_ms:
+                status="UNKNOWN_ENGINE_CLOCK_RESOLUTION"
+            elif decision_ms-c.observed_cts_ms>2000:
+                status="HISTORICAL_ENGINE_INTERVAL_ONLY"
+            else:status="OBSERVED_ENGINE_INTERVAL_ONLY"
+            return PriceChangeInterval(receipt.symbol,receipt.generation,side,c,p.cts_ms,c.observed_cts_ms,
+                decision_ms,status)
     def require_current(self, receipt, *, decision_ms):
         """Use at consumer's actual decision while source owner is live.
         Reject after newer frame or invalidation; do not reuse old geometry.
