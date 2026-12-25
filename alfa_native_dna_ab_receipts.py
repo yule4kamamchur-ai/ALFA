@@ -69,6 +69,17 @@ def _variant(c,session,now):
         symbol=c['symbol'],side=c['side'],route=route,model_schema=model,order_type='LIMIT',
         entry=entry,stop=stop,tp=tp,tick=tick,origin=origin,native_nominal_ttl_min=nominal)
 
+def _sizing_matches(c,a):
+    z,w=c.get('sizing'),a.get('sizing')
+    if not isinstance(z,dict) or not isinstance(w,dict):
+        return False
+    d=z.get('primary_leverage_witness_sha256')
+    keys=('contracts','contract_size','contract_step','v168_reserved_margin_usd',
+          'portfolio_reserved_risk_usd','v168_net_rr_usd','v168_net_tp_usd','v168_leverage')
+    return (type(d) is str and re.fullmatch('[a-f0-9]{64}',d) is not None
+        and d==w.get('primary_leverage_witness_sha256')
+        and all(_positive(z.get(k)) and _positive(w.get(k)) and z[k]==w[k] for k in keys))
+
 def _active_receipt(c,variant,active,now):
     exact=[a for a in active if isinstance(a,dict)
         and a.get('primary_target_frozen')==c.get('primary_target_frozen')
@@ -83,7 +94,8 @@ def _active_receipt(c,variant,active,now):
     a=exact[0]
     placed,expires=a.get('placed_ts'),a.get('expires_ts')
     if not (type(placed) is int and placed==now and type(expires) is int and expires>=placed
-            and a.get('phase')=='PENDING_LIMIT' and a.get('opened_ts') is None):
+            and a.get('phase')=='PENDING_LIMIT' and a.get('opened_ts') is None
+            and _sizing_matches(c,a)):
         return dict(status=UNKNOWN)
     trade=_text(a.get('trade_id'))
     return dict(status='NATIVE_LIMIT_PLACED',placed_ts=placed,expires_ts=expires,actual_ttl_ms=expires-placed,
@@ -140,14 +152,15 @@ class NativeABReceipts:
                 'POST_PRESSURE_FILTER' if ident in pools[3] else
                 'BTC_PRESSURE_FILTER' if ident in pools[2] else
                 'SIGNAL_GATE_FILTER' if ident in pools[1] else 'ADMISSION_UNAVAILABLE')
+            execution=_active_receipt(c,v,native_active,self.now) if selected else {'status':NOT_EVALUATED}
             baseline=dict(stage=stage,outcome=_text(reason) or UNKNOWN,
                 pool=True,available=ident in pools[1],signal_gate_pass=ident in pools[2],
                 btc_pressure_pass=ident in pools[3],post_pilot_weak_pass=ident in pools[4],
                 final_gate_status='SELECTED_NOT_EXECUTION' if selected else ('REJECTED' if final_rejected else NOT_EVALUATED),
-                sizing_status='NATIVE_SELECTED_SIZING' if selected else 'UNVERIFIED_FINAL_OR_PREVIEW',
+                sizing_status='NATIVE_SELECTED_SIZING' if execution['status']=='NATIVE_LIMIT_PLACED' else 'UNVERIFIED_FINAL_OR_PREVIEW',
                 sizing=_fields(c.get('sizing'),'contracts contract_size contract_step v168_reserved_margin_usd v168_margin_usd portfolio_reserved_risk_usd v168_net_rr_usd v168_net_tp_usd v168_leverage v168_planned_loss_cost_usd v168_planned_tp_cost_usd v168_funding_reserve_rate primary_leverage_witness_sha256'),
                 costs=_fields(c,'entry_fee_rate exit_fee_rate entry_slip_rate exit_slip_rate funding_rate spread_cost_rate'),
-                execution=_active_receipt(c,v,native_active,self.now) if selected else {'status':NOT_EVALUATED})
+                execution=execution)
             v.update(session_id=self.session,asof_ts=self.now,source_build_sha=self.build_sha,
                 decision_state_sha256=None,prepared_input_sha256=None,
                 baseline=baseline,alternative={'status':NOT_EVALUATED,'reason':'EXACT_DETACHED_NATIVE_REPLAY_NOT_AVAILABLE'})

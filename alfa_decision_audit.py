@@ -57,7 +57,8 @@ class CycleAudit:
         self.market = {}
         self.errors = 0
         self.native_ab_cycle = None
-        if native_ab_session is not None:
+        self.native_ab_requested = native_ab_session is not None
+        if self.native_ab_requested:
             try:self.native_ab_cycle=native_ab.NativeABReceipts(now,native_ab_session,native_ab_build)
             except Exception:pass
         self.base_context_cycle = None
@@ -225,4 +226,6 @@ class CycleAudit:
         if self.native_ab_cycle is not None:
             try:result['native_dna_ab_receipts']=self.native_ab_cycle.report()
             except Exception:result['native_dna_ab_receipts']={'version':native_ab.VERSION,'status':'INCOMPLETE','paired_status':'NOT_EVALUATED'}
+        elif self.native_ab_requested:
+            result['native_dna_ab_receipts']={'version':native_ab.VERSION,'status':'INCOMPLETE','reason':'OBSERVER_INIT_ERROR','paired_status':'NOT_EVALUATED'}
         return result
