@@ -207,10 +207,12 @@ class MarketCycle:
             # Selection is distinct from actual OPEN/PENDING. Confirm only
             # an exact native active receipt whose identity and time match.
             sig=_text(c.get('signal_id'))
-            records=[a for a in active if isinstance(a,dict) and sig is not None and a.get('signal_id')==sig
+            known_variant=_variant(c,event)
+            records=[a for a in active if isinstance(a,dict) and known_variant is not None and a.get('signal_id')==sig
                      and a.get('symbol')==c.get('symbol') and a.get('side')==c.get('side')
                      and _order(a.get('order_type') or a.get('route'))==order
-                     and (event is None or a.get('signal_event_key')==event[2])]
+                     and a.get('signal_event_key')==event[2] and a.get('model_schema')==c.get('model_schema')
+                     and all(type(a.get(k)) in (int,float) and a.get(k)==c.get(k) for k in ('entry','stop','tp'))]
             receipt='UNKNOWN'
             if len(records)==1:
                 a=records[0]

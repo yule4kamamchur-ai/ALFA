@@ -78,12 +78,19 @@ class TestMarketCycleFunnel(unittest.TestCase):
 
     def test_native_receipt_missing_stale_or_ambiguous_unknown(self):
         for active in ([],[{**cand(),'phase':'OPEN','opened_ts':NOW-1}],
-                [{**cand(),'phase':'OPEN','opened_ts':NOW},{**cand(),'phase':'OPEN','opened_ts':NOW}]):
+                [{**cand(),'phase':'OPEN','opened_ts':NOW},{**cand(),'phase':'OPEN','opened_ts':NOW}],
+                [{**cand(signal_event_key=None),'phase':'OPEN','opened_ts':NOW}],
+                [{**cand(model_schema='WRONG'),'phase':'OPEN','opened_ts':NOW}],
+                [{**cand(tp=105.),'phase':'OPEN','opened_ts':NOW}]):
             a=da.CycleAudit(NOW,market_diagnostics=True);c=cand();a.target(1,c,{'money_ok':True})
             out=a.finish({},[c],[c],[c],[c],[c],final_rejections={},native_active=active)
             m=out['market_limit_funnel']['by_raw_and_target_order']['MARKET']
             self.assertEqual(m['native_selected_receipts'],{'UNKNOWN':1})
             self.assertEqual(m['funded_preview'],{'NOT_EVALUATED_OR_UNOBSERVED':1})
+        a=da.CycleAudit(NOW,market_diagnostics=True);c=cand(signal_event_key=None);a.target(1,c,{})
+        active=[{**c,'phase':'OPEN','opened_ts':NOW}]
+        out=a.finish({},[c],[c],[c],[c],[c],final_rejections={},native_active=active)
+        self.assertEqual(out['market_limit_funnel']['by_raw_and_target_order']['MARKET']['native_selected_receipts'],{'UNKNOWN':1})
 
     def test_bounded_identity_and_reason_failure_is_explicit(self):
         with patch.object(md,'MAX_IDENTITIES',2),patch.object(md,'MAX_REASONS',4):
@@ -131,7 +138,9 @@ class TestMarketCycleFunnel(unittest.TestCase):
                 return root,out
         on,report=run(True);off,baseline=run(False)
         primary=report['accounts']['V168_PROFIT_5_7']
-        self.assertEqual(primary['decision_audit']['market_limit_funnel']['scope'],'PRIMARY_PAPER_ONLY')
+        audit=primary['decision_audit'];self.assertGreater(audit['raw_candidates'],0)
+        funnel=audit['market_limit_funnel'];self.assertEqual(funnel['scope'],'PRIMARY_PAPER_ONLY')
+        self.assertEqual(sum(g['raw_observations'] for g in funnel['by_raw_and_target_order'].values())+funnel['excluded_research_raw_observations'],audit['raw_candidates'])
         def remove(x):
             if isinstance(x,dict):
                 return {k:remove(v) for k,v in x.items() if k!='market_limit_funnel'}
