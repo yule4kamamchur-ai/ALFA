@@ -38,7 +38,7 @@ def git_bytes(repo, *args):
         env.pop(key,None)
     return subprocess.run(['git','-C',str(repo),*args],env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8,check=True).stdout
 
-def build_receipt(env: Mapping[str,str], git=git_bytes, *, ordinary_hook=None):
+def build_receipt(env: Mapping[str,str], git=git_bytes):
     expected={'GITHUB_REPOSITORY':REPO,'GITHUB_REPOSITORY_ID':str(REPO_ID),'GITHUB_ACTOR_ID':OWNER_ID,
               'GITHUB_REF':'refs/heads/main','GITHUB_REF_PROTECTED':'true','GITHUB_EVENT_NAME':'workflow_dispatch',
               'GITHUB_RUN_ATTEMPT':'1','GITHUB_ACTIONS':'true','GITHUB_WORKFLOW_REF':REPO+'/'+WORKFLOW+'@refs/heads/main',
@@ -69,13 +69,9 @@ def build_receipt(env: Mapping[str,str], git=git_bytes, *, ordinary_hook=None):
             str(health.get('run_attempt'))=='1' and health.get('status')=='OK' and type(ts) is int and ts>0 and mem.get('last_run_ts')==ts,
             'HOLD_NATIVE_TWIN')
     # Return only approved public provenance metadata, never source content.
-    receipt={'version':'ALFA_PERSIST_RECEIPT_V1','repository_id':REPO_ID,'run_id':run,'run_attempt':1,'workflow':WORKFLOW,
+    return {'version':'ALFA_PERSIST_RECEIPT_V1','repository_id':REPO_ID,'run_id':run,'run_attempt':1,'workflow':WORKFLOW,
             'build_sha':build,'runtime_sha':head,'runtime_parent':parents[0],'runtime_tree':tree,
             'state_blob':sb,'memory_blob':mb,'updated_ts':ts}
-    if ordinary_hook is not None:
-        try:ordinary_hook(env,receipt,state,mem,repo,git)
-        except Exception:pass # optional hash-only companion; V1 remains exact
-    return receipt
 
 def write_receipt(temp: Path, receipt: dict):
     raw=(json.dumps(receipt,sort_keys=True,separators=(',',':'))+'\n').encode('ascii')
@@ -110,15 +106,7 @@ def emit_attestation_output(env:Mapping[str,str], digest:str):
 
 def main():
     try:
-        # Import solely from the exact checked-out code. V1 output schema,
-        # artifact and attestation remain byte-for-byte unchanged.
-        ordinary=None
-        try:
-            import sys
-            sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-            from ops.alfa_v2_ordinary_proof import try_emit as ordinary
-        except Exception:pass
-        receipt=build_receipt(os.environ,ordinary_hook=ordinary);digest=write_receipt(Path(os.environ['RUNNER_TEMP']),receipt)
+        receipt=build_receipt(os.environ);digest=write_receipt(Path(os.environ['RUNNER_TEMP']),receipt)
     except Exception:
         # No exception details or source bytes in public logs; caller continues PAPER.
         print('HOLD_PUBLIC_PERSIST_RECEIPT');return 2

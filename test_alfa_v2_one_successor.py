@@ -1,6 +1,6 @@
 """Generated provider/ledger fixtures only. No network, actual run or market."""
 from copy import deepcopy
-import hashlib,json,os,tempfile,unittest
+import base64,hashlib,json,os,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
 from ops import alfa_v2_one_successor as v
@@ -32,12 +32,16 @@ def receipt(run,runtime,parent,blob='3'*40):
         run_attempt=1,workflow=base.WORKFLOW,build_sha=run['head_sha'],runtime_sha=runtime,
         runtime_parent=parent,runtime_tree='4'*40,state_blob=blob,memory_blob='5'*40,
         updated_ts=(1798199059099 if run['run_number']==3774 else (1798199059098 if run['run_number']==3775 else NOW+run['run_number'])))
+def fixture_meta(r):
+    return dict(status='SOURCE_STORED_EPHEMERAL',code_build_sha=r['build_sha'],prior_runtime_sha=r['runtime_parent'],
+        asof_ts=r['updated_ts'],frame_sha256='d'*64,prior_book_sha256='c'*64,baseline_receipt_sha256='e'*64)
 def typed(run,r,fp=FINGERPRINT,hist=HISTORY):
     ordinary=dict(event='workflow_dispatch',owner_actor_id=int(base.OWNER_ID),sender_id=int(base.OWNER_ID),
         run_number=run['run_number'],run_attempt=1,protected_main=True,persist=True,bootstrap=False,
         reset=False,candidate=False,v2_requested=False,private_capture=False)
-    body=dict(version=op.VERSION,v1_receipt_sha256=op.digest(r),receipt=r,ordinary_scope=ordinary,
-        native_source_sha256='d'*64,protected_primary=fp,old_history=hist,prior_denied_scope_proof=op.DENIED_PROOF)
+    body=dict(version=op.VERSION,source_identity=dict(run_id=r['run_id'],build_sha=r['build_sha'],runtime_parent=r['runtime_parent'],
+        updated_ts=r['updated_ts']),ordinary_scope=ordinary,native_source_sha256=src.digest(fixture_meta(r)),
+        protected_primary=fp,old_history=hist,prior_denied_scope_proof=op.DENIED_PROOF)
     return {**body,'proof_sha256':op.digest(body)}
 def art(data,i):
     return dict(artifact_id=i,artifact_sha256=op.digest(['archive',i]),content_sha256=op.digest(data))
@@ -54,8 +58,8 @@ class FakeProvider:
             n=r['run_number']
             if n==3774:rr=receipt(r,op.DENIED_PROOF['runtime_sha'],op.DENIED_PROOF['actual_prior'],op.DENIED_PROOF['state_blob'])
             elif n==3775:rr=receipt(r,op.DENIED_PROOF['actual_prior'],op.DENIED_PROOF['authorized_prior'])
-            elif n==ANCHOR_NO:rr=receipt(r,ANCHOR,op.DENIED_PROOF['runtime_sha'])
-            elif n==OWNER_NO+1:rr=receipt(r,CHILD,ANCHOR)
+            elif n==ANCHOR_NO:rr=receipt(r,ANCHOR,op.DENIED_PROOF['runtime_sha'],'6'*40)
+            elif n==OWNER_NO+1:rr=receipt(r,CHILD,ANCHOR,'7'*40)
             else:continue
             self.receipts[r['id']]=rr
             if n in (ANCHOR_NO,OWNER_NO+1):self.typed[r['id']]=typed(r,rr)
@@ -68,8 +72,13 @@ class FakeProvider:
             dict(name='Persist only after a successful, explicitly requested cycle',conclusion='success')])]
     def artifact(self,rid,name,file,build):
         if name=='alfa-paper-persist-receipt-v1':return deepcopy(self.receipts[rid]),art(self.receipts[rid],rid+10)
-        if name==op.ARTIFACT:return deepcopy(self.typed[rid]),art(self.typed[rid],rid+20)
         raise AssertionError('unexpected artifact')
+    def state_blob(self,sha):
+        selected=[r for r in self.receipts.values() if r['state_blob']==sha]
+        if len(selected)!=1:raise ValueError('V2_PROVIDER_ARTIFACT')
+        r=selected[0];proof=self.typed[r['run_id']]
+        return dict(alfa_runtime=base.IDENT,updated_ts=r['updated_ts'],health=dict(source='GITHUB_ACTIONS',status='OK',run_id=r['run_id'],run_attempt=1),
+            main_summary=dict(decision_audit=dict(native_dna_ab_source=fixture_meta(r))),**{op.STATE_KEY:deepcopy(proof)},_test_history=proof['old_history'])
     def legacy_build(self,b):
         if self.bad_legacy:raise ValueError('V2_PROVIDER_LEGACY_BUILD')
         if b!=op.DENIED_PROOF['build_sha']:raise AssertionError('unknown legacy')
@@ -91,7 +100,7 @@ class SuccessorTests(unittest.TestCase):
         n=ANCHOR_NO if actual==ANCHOR else OWNER_NO+1
         rr=api.receipts[n+900000]
         current={k:rr[k] for k in ('runtime_sha','runtime_parent','runtime_tree','state_blob','memory_blob','updated_ts')}
-        current.update(run_id=rr['run_id'],native_source_sha256='d'*64,protected_primary=FINGERPRINT,old_history=HISTORY)
+        current.update(run_id=rr['run_id'],native_source_sha256=src.digest(fixture_meta(rr)),protected_primary=FINGERPRINT,old_history=HISTORY)
         env={'GITHUB_RUN_ID':str(RUN_ID)}
         # Exact anchor mode cannot also have a completed later ordinary.
         if actual==ANCHOR:api.runs0[-1]['status']='queued';api.runs0[-1]['conclusion']=None
@@ -101,7 +110,8 @@ class SuccessorTests(unittest.TestCase):
         for actual,count in ((ANCHOR,0),(CHILD,1)):
             with self.subTest(actual=actual):
                 api=FakeProvider();env,p,c=self.inputs(api,actual)
-                rec=v.resolve(env,p,api,c,NOW)
+                with patch.object(op,'known_history',side_effect=lambda state:state['_test_history']):
+                    rec=v.resolve(env,p,api,c,NOW)
                 self.assertEqual(rec['successor_count'],count)
                 self.assertEqual(rec['prior_runtime_sha'],actual)
                 self.assertEqual(rec['anchor_runtime_sha'],ANCHOR)
@@ -121,7 +131,7 @@ class SuccessorTests(unittest.TestCase):
                 if kind=='parent':c['runtime_parent']='7'*40
                 elif kind=='fingerprint':
                     cp=api.typed[OWNER_NO+1+900000];fp={**FINGERPRINT,'sha256':'7'*64}
-                    api.typed[OWNER_NO+1+900000]=typed(api.runs0[-1],cp['receipt'],fp)
+                    api.typed[OWNER_NO+1+900000]=typed(api.runs0[-1],api.receipts[OWNER_NO+1+900000],fp)
                 elif kind=='artifact':api.typed[OWNER_NO+1+900000]['proof_sha256']='7'*64
                 elif kind=='extra':api.runs0.append(run(OWNER_NO+2))
                 elif kind=='lineage':api.receipts[ANCHOR_NO+900000]['runtime_parent']='7'*40
@@ -130,7 +140,7 @@ class SuccessorTests(unittest.TestCase):
                 elif kind=='current':api.runs0[-2]['id']=1
                 elif kind=='anchor':p['anchor_runtime_sha']='7'*40
                 elif kind=='history':c['old_history']={**HISTORY,'decision_count':13}
-                with self.assertRaises((ValueError,AssertionError)):v.resolve(env,p,api,c,NOW)
+                with patch.object(op,'known_history',side_effect=lambda state:state['_test_history']),self.assertRaises((ValueError,AssertionError)):v.resolve(env,p,api,c,NOW)
 
     def test_bounded_lineage_gap_and_attempt_proof(self):
         for kind in ('gap','canceled','repeat','denied'):
@@ -140,7 +150,7 @@ class SuccessorTests(unittest.TestCase):
                 elif kind=='canceled':api.runs0[1]['conclusion']='cancelled'
                 elif kind=='repeat':api.runs0.append(deepcopy(api.runs0[1]))
                 elif kind=='denied':api.receipts[op.DENIED_PROOF['run_id']]['state_blob']='7'*40
-                with self.assertRaises(ValueError):v.resolve(env,p,api,c,NOW)
+                with patch.object(op,'known_history',side_effect=lambda state:state['_test_history']),self.assertRaises(ValueError):v.resolve(env,p,api,c,NOW)
 
     def test_provider_owner_event_exact_input_and_no_unauthorized_fatal(self):
         api=FakeProvider();_,p,_=self.inputs(api)
@@ -169,7 +179,8 @@ class SuccessorTests(unittest.TestCase):
             # Exact new provider preflight context is consumed locally once;
             # no API call inside ordinary stage. Generated provider only.
             _,_,actual=self.inputs(api)
-            rec=v.resolve({'GITHUB_RUN_ID':str(RUN_ID)},p,api,actual,NOW)
+            with patch.object(op,'known_history',side_effect=lambda state:state['_test_history']):
+                rec=v.resolve({'GITHUB_RUN_ID':str(RUN_ID)},p,api,actual,NOW)
             v.write_context(env,dict(mode='GENESIS',permit=old._signed(rec,'preflight_sha256')))
             with patch.object(old,'_historical',return_value=({},[],[])):
                 ctx=v.owner_context({},env,NOW)
@@ -180,6 +191,19 @@ class SuccessorTests(unittest.TestCase):
             self.assertFalse((root/v.DIR/v.CONTEXT).exists())
 
 
+    def test_exact_provider_state_blob_hash_and_size(self):
+        raw=b'{"native_v2_ordinary_proof":{"version":"fixture"}}'
+        sha1=base.git_blob(raw)
+        reply=dict(sha=sha1,encoding='base64',size=len(raw),content=base64.b64encode(raw).decode('ascii'))
+        api=v.Provider('fixture-token')
+        with patch.object(api,'get',return_value=json.dumps(reply).encode()) as call:
+            self.assertEqual(api.state_blob(sha1)['native_v2_ordinary_proof']['version'],'fixture')
+            call.assert_called_once_with(v.API_ROOT+'/git/blobs/'+sha1,3*1024*1024)
+        for bad in ({**reply,'size':len(raw)+1},{**reply,'content':base64.b64encode(b'other').decode()},
+                    {**reply,'sha':'f'*40},{**reply,'encoding':'utf-8'}):
+            with patch.object(api,'get',return_value=json.dumps(bad).encode()),self.assertRaises(ValueError):
+                api.state_blob(sha1)
+
     def test_native_flat_fingerprint_actual_generated_state(self):
         import alfa_runtime as runtime
         import mexc_paper_session_reset as reset
@@ -188,45 +212,54 @@ class SuccessorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d,patch.dict(os.environ):
             top=Path(d);SourceReplayTests().cfg(top);root=top/'alfa-private'/'.alfa-state'
             helper=stock.LedgerRecoveryRegressionTests();helper.seed(root)
-            owner=json.loads((root/'identity.json').read_text())['instance']
+            identity=json.loads((root/'identity.json').read_text());owner=identity['instance']
+            event_path=top/'ordinary-event.json'
+            event_path.write_text(json.dumps(dict(repository=dict(id=base.REPO_ID,full_name=base.REPO,private=False),
+                sender=dict(id=int(base.OWNER_ID)),inputs={'persist':'true','bootstrap':'false','reset_session_v2':'false',
+                'candidate_only_v2':'false',old.INPUT:'',v.INPUT:''})))
+            os.environ.update(GITHUB_EVENT_PATH=str(event_path),GITHUB_RUN_NUMBER='5000',GITHUB_RUN_ID='5000',
+                GITHUB_RUN_ATTEMPT='1',GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_ACTIONS='true',
+                GITHUB_REPOSITORY=base.REPO,GITHUB_REPOSITORY_ID=str(base.REPO_ID),GITHUB_ACTOR_ID=base.OWNER_ID,
+                GITHUB_ACTOR='owner',GITHUB_TRIGGERING_ACTOR='owner',GITHUB_REF='refs/heads/main',
+                GITHUB_REF_PROTECTED='true',GITHUB_WORKFLOW_REF=old.WORKFLOW,
+                GITHUB_WORKFLOW_SHA=os.environ['GITHUB_SHA'])
             os.environ[src.FLAG]='false'
-            with patch.object(reset,'RESET_INSTANCE',owner):
+            with patch.object(reset,'RESET_INSTANCE',owner),patch.object(base,'IDENT',identity):
                 runtime.run_one(root,fetcher=stock.fixture)
                 os.environ['ALFA_OWNER_SESSION_RESET_V2_APPROVED']='true'
                 runtime.run_one(root,fetcher=stock.fixture)
-                os.environ[src.FLAG]='true'
                 runtime.run_one(root,fetcher=stock.fixture)
-                current=(root/'current').resolve()
-                state=json.loads((current/runtime.STATE).read_text());mem=json.loads((current/runtime.MEMORY).read_text())
-                fp=op.protected_fingerprint(state,mem,b'')
-                self.assertTrue(fp['actual_flat']);self.assertTrue(op.sha(fp['sha256']))
-                # Changing a protected hash-only closure registry proof cannot
-                # pass unchanged. No market data or real positions modified.
-                tree=b'100644 blob '+b'1'*40+b'\tclosure_events/'+b'2'*64+b'.json\0'
-                changed=op.protected_fingerprint(state,mem,tree)
-                self.assertNotEqual(fp['sha256'],changed['sha256'])
-                bad=deepcopy(state);bad['main_summary']['reserved_usdt']=1
-                with self.assertRaises(ValueError):op.protected_fingerprint(bad,mem,b'')
-
-                # Actual generated native ordinary source plus authenticated
-                # fixture event; only the impossible fixed historical old12
-                # identity is substituted, not the native ledger fingerprint.
-                meta=state['main_summary']['decision_audit']['native_dna_ab_source']
-                self.assertEqual(meta['status'],'SOURCE_STORED_EPHEMERAL')
-                event_path=top/'ordinary-event.json'
-                event_path.write_text(json.dumps(dict(repository=dict(id=base.REPO_ID,full_name=base.REPO,private=False),
-                    sender=dict(id=int(base.OWNER_ID)),inputs={'persist':'true','bootstrap':'false','reset_session_v2':'false',
-                        'candidate_only_v2':'false',old.INPUT:'',v.INPUT:''})))
-                provider_env={'GITHUB_EVENT_PATH':str(event_path),'GITHUB_RUN_NUMBER':'5000'}
-                rr=dict(version='ALFA_PERSIST_RECEIPT_V1',repository_id=base.REPO_ID,run_id=5000,run_attempt=1,
-                    workflow=base.WORKFLOW,build_sha=meta['code_build_sha'],runtime_sha='9'*40,
-                    runtime_parent=meta['prior_runtime_sha'],runtime_tree='8'*40,state_blob='7'*40,
-                    memory_blob='6'*40,updated_ts=state['updated_ts'])
+                prior=(root/'current').resolve()
+                prior_state=json.loads((prior/runtime.STATE).read_text());prior_mem=json.loads((prior/runtime.MEMORY).read_text())
+                os.environ[src.FLAG]='true'
                 with patch.object(op,'known_history',return_value=HISTORY):
-                    proof=op.make_proof(provider_env,rr,state,mem,top,git=lambda repo,*args:b'')
-                self.assertEqual(proof['version'],op.VERSION);self.assertEqual(proof['receipt'],rr)
+                    state=runtime.run_one(root,fetcher=stock.fixture)
+                current=(root/'current').resolve();mem=json.loads((current/runtime.MEMORY).read_text())
+                closure=op.local_closure_tree(root)
+                fp=op.protected_fingerprint(state,mem,closure)
+                self.assertTrue(fp['actual_flat']);self.assertTrue(op.sha(fp['sha256']))
+                with patch.object(op,'known_history',return_value=HISTORY):
+                    expected=op.make_proof(os.environ,prior_state,prior_mem,state,mem,closure)
+                proof=state[op.STATE_KEY]
+                self.assertEqual(proof,expected)
+                self.assertEqual(proof['version'],op.VERSION)
                 self.assertEqual(proof['protected_primary'],fp);self.assertTrue(proof['ordinary_scope']['persist'])
                 self.assertEqual(proof['prior_denied_scope_proof'],op.DENIED_PROOF)
+                self.assertNotIn('runtime_sha',proof);self.assertNotIn('state_blob',proof)
                 self.assertNotIn('closed_history',json.dumps(proof))
-
+                self.assertEqual(json.loads((current/runtime.STATE).read_text())[op.STATE_KEY],proof)
+                self.assertEqual(json.loads((prior/runtime.STATE).read_text()),prior_state)
+                self.assertEqual(json.loads((prior/runtime.MEMORY).read_text()),prior_mem)
+                self.assertEqual(op.protected_fingerprint(prior_state,prior_mem,closure),fp)
+                changed_tree=closure+b'100644 blob '+b'1'*40+b'\tclosure_events/'+b'2'*64+b'.json\0'
+                self.assertNotEqual(op.protected_fingerprint(state,mem,changed_tree)['sha256'],fp['sha256'])
+                bad=deepcopy(state);bad['main_summary']['reserved_usdt']=1
+                with self.assertRaises(ValueError):op.protected_fingerprint(bad,mem,closure)
+                # Missing native admissions is the documented zero default
+                # only when both public and immutable session baseline are 0.
+                bad=deepcopy(state);bad['main_summary']['admissions']=7
+                with self.assertRaisesRegex(ValueError,'V2_ADMISSION_UNKNOWN'):op.protected_fingerprint(bad,mem,closure)
+                with patch.object(op,'known_history',return_value=HISTORY):
+                    self.assertFalse(op.try_embed(root,prior_state,prior_mem,bad,mem))
+                self.assertNotIn(op.STATE_KEY,bad)
 if __name__=='__main__':unittest.main()

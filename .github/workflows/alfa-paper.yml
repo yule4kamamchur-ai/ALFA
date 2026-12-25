@@ -358,17 +358,6 @@ jobs:
           retention-days: 3
           overwrite: false
           include-hidden-files: false
-      - name: Upload typed V2 ordinary provenance hashes only
-        if: ${{ success() && steps.target10_persist_receipt.outcome == 'success' && steps.target10_persist_receipt.outputs.v2_ordinary_proof_ready == 'true' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: alfa-v2-ordinary-proof-v1
-          path: '${{ runner.temp }}/alfa-v2-ordinary-proof-v1/proof.json'
-          if-no-files-found: error
-          retention-days: 3
-          overwrite: false
-          include-hidden-files: false
 
   public_receipt_attestation:
     needs: paper

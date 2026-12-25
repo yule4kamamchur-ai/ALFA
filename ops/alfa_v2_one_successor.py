@@ -5,7 +5,7 @@ tokens, retry, or native decision. Old exact-pointer permit remains unchanged.
 """
 from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
-import hashlib,io,json,os,re,stat,time,zipfile
+import base64,hashlib,io,json,os,re,stat,time,zipfile
 from pathlib import Path
 from urllib.parse import quote,urlsplit
 from urllib.request import Request,build_opener,HTTPRedirectHandler
@@ -26,6 +26,7 @@ MAX_RUNS=64
 MAX_JSON=2*1024*1024
 MAX_LOG=512*1024
 MAX_ZIP=128*1024
+MAX_PUBLIC_STATE=2*1024*1024
 MAX_SECONDS=35
 OLD_REFUSAL_RUN=op.DENIED_PROOF['run_id']
 OLD_REFUSAL_NO=op.DENIED_PROOF['run_number']
@@ -129,6 +130,17 @@ class Provider:
         obj=_raw_obj(raw)
         require(type(obj) is dict,'V2_PROVIDER_ARTIFACT')
         return obj,dict(artifact_id=aid,artifact_sha256=ds[7:],content_sha256=hashlib.sha256(raw).hexdigest())
+    def state_blob(self,sha1):
+        require(sha(sha1,40),'V2_PROVIDER_ARTIFACT')
+        reply=_raw_obj(self.get(API_ROOT+'/git/blobs/'+sha1,3*1024*1024))
+        require(type(reply) is dict and reply.get('sha')==sha1 and reply.get('encoding')=='base64' and
+            type(reply.get('size')) is int and 0<reply['size']<=MAX_PUBLIC_STATE and
+            type(reply.get('content')) is str,'V2_PROVIDER_ARTIFACT')
+        try:raw=base64.b64decode(reply['content'].replace('\n',''),validate=True)
+        except Exception:raise ValueError('V2_PROVIDER_ARTIFACT')
+        require(len(raw)==reply['size'] and base.git_blob(raw)==sha1,'V2_PROVIDER_ARTIFACT')
+        obj=_raw_obj(raw);require(type(obj) is dict,'V2_PROVIDER_ARTIFACT')
+        return obj
     def log(self,jid):
         return self.get(API_ROOT+f'/actions/jobs/{jid}/logs',MAX_LOG,binary=True).decode('utf-8','strict')
     def legacy_build(self,build):
@@ -179,14 +191,26 @@ def receipt_v1(api,run):
     return r,a
 
 def typed_proof(api,run):
+    # Existing sole V1 provider artifact binds the exact immutable state blob;
+    # typed proof is a bounded field of that blob, never another artifact.
     r,a=receipt_v1(api,run)
-    proof,art=api.artifact(run['run_id'],op.ARTIFACT,op.FILE,run['build_sha'])
-    required={'version','v1_receipt_sha256','receipt','ordinary_scope','native_source_sha256','protected_primary',
+    state=api.state_blob(r['state_blob'])
+    health=state.get('health') or {}
+    require(state.get('alfa_runtime')==base.IDENT and state.get('updated_ts')==r['updated_ts'] and
+        health.get('source')=='GITHUB_ACTIONS' and health.get('status')=='OK' and
+        str(health.get('run_id'))==str(run['run_id']) and str(health.get('run_attempt'))=='1','V2_PROVIDER_ARTIFACT')
+    proof=state.get(op.STATE_KEY)
+    required={'version','source_identity','ordinary_scope','native_source_sha256','protected_primary',
         'old_history','prior_denied_scope_proof','proof_sha256'}
-    require(set(proof)==required and proof['version']==op.VERSION and
-        proof['proof_sha256']==digest({k:v for k,v in proof.items() if k!='proof_sha256'}) and
-        proof['receipt']==r and proof['v1_receipt_sha256']==a['content_sha256'] and
+    require(type(proof) is dict and set(proof)==required and proof['version']==op.VERSION and
+        len(op.canonical(proof))<=16384 and proof['proof_sha256']==digest({k:x for k,x in proof.items() if k!='proof_sha256'}) and
+        proof['source_identity']==dict(run_id=r['run_id'],build_sha=r['build_sha'],runtime_parent=r['runtime_parent'],updated_ts=r['updated_ts']) and
         proof['prior_denied_scope_proof']==op.DENIED_PROOF and sha(proof['native_source_sha256']),
+        'V2_PROVIDER_ARTIFACT')
+    meta=((state.get('main_summary') or {}).get('decision_audit') or {}).get('native_dna_ab_source') or {}
+    require(meta.get('status')=='SOURCE_STORED_EPHEMERAL' and meta.get('code_build_sha')==r['build_sha'] and
+        meta.get('prior_runtime_sha')==r['runtime_parent'] and meta.get('asof_ts')==r['updated_ts'] and
+        src.digest(meta)==proof['native_source_sha256'] and op.known_history(state)==proof['old_history'],
         'V2_PROVIDER_ARTIFACT')
     expected=dict(event='workflow_dispatch',owner_actor_id=int(base.OWNER_ID),sender_id=int(base.OWNER_ID),
         run_number=run['run_number'],run_attempt=1,protected_main=True,persist=True,bootstrap=False,reset=False,
@@ -199,7 +223,8 @@ def typed_proof(api,run):
         hist.get('retained_v1_delta_sha256')==old.V1_DELTA and hist.get('historical_terminal_count')==12 and
         hist.get('paired_complete')==0 and hist.get('live_nonfatal_refusal_sha256') in
             (None,digest(op.DENIED_PROOF['refusal'])),'V2_PROVIDER_ARTIFACT')
-    return proof,art
+    # Attach previously verified V1 receipt only in private transient result.
+    return {**proof,'receipt':r},a
 
 def legacy_log_proof(api,run,*,new_build=False):
     jid=paper_job(api,run)
