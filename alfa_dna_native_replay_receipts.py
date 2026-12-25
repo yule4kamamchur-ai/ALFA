@@ -263,7 +263,7 @@ _DELTA_FORBIDDEN=frozenset(('authorization','api_key','api_secret','private_key'
     'closed_bars','_v164_inputs','_v164_flow','orderbook','order_book','trade_tape','raw_trades','raw_depth','raw_orderbook'))
 _DELTA_SAFE_REASONS=frozenset(('DELTA_FORBIDDEN_PATH','DELTA_RAW_SOURCE_SHAPE','DELTA_VALUE_CAP','DELTA_VALUE_DEPTH','DELTA_VALUE_SHAPE',
     'DELTA_OP_CAP','DELTA_BYTE_CAP','DELTA_PATH','DELTA_PATH_DEPTH','DELTA_RESTORE_MISMATCH','DELTA_SCOPE_UNKNOWN','BOOK_SHAPE',
-    'DELTA_CACHE_CONTRACT_UNKNOWN','DELTA_CACHE_PROOF_UNKNOWN')
+    'DELTA_CACHE_CONTRACT_UNKNOWN','DELTA_CACHE_PROOF_UNKNOWN'))
 _DELTA_RAW_ALIASES=frozenset(('closedbars','closedcandles','closedohlc','closedohlcv','marketdata','rawdata','rawsource',
     'preparedinput','executionpayload','marketreceipts','sourceframe','inputframe','rawframe','v164inputs','v164flow',
     'orderbook','orderbookdepth','orderbookbids','orderbookasks','depthlevels','depthbids','depthasks','bids','asks',
