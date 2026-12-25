@@ -1,0 +1,58 @@
+name: ALFA one read-only JIT native paired proof
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: alfa-one-native-jit-proof-20261225
+  cancel-in-progress: false
+jobs:
+  read-only-proof:
+    if: github.run_attempt == 1 && github.actor == 'yule4kamamchur-ai' && github.event.sender.login == 'yule4kamamchur-ai' && github.event.action == 'opened' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'research/jit-native-pair-proof-20261225'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: code
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Resolve current public immutable runtime checkpoint, no market access
+        id: checkpoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          remote=https://github.com/yule4kamamchur-ai/ALFA.git
+          main="$(git ls-remote "$remote" refs/heads/main | cut -f1)"
+          test "$main" = "e6f2d98b16550c442dbd5c182eff91832e0c5e0f" || { echo 'HOLD_MAIN_CHANGED'; exit 2; }
+          head="$(git ls-remote "$remote" refs/heads/alfa-runtime | cut -f1)"
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]] || { echo 'HOLD_CHECKPOINT_HEAD_UNKNOWN'; exit 2; }
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ steps.checkpoint.outputs.head }}
+          path: checkpoint
+          persist-credentials: false
+          fetch-depth: 1
+      - name: One sealed detached native measurement
+        shell: bash
+        env:
+          EXACT_CODE_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXACT_CHECKPOINT_HEAD: ${{ steps.checkpoint.outputs.head }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          remote=https://github.com/yule4kamamchur-ai/ALFA.git
+          test "$(git -C code rev-parse HEAD)" = "$EXACT_CODE_HEAD"
+          test "$(git -C checkpoint rev-parse HEAD)" = "$EXACT_CHECKPOINT_HEAD"
+          test "$(git ls-remote "$remote" refs/heads/main | cut -f1)" = "e6f2d98b16550c442dbd5c182eff91832e0c5e0f" || { echo 'HOLD_MAIN_CHANGED'; exit 2; }
+          test "$(git ls-remote "$remote" refs/heads/alfa-runtime | cut -f1)" = "$EXACT_CHECKPOINT_HEAD" || { echo 'HOLD_RUNTIME_MOVED_BEFORE_MEASUREMENT'; exit 2; }
+          policy="$(python3 -I -B -c 'import json,hashlib; p=json.load(open("checkpoint/state/multi_scanner_state.json"))["main_policy"]; print(hashlib.sha256(json.dumps(p,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest())')"
+          python3 -B code/ops/research_jit_depth/run_jit_pair_hosted.py \
+            --code-head "$EXACT_CODE_HEAD" \
+            --adapter-sha256 "e8d8e1004401d68965a2afcd4ba6d3785e7c65457013e062e4e2dbe4b163b5fd" \
+            --transport-sha256 "3d143788b9902fd9796b2cb1bf866a22b28b5f9ccb450e4a84dc2e9752492790" \
+            --checkpoint-dir checkpoint --checkpoint-head "$EXACT_CHECKPOINT_HEAD" --policy-sha256 "$policy"

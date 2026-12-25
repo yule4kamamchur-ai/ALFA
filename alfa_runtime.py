@@ -104,12 +104,16 @@ def _market_url(url: str) -> str:
     return url
 
 
-def fetch_public_market(url: str, timeout: float = 7.0) -> dict:
+def _pace_request():
     global _next_request
-    url = _market_url(url)
     with _REQUEST_LOCK:
         time.sleep(max(0., _next_request - time.monotonic()))
         _next_request = time.monotonic() + .14
+
+
+def fetch_public_market(url: str, timeout: float = 7.0) -> dict:
+    url = _market_url(url)
+    _pace_request()
     req = Request(url, method='GET', headers={'User-Agent': 'ALFA-PAPER/1', 'Accept': 'application/json'})
     with build_opener(_NoRedirect()).open(req, timeout=timeout) as res:
         payload = res.read(16_000_001)

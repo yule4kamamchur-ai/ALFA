@@ -13,6 +13,7 @@ import mexc_paper_session_reset as paper_session
 from mexc_risk_v172 import (MAX_LEVERAGE, MIN_LEVERAGE, MAX_RISK,
     REFERENCE_MAX_RISK, REFERENCE_BALANCE, RISK_SCALE, TRADE_ALLOCATION)
 from copy import deepcopy
+from contextvars import ContextVar
 import mexc_profit_v167 as prev
 import mexc_supertrend_v166 as st
 import mexc_entry_v1683 as entries
@@ -754,14 +755,20 @@ def _primary_native_cost_known(c):
                (('entry_fee_rate','fee_rate'),('exit_fee_rate','fee_rate'),('entry_slip_rate','slippage_rate'),('exit_slip_rate','slippage_rate'))) and valid(c.get('spread_cost_rate'))
 
 
-def size(c,book,cap=None,*,research=False,target10_override=None,target10_contract_cap=None,primary_final=False):
+def size(c,book,cap=None,*,research=False,target10_override=None,target10_contract_cap=None,primary_final=False,decision_asof_ms=None):
+    decision_args={}
+    if decision_asof_ms is not None:
+        from alfa_jit_depth_native import _t1_sizing_allowed
+        if cap is not None or research or target10_override is not None or not primary_final or not _t1_sizing_allowed(book,decision_asof_ms,c):
+            raise ValueError('Actual decision asof requires detached native t1 sizing scope')
+        decision_args={'decision_asof_ms':decision_asof_ms}
     # Legacy, explicit TARGET10 and isolated Shadow retain their old leverage.
     is_primary=not research and target10_override is None and _primary_budget_enabled()
     observe_final=primary_final and not research and independent_shadow.current_policy() is None and candidate_v2.enabled()
     if observe_final:candidate_v2.begin(c,book.get('_v168_asof',0))
     if not is_primary or (not primary_final and c.get(PRIMARY_TARGET_ORIGIN) is None):
         return _size_at_leverage(c,book,cap,research=research,target10_override=target10_override,
-            target10_contract_cap=target10_contract_cap,primary_final=primary_final)
+            target10_contract_cap=target10_contract_cap,primary_final=primary_final,**decision_args)
     # Evaluate the *same* geometry and protected risk-sizing at each supported
     # leverage. Prefer the largest valid native quantity; lower leverage breaks
     # ties. Do not shrink quantity just to advertise a lower leverage.
@@ -781,7 +788,7 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
             candidate_v2.leverage_trial(c,trial,leverage)
             attempts[leverage]=trial
         z=_size_at_leverage(trial,book,cap,research=research,target10_override=target10_override,
-            target10_contract_cap=target10_contract_cap,primary_final=primary_final,selected_leverage=leverage)
+            target10_contract_cap=target10_contract_cap,primary_final=primary_final,selected_leverage=leverage,**decision_args)
         if z is None:
             failures[leverage]=trial.get('alpha_execution_reason')
             continue
@@ -808,7 +815,7 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
     return None
 
 
-def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,target10_contract_cap=None,primary_final=False,selected_leverage=None):
+def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,target10_contract_cap=None,primary_final=False,selected_leverage=None,decision_asof_ms=None):
     """Evaluate the unchanged 100/5 reference economics, THEN size the same levels.
     New primary uses actual free funded collateral, capped at 100 USDT including
     stressed costs. Isolated Shadow and explicit TARGET10 override retain prior
@@ -820,6 +827,11 @@ def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,ta
     if not research and c.get('retired_symbol'):return fail('V172_SYMBOL_RETIRED')
     if not research and c.get('v167_route') in RESEARCH_ROUTES:return fail('V1684_RECONSTRUCTED_RESEARCH')
     now=int(book.get('_v168_asof',0))
+    if decision_asof_ms is not None:
+        from alfa_jit_depth_native import _t1_sizing_allowed
+        if cap is not None or research or target10_override is not None or not primary_final or not _t1_sizing_allowed(book,decision_asof_ms,c):
+            raise ValueError('Actual decision asof requires detached native t1 sizing scope')
+        now=decision_asof_ms
     target10=not research and (target10_enabled() if target10_override is None else target10_override is True)
     primary_adaptive=not research and independent_shadow.current_policy() is None and target10_override is None and not target10
     cap=cap or budget(book,primary=primary_adaptive)
@@ -1551,58 +1563,84 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=N
     return record
 
 
-def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,final_rejections=None):
+def _native_funded_admission_check(pick,book,cap,now,diag,final_rejections,*,decision_asof_ms=None):
+    """Exact native size/Category A/funded floor, with explicit detached t1 asof only."""
+    if decision_asof_ms is not None and (now!=decision_asof_ms or cap is not None):
+        raise ValueError('Detached native final check requires exact t1 clock and native budget')
+    actual=(size(pick,book,cap,primary_final=True) if decision_asof_ms is None else
+            size(pick,book,primary_final=True,decision_asof_ms=decision_asof_ms))
+    if actual is None:
+        if pick.get('alpha_execution_reason'):
+            diag[pick['symbol']]['entry_routes'][pick['v167_route']]=pick['alpha_execution_reason']
+        _record_final_rejection(final_rejections,pick,pick.get('alpha_execution_reason'))
+        return None
+    pick['sizing']=actual
+    cat_ok,cat_result=_cat_a_admit_check(book,pick,now,diag=diag)
+    candidate_v2.category(pick,cat_result)
+    if not cat_ok:
+        _record_final_rejection(final_rejections,pick,(cat_result or {}).get('primary_reason') or 'CAT_A_BLOCKED')
+        return None
+    final_reason=_primary_final_floor_reason(pick,actual.get('v168_net_tp_usd'))
+    if final_reason:
+        diag[pick['symbol']]['entry_routes'][pick['v167_route']]=final_reason
+        _record_final_rejection(final_rejections,pick,final_reason)
+        return None
+    return actual
+
+
+def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,final_rejections=None,*,_detached_t1_batch=None):
+    if _detached_t1_batch is not None:
+        from alfa_jit_depth_native import _native_t1_batch_allowed
+        if replaceable is not None or not _native_t1_batch_allowed(_detached_t1_batch,book,eligible,now):
+            raise ValueError('Detached sequential native admission scope required')
     if is_quiet_hours(now):return []
     selected=[]
     for pick in ranked_candidates(eligible):
         k=slot(pick['symbol'])
         cap=budget(book)
         free=risk_slots(book,now,cap)['free_slots']
-        if not free:
-            if replaceable is None or selected:break
-            if not market_beats_pending(pick,replaceable):break
-            record=admit_market_replacement(sc,book,replaceable,pick,now,cap,diag,final_rejections)
-            if record is None:continue
-            limit_cancellations[replaceable['symbol']]=record
-            replaceable=None
-        else:
+        size_token=None
+        if _detached_t1_batch is not None:
+            if not free:break
             if book.get(k+'_active'):continue
-            actual=size(pick,book,cap,primary_final=True)
-            if actual is None:
-                if pick.get('alpha_execution_reason'):
-                    diag[pick['symbol']]['entry_routes'][pick['v167_route']]=pick['alpha_execution_reason']
-                _record_final_rejection(final_rejections,pick,pick.get('alpha_execution_reason'))
-                continue
-            pick['sizing']=actual
-            cat_ok,cat_result=_cat_a_admit_check(book,pick,now,diag=diag)
-            candidate_v2.category(pick,cat_result)
-            if not cat_ok:
-                _record_final_rejection(final_rejections,pick,(cat_result or {}).get('primary_reason') or 'CAT_A_BLOCKED')
-                continue
-            final_reason=_primary_final_floor_reason(pick,actual.get('v168_net_tp_usd'))
-            if final_reason:
-                diag[pick['symbol']]['entry_routes'][pick['v167_route']]=final_reason
-                _record_final_rejection(final_rejections,pick,final_reason)
-                continue
-            meta=pick.get('v167_expected') or {}
-            meta.update(net_tp_usd=actual['v168_net_tp_usd'],planned_loss_usd=actual['portfolio_reserved_risk_usd'])
-            if not pick.get('v171_runner') and isinstance(meta.get('p_fill'),(float,int)) and isinstance(meta.get('expected_r'),(float,int)):
-                meta['expected_usd']=meta['p_fill']*actual['risk_usd']*meta['expected_r']
-            old_reasons=len(_observed_rejection_codes(pick))
-            candidate_v2.recheck(pick)
-            with pending_priority.diagnostics_scope(_primary_budget_enabled()):
-                sc._advance_single_slot(k,sc._slot_group(pick['cluster']),{'instruments':[pick]},book,now_ms=now,budget=cap)
-            if not book.get(k+'_active'):
-                new=_observed_rejection_codes(pick)[old_reasons:]
-                _record_final_rejection(final_rejections,pick,new[-1] if new else 'NATIVE_ADMISSION_NOT_OBSERVED')
-                continue
-            cap_night_limit(book[k+'_active'])
-            candidate_v2.placed(pick,book[k+'_active'])
-        selected.append(pick)
-        book['admissions']=book.get('admissions',0)+1
-        diag[pick['symbol']]['entry_routes'][pick['v167_route']]='SELECTED'
-        gate.record_pick(book,pick,now)
-        if len(selected)>=MAX_UNPROTECTED:break
+            size_token=_detached_t1_batch.begin(book,pick,cap,now)
+        try:
+            if not free:
+                if replaceable is None or selected:break
+                if not market_beats_pending(pick,replaceable):break
+                record=admit_market_replacement(sc,book,replaceable,pick,now,cap,diag,final_rejections)
+                if record is None:continue
+                limit_cancellations[replaceable['symbol']]=record
+                replaceable=None
+            else:
+                if book.get(k+'_active'):continue
+                actual=(_native_funded_admission_check(pick,book,cap,now,diag,final_rejections) if _detached_t1_batch is None else
+                        _native_funded_admission_check(pick,book,None,now,diag,final_rejections,decision_asof_ms=now))
+                if actual is None:continue
+                meta=pick.get('v167_expected') or {}
+                meta.update(net_tp_usd=actual['v168_net_tp_usd'],planned_loss_usd=actual['portfolio_reserved_risk_usd'])
+                if not pick.get('v171_runner') and isinstance(meta.get('p_fill'),(float,int)) and isinstance(meta.get('expected_r'),(float,int)):
+                    meta['expected_usd']=meta['p_fill']*actual['risk_usd']*meta['expected_r']
+                old_reasons=len(_observed_rejection_codes(pick))
+                candidate_v2.recheck(pick)
+                with pending_priority.diagnostics_scope(_primary_budget_enabled()):
+                    if _detached_t1_batch is None:
+                        sc._advance_single_slot(k,sc._slot_group(pick['cluster']),{'instruments':[pick]},book,now_ms=now,budget=cap)
+                    else:
+                        _detached_t1_batch.place(sc,book,pick,k,cap,now,actual)
+                if not book.get(k+'_active'):
+                    new=_observed_rejection_codes(pick)[old_reasons:]
+                    _record_final_rejection(final_rejections,pick,new[-1] if new else 'NATIVE_ADMISSION_NOT_OBSERVED')
+                    continue
+                cap_night_limit(book[k+'_active'])
+                candidate_v2.placed(pick,book[k+'_active'])
+            selected.append(pick)
+            book['admissions']=book.get('admissions',0)+1
+            diag[pick['symbol']]['entry_routes'][pick['v167_route']]='SELECTED'
+            gate.record_pick(book,pick,now)
+            if len(selected)>=MAX_UNPROTECTED:break
+        finally:
+            if size_token is not None:_detached_t1_batch.end(size_token,book,pick)
     return selected
 
 
@@ -1611,6 +1649,53 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
         return _update(sc,book,state,inputs,transfers,allow_new,manual_requests,flow)
 
 def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None):
+    # Ordinary PAPER consumes the same native body synchronously, never stages.
+    runner=_update_core(sc,book,state,inputs,transfers,allow_new,manual_requests,flow)
+    try:
+        next(runner)
+    except StopIteration as done:
+        return done.value
+    finally:
+        runner.close()
+    raise RuntimeError('Ordinary primary cycle must not yield')
+
+
+_DETACHED_ORDINARY_A_SCOPE=ContextVar('alfa_detached_ordinary_A_scope',default=None)
+
+
+def _native_postflow_filters(eligible,flow_snaps,book,now,diag,btc_macro,alt_trend_frames,private_policy):
+    """Single native V176/BTC/ALT pilot/weak gate path; caller owns state and clock."""
+    audit_after_gate=list(eligible)
+    # v17.6: signal freshness + order-flow veto, main account only. Shadow probes keep the unfiltered candidates.
+    if eligible:
+        eligible,gate_report=gate.filter_pool(eligible,flow_snaps,book,now)
+        for sym,items in gate_report.items():diag.setdefault(sym,{})['v176_gate']=items
+        audit_after_gate=list(eligible)
+        eligible,p_report=v175.filter_pool(eligible,btc_macro,book,now)
+        for sym,items in p_report.items():diag.setdefault(sym,{})['v175_pressure']=items
+    # Only new PAPER orders: all entry routes and MARKET replacements traverse
+    # the same extra filter; existing OPEN/PENDING_LIMITs advanced above.
+    # Shadow baseline watch_pool stays eligible for unfiltered experiments.
+    audit_after_pressure=list(eligible)
+    pilot_active=alt_trend_pilot.enabled()
+    eligible,pilot_reasons,pilot_report=alt_trend_pilot.filter_pool(
+        eligible,alt_trend_frames,now,active=pilot_active)
+    if pilot_active:
+        alt_trend_pilot.apply_diagnostics(audit_after_pressure,eligible,pilot_reasons,diag)
+        for c in eligible:alt_trend_pilot.annotate_pass(c,now)
+    before_weak=list(eligible)
+    eligible,weak_reasons,weak_report=weak_route_paper_pool(eligible,private_policy=private_policy)
+    if weak_reasons:
+        alt_trend_pilot.apply_diagnostics(before_weak,eligible,weak_reasons,diag)
+        pilot_reasons.update(weak_reasons)
+    return eligible,audit_after_gate,audit_after_pressure,pilot_active,pilot_reasons,pilot_report,weak_report
+
+
+def _update_core(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None,*,staged_fixture=False):
+    if staged_fixture:
+        from alfa_jit_depth_native import _staged_fixture_allowed
+        if not _staged_fixture_allowed(state.get('updated_ts')):
+            raise ValueError('Native primary staging requires the detached fixture scope')
     private_policy=independent_shadow.current_policy()
     if private_policy is None:independent_shadow.observe_feed(sc,book,state,inputs,flow)
     elif manual_requests:raise ValueError('Manual requests forbidden in independent Shadow')
@@ -1645,8 +1730,15 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     for active in existing:
         cap_night_limit(active)
     # v17.6: fresh public order-flow snapshots (spread / book / trade imbalance), same freshness rule as the research flow.
-    flow_snaps={sym:flow_fresh((flow or {}).get(sym),now) for sym in data}
-    gate.observe(book,flow_snaps,now)
+    if staged_fixture:
+        # Only preserve the native insertion position; actual flow observations
+        # are applied once immediately before their first consumer.
+        book.setdefault(gate.KEY,{})
+        flow_snaps=None
+        staged_audit_symbols=[]
+    else:
+        flow_snaps={sym:flow_fresh((flow or {}).get(sym),now) for sym in data}
+        gate.observe(book,flow_snaps,now)
     selected_manual,manual_results=manual.prepare_requests(book,manual_requests,now,positions(book),rows(book,'_history')) if manual_requests else ({},{})
     # Advance OPENs before PENDING_LIMIT, regardless of symbol order.
     for sym in sorted(data,key=lambda sym:bool((book.get(slot(sym)+'_active') or {}).get('phase')=='PENDING_LIMIT')):
@@ -1733,10 +1825,13 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     relative_prepared=[]
     alt_trend_frames={}
     evidence_history=history+probe_history
+    staged_v171=[] if staged_fixture else None
     dna_cache=dna.EvidenceCache(evidence_history,now) if dna.enabled() else None
     for sym,(base,raw,m1,m5,m15,h1,h4) in data.items():
         series=(m1,m5,m15,h1,h4)
-        audit.symbol(sym,base,series,flow_snaps[sym])
+        if staged_fixture:
+            staged_audit_symbols.append((sym,{k:base.get(k) for k in ('quote_ts','bid','ask','quote_valid')},series))
+        else:audit.symbol(sym,base,series,flow_snaps[sym])
         event_index=None
         d=diag[sym]=dict(disposition='WATCH',candidates=0,rejections=[],target_options=[],entry_routes={},detected=0)
         # Observe each symbol even while new entries are disabled; stale data
@@ -1886,6 +1981,8 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                         if route_diag.get(name) not in ('ELIGIBLE','V180_CHALLENGER_ELIGIBLE'):route_diag[name]=reason
                         continue
                     c['sizing']=actual;meta.update(net_tp_usd=actual['v168_net_tp_usd'],planned_loss_usd=actual['portfolio_reserved_risk_usd']);c['rank_score']=meta['v171_rank'];option.update(eligible=True,admission=meta['status'],decision_rank=list(quality_rank(c)))
+                    if staged_fixture:
+                        staged_v171.append((c,z,m5,m15,h1,htf_ctx,local,base.get('relative_alpha')))
                     pool.append(c);route_diag[name]='ELIGIBLE';d['expected']=meta;continue
                 forecast=potential.analogues(c,series,now)
                 option['horizons']=forecast
@@ -1967,29 +2064,56 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
             if _sym in diag:
                 _rj=diag[_sym].setdefault('rejections',[])
                 if 'QUIET_HOURS_00_07' not in _rj:_rj.append('QUIET_HOURS_00_07')
-    audit_available=list(eligible);audit_after_gate=list(eligible)
-    # v17.6: signal freshness + order-flow veto, main account only. Shadow probes keep the unfiltered candidates.
-    if eligible:
-        eligible,gate_report=gate.filter_pool(eligible,flow_snaps,book,now)
-        for sym,items in gate_report.items():diag.setdefault(sym,{})['v176_gate']=items
-        audit_after_gate=list(eligible)
-        eligible,p_report=v175.filter_pool(eligible,state.get('btc_macro'),book,now)
-        for sym,items in p_report.items():diag.setdefault(sym,{})['v175_pressure']=items
-    # Only new PAPER orders: all entry routes and MARKET replacements traverse
-    # the same extra filter; existing OPEN/PENDING_LIMITs advanced above.
-    # Shadow baseline watch_pool stays eligible for unfiltered experiments.
-    audit_after_pressure=list(eligible)
-    pilot_active=alt_trend_pilot.enabled()
-    eligible,pilot_reasons,pilot_report=alt_trend_pilot.filter_pool(
-        eligible,alt_trend_frames,now,active=pilot_active)
-    if pilot_active:
-        alt_trend_pilot.apply_diagnostics(audit_after_pressure,eligible,pilot_reasons,diag)
-        for c in eligible:alt_trend_pilot.annotate_pass(c,now)
-    before_weak=list(eligible)
-    eligible,weak_reasons,weak_report=weak_route_paper_pool(eligible,private_policy=private_policy)
-    if weak_reasons:
-        alt_trend_pilot.apply_diagnostics(before_weak,eligible,weak_reasons,diag)
-        pilot_reasons.update(weak_reasons)
+    prepared_t1=None
+    if staged_fixture:
+        # Actual native management, evidence, candidate construction and funded
+        # previews ran ONCE on a detached clone. Preserve these local objects.
+        # This is a PRE-FLOW pool, not final admission or live timing evidence.
+        fields=('symbol','signal_event_key','signal_id','side','entry','stop','tp','order_type','v167_route','model_schema')
+        ranked=ranked_candidates(eligible)
+        priority=[]
+        for pick in ranked:
+            if pick['symbol'] not in priority:priority.append(pick['symbol'])
+            if len(priority)==2:break
+        funded_fields=('contracts','portfolio_reserved_risk_usd','v168_net_tp_usd','v168_net_rr_usd','v168_leverage','v168_reserved_margin_usd')
+        checkpoint={'stage':'NATIVE_PRE_FLOW_FIXED_FIXTURE','nominal_ms':now,'eligible':[[pick.get(k) for k in fields] for pick in ranked],
+                    'funded_previews':[{k:(pick.get('sizing') or {}).get(k) for k in funded_fields} for pick in ranked],
+                    'priority_symbols':priority,'final_eligible':None,'actual_decision_clock':'NOT_EVALUATED'}
+        # The detached fixture continuation owns a private immutable copy of
+        # the actual native preflow inputs. It is never a public receipt.
+        preflow=(book,eligible,diag,state.get('btc_macro'),alt_trend_frames,private_policy,
+                 evidence_history,[r for r in staged_v171 if any(r[0] is c for c in eligible)])
+        supplied=yield (checkpoint,preflow)
+        from alfa_jit_depth_native import _PreparedT1Continuation,consume_prepared_t1
+        if type(supplied) is _PreparedT1Continuation:
+            prepared_t1=consume_prepared_t1(supplied,book,eligible,now)
+            now=prepared_t1['now'];flow=prepared_t1['flow'];flow_snaps=prepared_t1['flow_snaps']
+            # Preserve original audit target-option object references; only
+            # the actual native t1 gate diagnostic fields are transferred.
+            for sym,actual_diag in prepared_t1['diag'].items():
+                native_diag=diag.setdefault(sym,{})
+                for key in ('entry_routes','rejections','v176_gate','v175_pressure'):
+                    if key in actual_diag:native_diag[key]=deepcopy(actual_diag[key])
+        else:
+            flow=supplied
+            flow_snaps={sym:flow_fresh((flow or {}).get(sym),now) for sym in data}
+            gate.observe(book,flow_snaps,now)
+        for sym,public_base,series in staged_audit_symbols:
+            audit.symbol(sym,public_base,series,flow_snaps[sym])
+    ordinary_a=_DETACHED_ORDINARY_A_SCOPE.get()
+    if ordinary_a is not None:
+        from alfa_jit_live_adapter import _observe_ordinary_A
+        _observe_ordinary_A(ordinary_a,'preflow',state,book,eligible,flow,evidence_history,transfers)
+    audit_available=list(eligible)
+    if prepared_t1 is None:
+        eligible,audit_after_gate,audit_after_pressure,pilot_active,pilot_reasons,pilot_report,weak_report=_native_postflow_filters(
+            eligible,flow_snaps,book,now,diag,state.get('btc_macro'),alt_trend_frames,private_policy)
+    else:
+        # Actual native t1 gates and ordered clone reservations already ran
+        # once. Preserve their exact original audit candidate references.
+        eligible=prepared_t1['eligible'];audit_after_gate=prepared_t1['after_gate'];audit_after_pressure=prepared_t1['after_pressure']
+        pilot_active=prepared_t1['pilot_active'];pilot_reasons=prepared_t1['pilot_reasons']
+        pilot_report=prepared_t1['pilot_report'];weak_report=prepared_t1['weak_report']
     adaptive_plan=None
     adaptive_report={'version':adaptive.VERSION,'mode':'PASSIVE_FINAL_ELIGIBLE_POOL','status':'DISABLED','promotion_evidence':False}
     if private_policy=='C':
@@ -2008,7 +2132,15 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         except Exception:
             adaptive_report['status']='OBSERVER_ERROR'
     final_rejections={} if private_policy is None else None
-    selected=admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable,final_rejections)
+    if ordinary_a is not None:
+        _observe_ordinary_A(ordinary_a,'ranked',state,book,eligible,flow,evidence_history,transfers)
+    if prepared_t1 is None:
+        selected=admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable,final_rejections)
+    else:
+        # Never finance or admit a prepared actual clone reservation twice.
+        selected=prepared_t1['selected'];final_rejections=prepared_t1['final_rejections']
+    if ordinary_a is not None:
+        _observe_ordinary_A(ordinary_a,'selected',state,book,selected,flow,evidence_history,transfers)
     if adaptive_plan is not None:
         try:
             adaptive_report=adaptive.attach(adaptive_plan,selected,book)
@@ -2105,4 +2237,8 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         book[paper_session.KEY]['prior_cycles']=book['cycles']
     paper_session.present(book,summary,hist,now)
     if reset_status:summary['session_reset_receipt']=reset_status
+    if prepared_t1 is not None:
+        summary['detached_t1_prepared_native_batch' if prepared_t1['eligible'] else 'detached_t1_prepared_no_admit']={'management_asof_ms':prepared_t1['report']['management_asof_ms'],
+            'decision_asof_ms':now,'native_gate_receipt':prepared_t1['report'],
+            'original_candidate_audit_scope':('T0_PREPARATION_WITH_T1_SIBLING_NATIVE_BATCH' if prepared_t1['eligible'] else 'T0_PREPARATION_WITH_T1_GATE_ANNOTATIONS_NOT_ADMISSION')}
     book['last_summary']=summary;return summary
