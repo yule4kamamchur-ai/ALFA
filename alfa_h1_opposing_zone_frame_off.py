@@ -33,8 +33,8 @@ class _BoundA:
     pass
 REFUSAL='ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN'
 MISSING='NOT_ATTEMPTED_SOURCE_MISSING'
-REASONS=('CONDITIONAL_H1_ZONE_PRICE_PATH_ONLY','NO_TP_FIRST','NO_COMPATIBLE_WINDOWS',
-         'ATR_HISTORY_UNKNOWN','H1_ZONE_REPLAY_UNKNOWN','FROZEN_SOURCE_UNKNOWN',
+REASONS=('CONDITIONAL_H1_ZONE_PRICE_PATH_ONLY','CONDITIONAL_M15_ZONE_PRICE_PATH_ONLY','NO_TP_FIRST','NO_COMPATIBLE_WINDOWS',
+         'ATR_HISTORY_UNKNOWN','H1_ZONE_REPLAY_UNKNOWN','M15_ZONE_REPLAY_UNKNOWN','FROZEN_SOURCE_UNKNOWN',
          'ACTUAL_VARIANT_PARITY_UNKNOWN','UNKNOWN')
 
 def _hold(reason):
@@ -63,7 +63,9 @@ class _Trace:
     """Original raw object -> actual retained representative -> target.
     Never choose another zone by price. All hooks forward native calls once.
     """
-    def __init__(self):
+    def __init__(self,source_steps=(h.H1,)):
+        if type(source_steps) is not tuple or source_steps not in ((h.H1,),(h.M15,),(h.H1,h.M15)):raise ValueError('SOURCE_STEP_SCOPE')
+        self.source_steps=source_steps
         self.local=None;self.pending={};self.targets={};self.failed=False;self.observer_ns=0
     def clear(self):
         self.local=None;self.pending.clear();self.targets.clear()
@@ -103,7 +105,7 @@ class _Trace:
                 stack.enter_context(patch.object(provenance,k,fn))
             yield self
     def zone(self,raw,z):
-        if self.local is None or z.get('step')!=h.H1:return
+        if self.local is None or z.get('step') not in self.source_steps:return
         rawmap=self.local[0]
         if len(rawmap)>=CAP:raise ValueError('TRACE_CAP')
         rawmap[id(raw)]=(raw,z)
@@ -134,7 +136,7 @@ class _Trace:
         elif len(self.targets)>=CAP:raise ValueError('TRACE_CAP')
         else:self.targets[ident]=({k:deepcopy(c.get(k)) for k in fields},item[0],item[1])
 
-def _pair(c,zone,series,ready,now):
+def _pair(c,zone,series,ready,now,*,source_steps=(h.H1,)):
     """Only for an original deterministic representative from exact frame.
     Does not synthesize a private source receipt or grant the current gate.
     """
@@ -144,23 +146,28 @@ def _pair(c,zone,series,ready,now):
         cut=c['signal_known_ts'];side=c['side'];e,sl,tp,tick=[c[k] for k in ('entry','stop','tp','tick')]
         if not (h._time(ready) and h._time(cut) and ready<now and cut<=now and type(side) is int and side in (-1,1) and all(h._num(x) and x>0 for x in (e,sl,tp,tick))):return 'FROZEN_SOURCE_UNKNOWN'
         if side*(e-sl)<=0 or not 2.-1e-8<=side*(tp-e)/(side*(e-sl))<=2.5+1e-8:return 'FROZEN_SOURCE_UNKNOWN'
-        if (type(zone) is not dict or set(zone)!=set(off.ZONE_FIELDS) or zone['kind'] not in off.KINDS or
-            zone['step']!=h.H1 or zone['side']!=-side or not h._time(zone['known']) or zone['known']>=cut or
+        if (type(source_steps) is not tuple or source_steps not in ((h.H1,),(h.M15,),(h.H1,h.M15)) or
+            type(zone) is not dict or set(zone)!=set(off.ZONE_FIELDS) or zone['kind'] not in off.KINDS or
+            zone['step'] not in source_steps or zone['side']!=-side or not h._time(zone['known']) or zone['known']>=cut or
             not all(h._num(zone[k]) and zone[k]>0 for k in ('low','high','atr')) or zone['low']>=zone['high']):return 'FROZEN_SOURCE_UNKNOWN'
         level=zone['low'] if side==1 else zone['high']
-        if side*(level-e)<=tick or h._round(e+side*(level-e),tick,side)!=tp:return 'FROZEN_SOURCE_UNKNOWN'
-        bars=off._bars_h1(series[3],now);m=h._frame(series[2],h.M15,cut)
-        if bars is None or not m:return 'H1_ZONE_REPLAY_UNKNOWN'
-        prior=[x for x in bars if x.ts+h.H1<cut]
-        hh=h._frame(prior,h.H1,cut)
-        if not hh:return 'H1_ZONE_REPLAY_UNKNOWN'
+        distance=side*(level-e)
+        if distance<=tick or h._round(e+side*distance,tick,side)!=tp:return 'FROZEN_SOURCE_UNKNOWN'
+        step=zone['step'];idx=3 if step==h.H1 else 2
+        unknown='H1_ZONE_REPLAY_UNKNOWN' if step==h.H1 else 'M15_ZONE_REPLAY_UNKNOWN'
+        bars=off._bars_native(series[idx],now,step)
+        if bars is None:return unknown
+        prior=[x for x in bars if x.ts+step<cut]
+        m=h._frame(prior if step==h.M15 else series[2],h.M15,cut)
+        hh=h._frame(prior if step==h.H1 else series[3],h.H1,cut)
+        if not m or not hh:return unknown
         formation={k:zone[k] for k in off.FORMATION_FIELDS}
-        if (sum(z==zone for z in off._native_zones(bars,now,tick))!=1 or
-            sum({k:z[k] for k in off.FORMATION_FIELDS}==formation for z in off._native_zones(prior,cut,tick))!=1):
-            return 'H1_ZONE_REPLAY_UNKNOWN'
+        if (sum(z==zone for z in off._native_zones_for_step(bars,now,tick,step))!=1 or
+            sum({k:z[k] for k in off.FORMATION_FIELDS}==formation for z in off._native_zones_for_step(prior,cut,tick,step))!=1):
+            return unknown
         x=off._paths(m,hh,side,e,sl,tp)
         if x is None:return 'ATR_HISTORY_UNKNOWN'
-        return ('CONDITIONAL_H1_ZONE_PRICE_PATH_ONLY' if any(p[3]=='TP' for p in x['paths'])
+        return (('CONDITIONAL_H1_ZONE_PRICE_PATH_ONLY' if step==h.H1 else 'CONDITIONAL_M15_ZONE_PRICE_PATH_ONLY') if any(p[3]=='TP' for p in x['paths'])
                 else 'NO_TP_FIRST' if x['paths'] else 'NO_COMPATIBLE_WINDOWS')
     except Exception:return 'FROZEN_SOURCE_UNKNOWN'
 
@@ -176,7 +183,7 @@ def _trace_digest(trace):
         if key not in frames:
             frames[key]=source.digest([[market.bar_tuple(b) for b in series[i]] for i in (2,3)])
         rows.append([ident,c,z,frames[key]])
-    return source.digest(rows)
+    return source.digest({'source_steps':list(trace.source_steps),'rows':rows})
 
 def _binding(meta,frame_sha,prior_sha,depth,a,trace):
     audit=a['summary']['decision_audit']
@@ -187,7 +194,7 @@ def _binding(meta,frame_sha,prior_sha,depth,a,trace):
         a_context=source.digest(audit['base_context_diag']),a_origin=source.digest(audit['alt_origin_audit']),
         a_placements=source.digest(a['placements']),trace=_trace_digest(trace)))
 
-def capture_existing_a_once(frame,prior_book,actual_depth_report,meta,*,deadline_ns=None):
+def capture_existing_a_once(frame,prior_book,actual_depth_report,meta,*,deadline_ns=None,source_steps=(h.H1,)):
     """Explicit OFF-only replacement for the caller's one existing A call.
     Never call both this wrapper and _arm independently for the same A.
     On missing evidence or budget, invoke the original A once WITHOUT
@@ -203,7 +210,7 @@ def capture_existing_a_once(frame,prior_book,actual_depth_report,meta,*,deadline
             if (meta.get('status')=='SOURCE_STORED_EPHEMERAL' and frame_sha==meta.get('frame_sha256') and
                 prior_sha==meta.get('prior_book_sha256') and
                 all(frame.get(k)==meta.get(k) for k in ('code_build_sha','prior_runtime_sha','asof_ts'))):
-                if perf_counter_ns()-begin<=BINDING_BUDGET_NS:trace=_Trace()
+                if perf_counter_ns()-begin<=BINDING_BUDGET_NS:trace=_Trace(source_steps)
     except Exception:trace=None
     if trace is None:return replay._arm(frame,prior_book,False,actual_depth_report),None
     # The only execution of native A in this wrapper, preserving result/errors.
@@ -282,8 +289,10 @@ def evaluate_existing_a_off(frame,prior_book,actual_book,actual_state,already_a,
             observed=native.capture_native_placements(prior_book,actual_book,frame['asof_ts'])
         if observed.get('status')!='OBSERVED_NATIVE_PLACEMENTS' or observed!=a['placements']:
             return _hold('ACTUAL_NATIVE_PLACEMENT_PARITY_MISMATCH')
-        if alt['base_source_missing_provenance']['by_producer'].get('OPPOSING_ZONE_H1',0)==0:
-            return {**_hold('NO_OBSERVED_H1_OPPOSING_SOURCE'),'status':'NO_ELIGIBLE_SOURCE',
+        by_source=alt['base_source_missing_provenance']['by_producer']
+        eligible_source=sum(by_source.get('OPPOSING_ZONE_H1' if x==h.H1 else 'OPPOSING_ZONE_M15',0) for x in trace.source_steps)
+        if eligible_source==0:
+            return {**_hold('NO_OBSERVED_OPPOSING_SOURCE_IN_SCOPE'),'status':'NO_ELIGIBLE_SOURCE',
                     'actual_context_parity':True,'actual_placement_parity':True,
                     'observer_ms':round(trace.observer_ns/1000000,3),'custody_sha256':custody[4],
                     'custody_preflight_ms':custody[5],'custody_seal_ms':custody[6]}
@@ -301,12 +310,14 @@ def evaluate_existing_a_off(frame,prior_book,actual_book,actual_state,already_a,
             if matched>=MAX_PAIRS or deadline_ns-perf_counter_ns()<EVALUATION_RESERVE_NS:
                 not_evaluated+=1;continue
             matched+=1
-            counts[_pair(c,z,series,ready.get(c['symbol']),frame['asof_ts'])]+=1
+            counts[_pair(c,z,series,ready.get(c['symbol']),frame['asof_ts'],source_steps=trace.source_steps)]+=1
         return dict(version=VERSION,mode='OFF_ONLY',status='OBSERVED_DETACHED_SOURCE_PARITY',
             evidence_kind='EXACT_FRAME_DETERMINISTIC_REPLAY_ONLY',source_frame_sha256=meta['frame_sha256'],
             source_build_sha=meta['code_build_sha'],baseline_receipt_sha256=meta['baseline_receipt_sha256'],
             asof_ts=frame['asof_ts'],actual_context_parity=True,actual_placement_parity=True,
-            actual_h1_missing_observations=alt['base_source_missing_provenance']['by_producer']['OPPOSING_ZONE_H1'],
+            actual_h1_missing_observations=by_source.get('OPPOSING_ZONE_H1',0) if h.H1 in trace.source_steps else 0,
+            actual_m15_missing_observations=by_source.get('OPPOSING_ZONE_M15',0) if h.M15 in trace.source_steps else 0,
+            source_steps=list(trace.source_steps),
             matched_unique_variants=matched,budget_or_fixed_cap_not_evaluated=not_evaluated,counts=counts,baseline_status=MISSING,
             observer_ms=round(trace.observer_ns/1000000,3),custody_sha256=custody[4],custody_preflight_ms=custody[5],custody_seal_ms=custody[6],
             actual_financial_status='NOT_EVALUATED',actual_execution_status='NOT_EVALUATED',

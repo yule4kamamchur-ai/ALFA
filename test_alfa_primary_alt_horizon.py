@@ -634,4 +634,138 @@ class H1ExactFrameReplayDetachedAdapter(unittest.TestCase):
             self.assertEqual(len(q['custody_sha256']),64)
             print('H1_OFF_EXISTING_A_PARITY observer_ms=',q['observer_ms'],'preflight_ms=',q['custody_preflight_ms'],'seal_ms=',q['custody_seal_ms'],'generated fixture only')
 
+
+class M15OpposingZoneDetachedExtension(unittest.TestCase):
+    """Generated native M15 zone fixtures only; no real PAPER result."""
+    NOW=1798200000000
+    TICK=.0001
+
+    def series(self,kind,zside):
+        # Deterministic native-zone formation fixture plus one disjoint
+        # favorable historical window; not a fitted market or actual order.
+        from types import SimpleNamespace
+        now=self.NOW;step=h.M15;end=now//step*step;count=58
+        start=end-(count+1)*step
+        def bar(ts,o,hi,lo,cl):
+            if zside==1:o,hi,lo,cl=2-o,2-lo,2-hi,2-cl
+            return SimpleNamespace(ts=ts,open=round(o,4),high=round(hi,4),low=round(lo,4),close=round(cl,4),volume=100.)
+        tail=[]
+        for i in range(count):
+            if i<20:o,hi,lo,c=1.,1.0012,.9992,1.0004
+            elif i<26:
+                o,c=1.0200,1.0204
+                hi,lo=(1.0260 if kind=='ORDER_BLOCK' and i==22 else 1.0218),(1.0188 if kind!='ORDER_BLOCK' else 1.0192)
+                if i==25:o,hi,lo,c=1.0200,1.0220,1.0190,1.0216
+                if kind=='FVG' and i==24:o,hi,lo,c=1.0210,1.0225,1.0200,1.0215
+                if kind=='FVG' and i==25:o,hi,lo,c=1.0215,1.0220,1.0130,1.0135
+            elif i==26:
+                if kind=='FVG':o,hi,lo,c=1.0135,1.0155,1.0110,1.0115
+                elif kind=='SWEEP_MSS':o,hi,lo,c=1.0218,1.0245,1.0170,1.0172
+                else:o,hi,lo,c=1.0215,1.0218,1.0140,1.0145
+            else:
+                move=.0004 if (i-27)%3!=0 else .0001
+                o=.9960+((i-27)%10)*.0005;c=o+move;hi=c+.0004;lo=o-.0002
+            tail.append(bar(start+i*step,o,hi,lo,c))
+        prefix=[]
+        for i in range(64):
+            if i<=25:
+                o=.9600+(.0003 if i%2==0 else 0);c=o+.0001;hi=o+.0008;lo=o-.0007
+            elif i<=41:
+                o=.9601+(i-26)*.0017;c=o+.0016;hi=c+.0002;lo=o-.0002
+            else:
+                o=.9873;c=o+.0001;hi=o+.0008;lo=o-.0007
+            prefix.append(bar(start-64*step+i*step,o,hi,lo,c))
+        endh=now//h.H1*h.H1
+        hr=[SimpleNamespace(ts=endh-(30-i)*h.H1,open=1.,high=1.005,low=.995,close=1.,volume=100.) for i in range(30)]
+        return ([],[],prefix+tail,hr,[])
+
+    def native_fixture(self,kind,zside):
+        import mexc_smc_v1686 as smc
+        import mexc_profit_v168 as p
+        import alfa_h1_opposing_zone_frame_off as adapter
+        import alfa_alt_target_receipt_provenance as provenance
+        series=self.series(kind,zside);now=self.NOW;side=-zside
+        zones=smc.structure_map(series,now,self.TICK)
+        z=next(q for q in zones if q['kind']==kind and q['side']==zside and q['step']==h.M15)
+        tp=z['low'] if side==1 else z['high'];e=round(tp-side*.0200,4);sl=round(e-side*.0095,4)
+        # Original fixture entry geometry is fixed BEFORE native target generation.
+        # Native detector target is separate: the zone TP must be a natural ALT_BASE
+        # emitted by the unchanged native generator, not an assigned replacement.
+        raw=dict(symbol='SUI_USDT',signal_event_key=f'SUI_USDT:{side}:EVENT:9001',signal_id=f'synthetic:{side}:{kind}',
+                 side=side,entry=e,stop=sl,risk=round(side*(e-sl),6),tp=round(e+side*.0190,4),
+                 tick=self.TICK,order_type='MARKET',v167_route='ST_M1_SHORT_PULLBACK',
+                 signal_known_ts=now-10000,target_kind='DETECTOR')
+        before=deepcopy(raw)
+        control=p.potential_targets(raw,series,now,zones)
+        trace=adapter._Trace(source_steps=(h.M15,))
+        with trace.capture():
+            observed=p.potential_targets(raw,series,now,zones)
+            self.assertEqual(observed,control);self.assertEqual(raw,before)
+            matches=[c for c in observed if c['tp']==tp and c['primary_target_origin']=='ALTERNATIVE_BASE']
+            self.assertEqual(len(matches),1,(kind,zside,observed))
+            final=matches[0]
+            provenance.target(None,final)
+        self.assertFalse(trace.failed)
+        self.assertEqual(len(trace.targets),1,(kind,zside,trace.pending))
+        c,source_zone,retained_series=next(iter(trace.targets.values()))
+        self.assertEqual(source_zone,z)
+        self.assertEqual(c['primary_target_frozen'],[c[k] for k in h.FIELDS])
+        return c,source_zone,retained_series,now,final
+
+    def test_native_M15_all_four_kinds_long_short_frozen_source_positive(self):
+        import alfa_h1_opposing_zone_frame_off as adapter
+        import mexc_profit_v168 as p
+        for kind in ('ORDER_BLOCK','ACCUMULATION','FVG','SWEEP_MSS'):
+            for zside in (-1,1):
+                with self.subTest(kind=kind,zside=zside):
+                    c,z,series,now,final=self.native_fixture(kind,zside)
+                    prior=deepcopy(c)
+                    self.assertEqual(adapter._pair(c,z,series,now-5000,now,source_steps=(h.M15,)),
+                                     'CONDITIONAL_M15_ZONE_PRICE_PATH_ONLY')
+                    self.assertEqual(adapter._pair(c,z,series,now-5000,now),'FROZEN_SOURCE_UNKNOWN')
+                    self.assertEqual(c,prior)
+                    self.assertNotIn(h.PROOF,final);self.assertNotIn(h.DIGEST,final)
+                    self.assertEqual(p._primary_target_origin_reason(final,required=True),'ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN')
+
+    def test_M15_distal_breach_before_decision_future_prefix_and_frozen_negative(self):
+        from types import SimpleNamespace
+        import alfa_h1_opposing_zone_frame_off as adapter
+        c,z,series,now,_=self.native_fixture('ORDER_BLOCK',-1)
+        self.assertEqual(adapter._pair(c,z,series,now-5000,now,source_steps=(h.M15,)),
+                         'CONDITIONAL_M15_ZONE_PRICE_PATH_ONLY')
+        # Same frozen original source has a newly closed distal breach after
+        # signal but before delayed decision; native zone no longer live.
+        breach=SimpleNamespace(ts=series[2][-1].ts+h.M15,open=z['high']+.001,high=z['high']+.005,
+                          low=z['low']-.003,close=z['high']+.002,volume=100.)
+        breached=(*series[:2],series[2]+[breach],*series[3:])
+        self.assertGreater(breach.ts+h.M15,c['signal_known_ts'])
+        self.assertEqual(adapter._pair(c,z,breached,now-5000,now+h.M15+1000,source_steps=(h.M15,)),
+                         'M15_ZONE_REPLAY_UNKNOWN')
+        future=SimpleNamespace(ts=now+h.M15,open=1.,high=2.,low=.1,close=1.,volume=100.)
+        appended=(*series[:2],series[2]+[future],*series[3:])
+        self.assertEqual(adapter._pair(c,z,appended,now-5000,now,source_steps=(h.M15,)),
+                         'CONDITIONAL_M15_ZONE_PRICE_PATH_ONLY')
+        for changed in ({**c,'tp':c['tp']+.0001},{**c,'primary_target_origin':'ALTERNATIVE_EXT'},
+                        {**c,'entry':c['entry']+.0001},{**c,'stop':c['stop']-.0001}):
+            self.assertEqual(adapter._pair(changed,z,series,now-5000,now,source_steps=(h.M15,)),
+                             'FROZEN_SOURCE_UNKNOWN')
+        self.assertEqual(adapter._pair(c,z,series,now-5000,now,source_steps=(300000,)),
+                         'FROZEN_SOURCE_UNKNOWN')
+
+
+    def test_H1_existing_frame_short_signed_proximal_regression(self):
+        import alfa_h1_opposing_zone_frame_off as adapter
+        import alfa_h1_opposing_zone_alt_off as off
+        from types import SimpleNamespace
+        c,m,hr,now,r,_=H1OpposingZoneDetachedProof().fixture()
+        mirror=lambda x:200.-x
+        hr2=[SimpleNamespace(ts=x.ts,open=mirror(x.open),high=mirror(x.low),low=mirror(x.high),close=mirror(x.close),volume=x.volume) for x in hr]
+        m2=[SimpleNamespace(ts=x[0],open=mirror(x[1]),high=mirror(x[3]),low=mirror(x[2]),close=mirror(x[4]),volume=100.) for x in m]
+        c={**c,'side':-1,'stop':101.,'tp':98.,'signal_event_key':'LTC_USDT:-1:EVENT:42'}
+        c['primary_target_frozen']=[c[k] for k in h.FIELDS]
+        z0=r['target_source']['zone']
+        matches=[z for z in off._native_zones(hr2,now,c['tick']) if z['kind']==z0['kind'] and z['side']==1 and z['known']==z0['known'] and z['high']==98.]
+        self.assertEqual(len(matches),1)
+        self.assertEqual(adapter._pair(c,matches[0],([],[],m2,hr2,[]),c[h.READY],now),'CONDITIONAL_H1_ZONE_PRICE_PATH_ONLY')
+
 if __name__=='__main__':unittest.main()
