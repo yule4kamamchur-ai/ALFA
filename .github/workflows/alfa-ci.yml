@@ -22,3 +22,28 @@ jobs:
           python-version: '3.12'
       - name: Verify local ALFA entry point and persistence on generated fixtures
         run: python3 -m unittest -v test_alfa_runtime test_alfa_primary_leverage test_alfa_primary_alt_horizon test_alfa_mexc_depth_layout test_alfa_target10_adaptive test_alfa_target10_shadow test_alfa_shadow_transport test_alfa_weak_route_paper test_alfa_alt_trend_pilot test_alfa_paper_entry_guards_cat_a test_alfa_persist_receipt test_alfa_detached_receipt test_candidate_receipts_v2 test_limit_diagnostics test_smc_two_step_limit_fix test_limit_entry_research test_market_sh_dedup test_market_diagnostics test_market_cycle_funnel test_market_v171_research test_market_row_seed_parity test_alt_horizon_source_merge test_base_context_diag test_limit_expiry_boundary test_dna_limit_reachability test_native_dna_ab_receipts test_dna_native_replay_receipts test_native_dna_ab_source_replay test_primary_final_depth
+
+      - name: One bounded immutable preserved B cache projection proof (draft branch only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/research/native-dna-b-cache-v2-preserved-proof2-20261225' && github.run_attempt == 1 && github.event.created == true && github.event.after == github.sha
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_RUN_ATTEMPT" = "1"
+          export GIT_TERMINAL_PROMPT=0
+          tmp="$(mktemp -d "${RUNNER_TEMP}/alfa-v2-preserved.XXXXXX")"
+          trap 'rm -rf "$tmp"' EXIT
+          git init -q "$tmp/repo"
+          git -C "$tmp/repo" remote add origin https://github.com/yule4kamamchur-ai/ALFA.git
+          sha=db2aedc8c1eaf7c1e3216c2c6d9002d9f08779d0
+          git -C "$tmp/repo" fetch --quiet --depth=1 --filter=blob:none origin "$sha"
+          test "$(git -C "$tmp/repo" rev-parse FETCH_HEAD)" = "$sha"
+          for name in state memory; do
+            path="state/multi_scanner_$name.json"
+            blob="$(git -C "$tmp/repo" rev-parse "FETCH_HEAD:$path")"
+            git -C "$tmp/repo" show "FETCH_HEAD:$path" > "$tmp/$name.json"
+            test "$(git hash-object "$tmp/$name.json")" = "$blob"
+            printf 'PRESERVED_IMMUTABLE %s blob=%s\n' "$name" "$blob"
+          done
+          python3 -B ops/verify_native_b_cache_projection_preserved.py "$tmp/state.json" "$tmp/memory.json"

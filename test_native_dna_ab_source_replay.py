@@ -373,6 +373,21 @@ class SourceReplayTests(unittest.TestCase):
             journal=src.append_decisions(None,report,meta)
             self.assertEqual(journal['model_continuity_status'],'READY_EXACT_MODEL_DELTA')
             print(f"AB_SOURCE_OFFLINE bytes={meta['frame_bytes']} ms={meta['capture_ms']} replay_status={report['status']} known={report.get('common_events')} delta_ops={report['model_delta']['op_count']}; generated fixture only")
+            # Actual native generated after-books: use existing exact V1
+            # result as the reference model; V2 must keep every noncache key
+            # and the summary's insertion position without exporting cache.
+            import alfa_dna_native_replay_receipts as nr
+            restore_opts=dict(source_frame_sha256=meta['frame_sha256'],nominal_asof=now)
+            full_b=nr.restore_model_book_delta(book,report['model_delta'],meta['code_build_sha'],meta['prior_runtime_sha'],**restore_opts)
+            self.assertIsNotNone(full_b)
+            projected_delta=nr.make_model_book_delta(book,full_b,meta['code_build_sha'],meta['prior_runtime_sha'],
+                cache_contract=nr.PROJECTED_CACHE_CONTRACT,**restore_opts)
+            self.assertEqual(projected_delta['status'],nr.PROJECTED_READY)
+            projected_b=nr.restore_model_book_delta(book,projected_delta,meta['code_build_sha'],meta['prior_runtime_sha'],
+                cache_contract=nr.PROJECTED_CACHE_CONTRACT,**restore_opts)
+            self.assertEqual(nr._json_bytes(projected_b),nr._json_bytes(nr._project_regenerated_display(full_b,now)[0]))
+            self.assertEqual(projected_delta['model_cache']['summary_sha256'],nr._ordered_hash(full_b['last_summary']))
+
             # Second distinct causal scanner fixture, same build and exact
             # previous persisted baseline book. B is recovered from the
             # bounded model delta, rather than re-seeded from current A.
@@ -394,6 +409,19 @@ class SourceReplayTests(unittest.TestCase):
                 self.assertEqual(r2['status'],'OBSERVED_NATIVE_PAIRED_DECISIONS',r2.get('reason'))
                 self.assertFalse(r2['model_genesis'])
                 self.assertEqual(r2['model_continuity_status'],'READY_EXACT_MODEL_DELTA',(r2.get('model_delta') or {}).get('reason'))
+                # One next exact native frame on the owned projected B
+                # prior, no extra market, no clock claim or hypothetical fill.
+                # This fixture has no final B depth attempt; any unobserved
+                # actual-wall attempt must HOLD by the existing guard.
+                self.assertEqual(r2['depth_b_status'],'B_NO_FINAL_ATTEMPT')
+                projected_after=replay._arm(frame2,projected_b,True,s2['primary_depth_final_gate'],prior2,[])
+                replay._persist_shape(projected_after['book'])
+                full_after=nr.restore_model_book_delta(a2,r2['model_delta'],meta2['code_build_sha'],meta2['prior_runtime_sha'],
+                     source_frame_sha256=meta2['frame_sha256'],nominal_asof=now2)
+                self.assertIsNotNone(full_after)
+                self.assertEqual(nr._json_bytes(projected_after['book']),nr._json_bytes(full_after))
+                print("CACHE_V2_NATIVE_SUCCESSIVE exact_regenerated_summary_and_full_book_bytes=true source_fixture_only")
+
                 self.assertEqual(len(calls),n2)
                 j2=src.append_decisions(journal,r2,meta2)
                 self.assertEqual(j2['previous_model_delta_sha256'],journal['model_delta']['delta_sha256'])
