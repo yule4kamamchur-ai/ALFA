@@ -55,10 +55,12 @@ class _DepthWallReplay:
     A; a changed candidate/ordinal/source/time path is UNKNOWN, not a modeled
     admission/rejection, and the model cannot continue as if it were known.
     """
-    def __init__(self,report,alternative,prior_book,baseline_prior,baseline_screens,screens):
+    def __init__(self,report,alternative,prior_book,baseline_prior,baseline_screens,screens,projected_cache=False):
         import alfa_primary_depth_gate as g
         self.module=g;self.original=g.check;self.alternative=alternative
-        self.prior_same=(not alternative or source.digest(prior_book)==source.digest(baseline_prior))
+        self.prior_same=(not alternative or
+            (_projected_prior_digest(prior_book)==_projected_prior_digest(baseline_prior) if projected_cache
+             else source.digest(prior_book)==source.digest(baseline_prior)))
         self.baseline_screens=baseline_screens;self.screens=screens
         self.records=[];self.failed=None;self.calls=0
         self.report=report
@@ -123,7 +125,7 @@ class _DepthWallReplay:
             raise ValueError('NATIVE_B_DEPTH_TIMING_UNKNOWN' if self.alternative else 'NATIVE_A_DEPTH_PROOF_MISMATCH')
 
 @archival_cycle
-def _arm(frame,prior_book,alternative=False,actual_depth_report=None,baseline_prior=None,baseline_screens=None):
+def _arm(frame,prior_book,alternative=False,actual_depth_report=None,baseline_prior=None,baseline_screens=None,projected_cache=False):
     """Native decision on independently owned copies, no persist/actual orders."""
     now=frame['asof_ts'];b=deepcopy(prior_book);screens=[]
     original=p.dna.displaced
@@ -144,7 +146,7 @@ def _arm(frame,prior_book,alternative=False,actual_depth_report=None,baseline_pr
         screens.append(r)
         return result
     env=_allowed_env(frame)
-    wall=_DepthWallReplay(actual_depth_report,alternative,prior_book,baseline_prior,baseline_screens,screens)
+    wall=_DepthWallReplay(actual_depth_report,alternative,prior_book,baseline_prior,baseline_screens,screens,projected_cache)
     with patch.dict(os.environ,env,clear=True),patch('socket.socket',side_effect=_blocked_network),            patch('time.time',return_value=now/1000),patch('time.time_ns',return_value=now*1000000),            audit.capture_private() as trace,receipts.capture() as scope:
         with patch.object(p.dna,'displaced',side_effect=displaced),patch.object(wall.module,'check',side_effect=wall.check):
             summary=p.update(sc,b,deepcopy(frame['state']),deepcopy(frame['inputs']),
@@ -401,6 +403,225 @@ def evaluate(frame,prior_book,actual_book,actual_baseline,meta=None,previous=Non
                 'source':{k:meta.get(k) for k in source.EPOCH_SOURCE_KEYS},'old_head_sha256':transition['old_head_sha256']})
         allowed={'CONFIG_SCOPE','CONFIG_TYPE','NOT_ORDINARY_PRIMARY','BUILD_IDENTITY','UNEXPECTED_REPLAY_SCOPE','NATIVE_GATE_RECEIPT_INCOMPLETE','PRIVATE_CANDIDATE_V2_HOLD','NATIVE_ARM_NOT_OBSERVED','PLACEMENT_UNKNOWN','PLACEMENT_IDENTITY_UNKNOWN','MODEL_ARCHIVE_FLUSH_UNSUPPORTED','MODEL_CONTINUITY_MISSING','MODEL_BUILD_CHANGED','MODEL_PRIOR_SOURCE_GAP','MODEL_PRIOR_DIGEST_MISMATCH','MODEL_CONTINUITY_HOLD','NATIVE_A_DEPTH_RECEIPT_INCOMPLETE','NATIVE_A_DEPTH_ATTEMPT_ORDER','NATIVE_A_DEPTH_WALL_UNKNOWN','NATIVE_A_DEPTH_PROOF_MISMATCH','NATIVE_B_DEPTH_TIMING_UNKNOWN'}
         return _hold(str(exc) if str(exc) in allowed else 'DETACHED_NATIVE_REPLAY_INCOMPLETE')
+
+# Explicit dry-run only. No ordinary workflow/environment path selects V2.
+# The former actual V1 epochs and all 12 records remain immutable; this
+# proposal identifies their proof, never claims the lost third frame recovered.
+PROJECTED_PROPOSAL_VERSION='ALFA_NATIVE_DNA_AB_V2_PROSPECTIVE_PROPOSAL_V1'
+PROJECTED_DRY_VERSION='ALFA_NATIVE_DNA_AB_V2_EXPLICIT_DRY_RUN_V1'
+PROJECTED_DRY_READY='DRY_RUN_ONLY_READY_EXACT_DECISION_STATE_DELTA'
+PROJECTED_DRY_MAX_CYCLES=3
+PROJECTED_OLD_HISTORY={
+    'decision_count':12,'head_sha256':'7857ec998a0752f57fd8649103ed5fd727cd6d762508f0dbfdc33e580f2879f0',
+    'first_censored_prefix_count':6,'first_censored_head_sha256':'6c47ef1572a28b3e25519e38a2292ee6da37c94c53822487a78a09b3366fdeb3',
+    'second_epoch_sha256':'fbad2b74b036d920b7ae17025d66e06ef73953fa3e4bdd59196478775dde0153',
+    'second_failure_record_sha256':'162e68f2ea0de5dab0c0f740ee4e695a2a105b9090aba560aedd4a2f2e2255a6',
+    'second_failure_runtime_sha':'81985b39876d6116dba3f2ea5c9e795d0330a06f',
+    'retained_v1_delta_sha256':'b6927d7a7eed4552231178a30daee102a32bdf5c03355130b213549df5c68a0c',
+    'historical_terminal_count':12,'historical_completed_pairs':0}
+PROJECTED_ARCHIVE_PROOF={
+    'runtime_sha':'db2aedc8c1eaf7c1e3216c2c6d9002d9f08779d0',
+    'v1_delta_sha256':PROJECTED_OLD_HISTORY['retained_v1_delta_sha256'],
+    'v1_operations':145,'v2_operations':8,'saved_display_operations':137,
+    'v2_delta_sha256':'9757bb5e43c2da353e01cf6d4e90005f83468846ee13d3f14dd155d731a8673c',
+    'exact_projected_state_sha256':'a885cced505a219328e06411f6012e947b6a56431ef4a21776db5464ed2da504'}
+
+def projected_prospective_proposal():
+    body=dict(version=PROJECTED_PROPOSAL_VERSION,status='SEPARATE_OWNER_APPROVAL_REQUIRED',
+        cache_contract=native.PROJECTED_CACHE_CONTRACT,old_history=dict(PROJECTED_OLD_HISTORY),
+        archived_control_proof=dict(PROJECTED_ARCHIVE_PROOF),new_epoch_started=False,
+        historical_continuity_restored=False,failed_third_source_recovered=False,
+        global_event_dedup_required=True,old_records_and_v1_proof_immutable=True)
+    return {**body,'proposal_sha256':source.digest(body)}
+
+def _sha_n(v,n):return isinstance(v,str) and re.fullmatch(r'[a-f0-9]{'+str(n)+'}',v) is not None
+
+def _projected_prior_digest(book):
+    # Only for explicit V2 dry-run depth equivalence. An actual native
+    # regenerated display and the same-position placeholder have the same
+    # decision-state proof; missing or reordered root key is not normalized.
+    model=native._normalized_book(book)
+    if 'last_summary' in model:
+        if model['last_summary'] is not None and type(model['last_summary']) is not dict:raise ValueError('V2_DRY_PRIOR_CACHE')
+        model['last_summary']=None
+    return source.digest(model)
+
+def _dry_source_identity(frame,prior_book,actual_baseline,meta,actual_depth_report):
+    if (type(frame) is not dict or type(meta) is not dict or
+        not all(_sha_n(meta.get(k),40) for k in ('code_build_sha','prior_runtime_sha')) or
+        not all(_sha_n(meta.get(k),64) for k in ('frame_sha256','prior_book_sha256','baseline_receipt_sha256')) or
+        type(meta.get('asof_ts')) is not int or meta['asof_ts']<=0 or
+        any(meta[k]!=frame.get(k) for k in ('code_build_sha','prior_runtime_sha','asof_ts')) or
+        meta['frame_sha256']!=source.digest(frame) or meta['prior_book_sha256']!=source.digest(prior_book) or
+        meta['baseline_receipt_sha256']!=source.digest(actual_baseline) or type(actual_depth_report) is not dict):
+        raise ValueError('V2_DRY_SOURCE_IDENTITY')
+    return {**{k:meta[k] for k in ('asof_ts','code_build_sha','prior_runtime_sha','frame_sha256','prior_book_sha256','baseline_receipt_sha256')},
+        'actual_depth_report_sha256':source.digest(actual_depth_report)}
+
+def projected_dry_run_scope(frame,prior_book,actual_baseline,meta,actual_depth_report):
+    # Explicit caller-owned isolated scope, not activation or persisted epoch.
+    ident=_dry_source_identity(frame,prior_book,actual_baseline,meta,actual_depth_report)
+    body=dict(version=PROJECTED_DRY_VERSION,purpose='EXPLICIT_DETACHED_DRY_RUN_ONLY',
+        cache_contract=native.PROJECTED_CACHE_CONTRACT,proposal_sha256=projected_prospective_proposal()['proposal_sha256'],
+        initial_source=ident,max_cycles=PROJECTED_DRY_MAX_CYCLES,new_epoch_authorized=False)
+    return {**body,'scope_sha256':source.digest(body)}
+
+def _validated_dry_scope(scope):
+    if (type(scope) is not dict or set(scope)!={'version','purpose','cache_contract','proposal_sha256','initial_source','max_cycles','new_epoch_authorized','scope_sha256'}
+        or scope['version']!=PROJECTED_DRY_VERSION or scope['purpose']!='EXPLICIT_DETACHED_DRY_RUN_ONLY'
+        or scope['cache_contract']!=native.PROJECTED_CACHE_CONTRACT or scope['proposal_sha256']!=projected_prospective_proposal()['proposal_sha256']
+        or scope['max_cycles']!=PROJECTED_DRY_MAX_CYCLES or scope['new_epoch_authorized'] is not False
+        or not _sha_n(scope['scope_sha256'],64)
+        or source.digest({k:v for k,v in scope.items() if k!='scope_sha256'})!=scope['scope_sha256']):
+        raise ValueError('V2_DRY_SCOPE')
+
+def _dry_prior(scope,ident,prior_book,previous,actual_after_runtime_sha):
+    if not _sha_n(actual_after_runtime_sha,40) or actual_after_runtime_sha==ident['prior_runtime_sha']:
+        raise ValueError('V2_DRY_AFTER_RUNTIME')
+    chain=[] if previous is None else previous
+    if type(chain) is not list or len(chain)>=scope['max_cycles']:raise ValueError('V2_DRY_PREVIOUS_RECEIPT')
+    if not chain:
+        if ident!=scope['initial_source']:raise ValueError('V2_DRY_NOT_INITIAL_SOURCE')
+        return prior_book,1,'0'*64
+    expected={'version','status','purpose','scope_sha256','sequence','previous_record_sha256','source',
+        'actual_after_runtime_sha','model_delta','observations','actual_depth_status','alternative_depth_status',
+        'actual_depth_attempts','alternative_depth_attempts','actual_summary_sha256','model_summary_sha256',
+        'historical_continuity_restored','new_epoch_started','production_activation','terminal_pairs_counted','record_sha256'}
+    source_keys={'asof_ts','code_build_sha','prior_runtime_sha','frame_sha256','prior_book_sha256',
+                 'baseline_receipt_sha256','actual_depth_report_sha256'}
+    prev_sha='0'*64;last=None;seen_frames=set();seen_runtimes=set()
+    for i,r in enumerate(chain,1):
+        if (type(r) is not dict or set(r)!=expected or r['version']!=PROJECTED_DRY_VERSION
+            or r['status']!=PROJECTED_DRY_READY or r['purpose']!='EXPLICIT_DETACHED_DRY_RUN_ONLY'
+            or r['scope_sha256']!=scope['scope_sha256'] or r['sequence']!=i
+            or r['previous_record_sha256']!=prev_sha or not _sha_n(r['record_sha256'],64)
+            or source.digest({k:v for k,v in r.items() if k!='record_sha256'})!=r['record_sha256']
+            or r['new_epoch_started'] is not False or r['production_activation'] is not False
+            or r['historical_continuity_restored'] is not False or r['terminal_pairs_counted']!=0
+            or r['actual_depth_status']!='EXACT_ACTUAL_WALL_PROOF'
+            or r['alternative_depth_status'] not in ('B_NO_FINAL_ATTEMPT','B_EXACT_A_WALL_MATCH')
+            or not _sha_n(r['actual_after_runtime_sha'],40)):
+            raise ValueError('V2_DRY_PREVIOUS_RECEIPT')
+        old=r['source'];delta=r['model_delta']
+        if (type(old) is not dict or set(old)!=source_keys or old['code_build_sha']!=scope['initial_source']['code_build_sha']
+            or not all(_sha_n(old[k],40) for k in ('code_build_sha','prior_runtime_sha'))
+            or not all(_sha_n(old[k],64) for k in ('frame_sha256','prior_book_sha256','baseline_receipt_sha256','actual_depth_report_sha256'))
+            or type(old['asof_ts']) is not int or old['asof_ts']<=0
+            or (i==1 and old!=scope['initial_source'])
+            or (last is not None and (old['prior_runtime_sha']!=last['actual_after_runtime_sha'] or old['asof_ts']<=last['source']['asof_ts']))
+            or old['frame_sha256'] in seen_frames or old['prior_runtime_sha'] in seen_runtimes
+            or r['actual_after_runtime_sha'] in seen_runtimes or old['prior_runtime_sha']==r['actual_after_runtime_sha']
+            or type(delta) is not dict or delta.get('status')!=native.PROJECTED_READY
+            or delta.get('build_sha')!=old['code_build_sha'] or delta.get('anchor_runtime_sha')!=old['prior_runtime_sha']
+            or delta.get('source_frame_sha256')!=old['frame_sha256'] or delta.get('nominal_asof')!=old['asof_ts']
+            or delta.get('baseline_cache',{}).get('summary_sha256')!=r['actual_summary_sha256']
+            or delta.get('model_cache',{}).get('summary_sha256')!=r['model_summary_sha256']):
+            raise ValueError('V2_DRY_SOURCE_GAP')
+        seen_frames.add(old['frame_sha256']);seen_runtimes.add(old['prior_runtime_sha'])
+        prev_sha=r['record_sha256'];last=r
+    if (last['actual_after_runtime_sha']!=ident['prior_runtime_sha'] or
+        last['source']['asof_ts']>=ident['asof_ts'] or ident['frame_sha256'] in seen_frames
+        or ident['prior_runtime_sha'] in seen_runtimes or actual_after_runtime_sha in seen_runtimes
+        or ident['code_build_sha']!=scope['initial_source']['code_build_sha']):
+        raise ValueError('V2_DRY_SOURCE_GAP')
+    old=last['source'];delta=last['model_delta']
+    model=native.restore_model_book_delta(prior_book,delta,old['code_build_sha'],old['prior_runtime_sha'],
+        source_frame_sha256=old['frame_sha256'],nominal_asof=old['asof_ts'],cache_contract=native.PROJECTED_CACHE_CONTRACT)
+    if model is None:raise ValueError('V2_DRY_RESTORE_UNKNOWN')
+    return model,len(chain)+1,prev_sha
+
+def _dry_observation(a,b,session):
+    # Same native gate/placement receipts as normal evaluator, but local dry
+    # run output is a bounded aggregate, not a persisted decision/terminal.
+    ga,ua=_gate_groups(a,session);gb,ub=_gate_groups(b,session)
+    pa,pb=_placements_map(a,session),_placements_map(b,session)
+    groups=[]
+    for arm in (a,b):
+        pre={}
+        for screen in arm['screens']:
+            if screen.get('event_sha256') is not None:pre.setdefault(screen['event_sha256'],[]).append(screen)
+        groups.append(pre)
+    pre_a,pre_b=groups
+    common=sorted(set(pre_a)&set(pre_b),key=lambda ev:(ev not in pa and ev not in pb,ev))
+    exact=0;unknown=0;hashes=[]
+    for ev in common[:MAX_EVENTS]:
+        ap,bp=pa.get(ev),pb.get(ev);x,y=ga.get(ev),gb.get(ev)
+        for label,item,pre in (('A',x,pre_a[ev]),('B',y,pre_b[ev])):
+            if item is None and all(s['native_level_count']==0 for s in pre):
+                empty=dict(native_gate_rows=0,native_gate_receipt_sha256=receipts.hashval(pre),final_funded_rows=0,
+                           selected=0,selected_variant_sha256=None,statuses={'NATIVE_NO_VARIANT':len(pre)})
+                if label=='A':x=empty
+                else:y=empty
+        if (x is None or y is None or not any(s.get('status')=='CONDITIONAL_HISTORICAL_SCREEN' for s in pre_b[ev])
+            or any(s.get('status') not in ('CONDITIONAL_HISTORICAL_SCREEN','NOT_EVALUATED') for s in pre_b[ev])
+            or x['selected']!=int(ap is not None) or y['selected']!=int(bp is not None)):
+            unknown+=1;continue
+        if bp is not None and bp['identity'].get('order_type')=='LIMIT':
+            if sum(native.placement_ttl_status(s,bp)=='MATCH' for s in b['screens'])!=1:
+                unknown+=1;continue
+        # Hash complete native observed facts; no actual or model terminal
+        # result is manufactured, and no source arrays leave this function.
+        hashes.append(source.digest(dict(event_sha256=ev,baseline=x,alternative=y,
+            A=_safe_placement(ap,False),B=_safe_placement(bp,True))))
+        exact+=1
+    return dict(common_events=len(common),exact_event_observations=exact,unknown_event_observations=unknown,
+        omitted=max(0,len(common)-MAX_EVENTS),actual_A_placements=len(pa),hypothetical_B_placements=len(pb),
+        unknown_identity_A=ua,unknown_identity_B=ub,native_observation_digest=source.digest(hashes),
+        terminal_pairs_counted=0)
+
+def evaluate_projected_dry_run(frame,prior_book,actual_book,actual_baseline,meta,actual_depth_report,
+                               *,scope,actual_after_runtime_sha,previous=None):
+    """Explicit caller-only 1–3 native prospective *dry-run* exact sources.
+
+    A actual observed final wall receipt and complete native baseline parity
+    are mandatory. V2 B only restores owned ordered decision state; native
+    p.update must regenerate the display. A changed B wall path is UNKNOWN,
+    never acceptance through nominal or frozen time. No market request,
+    actual orders, epoch transition, source journal, terminal enrolment,
+    automatic continuation or production activation.
+    """
+    try:
+        _validated_dry_scope(scope)
+        ident=_dry_source_identity(frame,prior_book,actual_baseline,meta,actual_depth_report)
+        if ident['code_build_sha']!=scope['initial_source']['code_build_sha']:raise ValueError('V2_DRY_BUILD_CHANGED')
+        model_prior,sequence,previous_sha=_dry_prior(scope,ident,prior_book,previous,actual_after_runtime_sha)
+        session=(prior_book.get(p.paper_session.KEY) or {}).get('id')
+        if not isinstance(session,str) or not session:raise ValueError('V2_DRY_SESSION_UNKNOWN')
+        a=_arm(frame,prior_book,False,actual_depth_report)
+        baseline=a['summary'].get('decision_audit',{}).get('native_dna_ab_receipts')
+        if source.digest(baseline)!=ident['baseline_receipt_sha256']:raise ValueError('V2_DRY_A_RECEIPT_MISMATCH')
+        with patch.dict(os.environ,_allowed_env(frame),clear=True):
+            actual=native.capture_native_placements(prior_book,actual_book,ident['asof_ts'])
+        if actual!=a['placements'] or actual.get('status')!='OBSERVED_NATIVE_PLACEMENTS':
+            raise ValueError('V2_DRY_A_PLACEMENT_MISMATCH')
+        b=_arm(frame,model_prior,True,actual_depth_report,prior_book,a['screens'],True)
+        _persist_shape(a['book']);_persist_shape(b['book'])
+        if source.digest({k:v for k,v in a['book'].items() if k!='last_summary'})!=source.digest({k:v for k,v in actual_book.items() if k!='last_summary'}):
+            raise ValueError('V2_DRY_A_BOOK_MISMATCH')
+        delta=native.make_model_book_delta(actual_book,b['book'],ident['code_build_sha'],ident['prior_runtime_sha'],
+            source_frame_sha256=ident['frame_sha256'],nominal_asof=ident['asof_ts'],cache_contract=native.PROJECTED_CACHE_CONTRACT)
+        if delta.get('status')!=native.PROJECTED_READY:
+            return dict(version=PROJECTED_DRY_VERSION,status='DRY_RUN_HOLD',reason=delta.get('reason'),
+                operation_diagnostic=delta.get('operation_diagnostic'),privacy_diagnostic=delta.get('privacy_diagnostic'),
+                production_activation=False,new_epoch_started=False,historical_continuity_restored=False,terminal_pairs_counted=0)
+        body=dict(version=PROJECTED_DRY_VERSION,status=PROJECTED_DRY_READY,purpose='EXPLICIT_DETACHED_DRY_RUN_ONLY',
+            scope_sha256=scope['scope_sha256'],sequence=sequence,previous_record_sha256=previous_sha,source=ident,
+            actual_after_runtime_sha=actual_after_runtime_sha,model_delta=delta,observations=_dry_observation(a,b,session),
+            actual_depth_status=a['depth_status'],alternative_depth_status=b['depth_status'],
+            actual_depth_attempts=a['depth_attempts'],alternative_depth_attempts=b['depth_attempts'],
+            actual_summary_sha256=delta['baseline_cache']['summary_sha256'],model_summary_sha256=delta['model_cache']['summary_sha256'],
+            historical_continuity_restored=False,new_epoch_started=False,production_activation=False,terminal_pairs_counted=0)
+        return {**body,'record_sha256':source.digest(body)}
+    except Exception as exc:
+        reason=str(exc)
+        allowed={'V2_DRY_SOURCE_IDENTITY','V2_DRY_SCOPE','V2_DRY_AFTER_RUNTIME','V2_DRY_NOT_INITIAL_SOURCE','V2_DRY_PREVIOUS_RECEIPT',
+            'V2_DRY_SOURCE_GAP','V2_DRY_RESTORE_UNKNOWN','V2_DRY_BUILD_CHANGED','V2_DRY_SESSION_UNKNOWN',
+            'V2_DRY_A_RECEIPT_MISMATCH','V2_DRY_A_PLACEMENT_MISMATCH','V2_DRY_A_BOOK_MISMATCH','V2_DRY_PRIOR_CACHE',
+            'NATIVE_A_DEPTH_RECEIPT_INCOMPLETE','NATIVE_A_DEPTH_ATTEMPT_ORDER','NATIVE_A_DEPTH_WALL_UNKNOWN',
+            'NATIVE_A_DEPTH_PROOF_MISMATCH','NATIVE_B_DEPTH_TIMING_UNKNOWN'}
+        return dict(version=PROJECTED_DRY_VERSION,status='DRY_RUN_HOLD',
+            reason=reason if reason in allowed else 'V2_DRY_NATIVE_INCOMPLETE',production_activation=False,
+            new_epoch_started=False,historical_continuity_restored=False,terminal_pairs_counted=0)
 
 def _read_json(path,cap=MAX_GIT_BYTES):
     if path.is_symlink() or not path.is_file() or path.stat().st_size>cap:

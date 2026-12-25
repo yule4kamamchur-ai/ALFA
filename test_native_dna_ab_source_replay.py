@@ -373,6 +373,30 @@ class SourceReplayTests(unittest.TestCase):
             journal=src.append_decisions(None,report,meta)
             self.assertEqual(journal['model_continuity_status'],'READY_EXACT_MODEL_DELTA')
             print(f"AB_SOURCE_OFFLINE bytes={meta['frame_bytes']} ms={meta['capture_ms']} replay_status={report['status']} known={report.get('common_events')} delta_ops={report['model_delta']['op_count']}; generated fixture only")
+            import alfa_dna_native_replay_receipts as nr
+            proposal=replay.projected_prospective_proposal()
+            self.assertEqual(proposal['status'],'SEPARATE_OWNER_APPROVAL_REQUIRED')
+            self.assertEqual(proposal['old_history']['decision_count'],12)
+            self.assertFalse(proposal['new_epoch_started']);self.assertFalse(proposal['failed_third_source_recovered'])
+            proposal_before=deepcopy(proposal)
+            scope=replay.projected_dry_run_scope(frame,prior,summary['decision_audit']['native_dna_ab_receipts'],meta,summary['primary_depth_final_gate'])
+            first=replay.evaluate_projected_dry_run(frame,prior,book,summary['decision_audit']['native_dna_ab_receipts'],meta,
+                summary['primary_depth_final_gate'],scope=scope,actual_after_runtime_sha='c'*40)
+            self.assertEqual(first['status'],replay.PROJECTED_DRY_READY,first.get('reason'))
+            self.assertEqual(first['sequence'],1);self.assertFalse(first['new_epoch_started']);self.assertEqual(first['terminal_pairs_counted'],0)
+            def exact_v2_against_v1(actual,regular,dry,source_meta,when):
+                opts=dict(source_frame_sha256=source_meta['frame_sha256'],nominal_asof=when)
+                full=nr.restore_model_book_delta(actual,regular['model_delta'],source_meta['code_build_sha'],source_meta['prior_runtime_sha'],**opts)
+                model=nr.restore_model_book_delta(actual,dry['model_delta'],source_meta['code_build_sha'],source_meta['prior_runtime_sha'],
+                    cache_contract=nr.PROJECTED_CACHE_CONTRACT,**opts)
+                self.assertIsNotNone(full);self.assertIsNotNone(model)
+                projected,cache=nr._project_regenerated_display(full,when)
+                self.assertEqual(nr._json_bytes(model),nr._json_bytes(projected))
+                self.assertEqual(dry['model_delta']['model_cache'],cache)
+                self.assertEqual(dry['model_summary_sha256'],nr._ordered_hash(full['last_summary']))
+                self.assertIsNone(model['last_summary'])
+            exact_v2_against_v1(book,report,first,meta,now)
+
             # Second distinct causal scanner fixture, same build and exact
             # previous persisted baseline book. B is recovered from the
             # bounded model delta, rather than re-seeded from current A.
@@ -399,5 +423,61 @@ class SourceReplayTests(unittest.TestCase):
                 self.assertEqual(j2['previous_model_delta_sha256'],journal['model_delta']['delta_sha256'])
                 self.assertEqual(j2['paired_complete'],0)
                 print(f"AB_SOURCE_SUCCESSIVE_NATIVE model_genesis={r2['model_genesis']} status={r2['model_continuity_status']} delta_ops={r2['model_delta']['op_count']}; generated fixture only")
+                second_dry=replay.evaluate_projected_dry_run(frame2,prior2,a2,s2['decision_audit']['native_dna_ab_receipts'],meta2,
+                    s2['primary_depth_final_gate'],scope=scope,actual_after_runtime_sha='d'*40,previous=[first])
+                self.assertEqual(second_dry['status'],replay.PROJECTED_DRY_READY,second_dry.get('reason'))
+                self.assertEqual(second_dry['sequence'],2);self.assertEqual(second_dry['previous_record_sha256'],first['record_sha256'])
+                exact_v2_against_v1(a2,r2,second_dry,meta2,now2)
+                self.assertEqual(len(calls),n2)
+            # Third distinct controlled native source, no real market query.
+            # Exact full V1 reference and explicit V2 decision-state restore
+            # both consume the same stored frame, with fresh observed fixture
+            # Depth wall report (no nominal-time substitution).
+            for name in (src.SOURCE_NAME,src.META_NAME):(root/'alfa-private'/name).unlink()
+            now3=now2+120000
+            prior3=json.loads(json.dumps(a2,ensure_ascii=False,allow_nan=False))
+            os.environ['ALFA_RESET_PRIOR_RUNTIME_SHA']='d'*40
+            with patch('time.time',return_value=now3/1000),patch('time.time_ns',return_value=now3*1000000):
+                third=sc.run_scan(fetcher=fetch,now_ms=now3,memory={},apply_locks=False,primary_profit=True)
+                inp3=third.pop('_v164_inputs');fl3=third.pop('_v164_flow');n3=len(calls)
+                cap3=src.before(third,inp3,fl3,[],True);self.assertEqual(cap3['status'],'PREPARED')
+                a3=deepcopy(prior3)
+                @archival_cycle
+                def advance_a3():return p.update(sc,a3,third,inp3,[],allow_new=True,flow=fl3)
+                s3=advance_a3();src.finish(cap3,prior3,s3);replay._persist_shape(a3)
+                meta3=s3['decision_audit']['native_dna_ab_source']
+                frame3,error=src.load_exact(root/'alfa-private',meta3,prior3,s3['decision_audit']['native_dna_ab_receipts']);self.assertIsNone(error)
+                r3=replay.evaluate(frame3,prior3,a3,s3['decision_audit']['native_dna_ab_receipts'],meta3,j2,now2,s3['primary_depth_final_gate'])
+                self.assertEqual(r3['status'],'OBSERVED_NATIVE_PAIRED_DECISIONS',r3.get('reason'))
+                third_dry=replay.evaluate_projected_dry_run(frame3,prior3,a3,s3['decision_audit']['native_dna_ab_receipts'],meta3,
+                    s3['primary_depth_final_gate'],scope=scope,actual_after_runtime_sha='e'*40,previous=[first,second_dry])
+                self.assertEqual(third_dry['status'],replay.PROJECTED_DRY_READY,third_dry.get('reason'))
+                self.assertEqual(third_dry['sequence'],3);self.assertEqual(third_dry['previous_record_sha256'],second_dry['record_sha256'])
+                exact_v2_against_v1(a3,r3,third_dry,meta3,now3)
+                self.assertEqual(len(calls),n3)
+                chain=[first,second_dry,third_dry]
+                self.assertTrue(all(not q['new_epoch_started'] and not q['production_activation']
+                    and not q['historical_continuity_restored'] and q['terminal_pairs_counted']==0 for q in chain))
+                self.assertEqual(len({q['source']['frame_sha256'] for q in chain}),3)
+                self.assertEqual(len({q['model_delta']['delta_sha256'] for q in chain}),3)
+                # Repeated source, exhausted scope, broken history chain, or
+                # fake activation authorization fails before a modeled pass.
+                exhausted=replay.evaluate_projected_dry_run(frame3,prior3,a3,s3['decision_audit']['native_dna_ab_receipts'],meta3,
+                    s3['primary_depth_final_gate'],scope=scope,actual_after_runtime_sha='f'*40,previous=chain)
+                self.assertEqual(exhausted['status'],'DRY_RUN_HOLD')
+                corrupt=deepcopy(first);corrupt['actual_after_runtime_sha']='f'*40
+                corrupt['record_sha256']=src.digest({k:v for k,v in corrupt.items() if k!='record_sha256'})
+                broken=replay.evaluate_projected_dry_run(frame3,prior3,a3,s3['decision_audit']['native_dna_ab_receipts'],meta3,
+                    s3['primary_depth_final_gate'],scope=scope,actual_after_runtime_sha='e'*40,previous=[corrupt,second_dry])
+                self.assertEqual(broken['status'],'DRY_RUN_HOLD')
+                fake=deepcopy(scope);fake['new_epoch_authorized']=True
+                fake['scope_sha256']=src.digest({k:v for k,v in fake.items() if k!='scope_sha256'})
+                denied=replay.evaluate_projected_dry_run(frame,prior,book,summary['decision_audit']['native_dna_ab_receipts'],meta,
+                    summary['primary_depth_final_gate'],scope=fake,actual_after_runtime_sha='c'*40)
+                self.assertEqual(denied['reason'],'V2_DRY_SCOPE')
+                self.assertEqual(len(calls),n3);self.assertEqual(replay.projected_prospective_proposal(),proposal_before)
+                print("V2_EXPLICIT_NATIVE_DRY_RUN distinct_ready=3 exact_v1_projection_and_regenerated_summary=true "
+                    +"counts="+str([q['model_delta']['op_count'] for q in chain])+" terminal_pairs=0 new_epoch=false production_activation=false generated_fixture_only")
+
 if __name__=='__main__':
     unittest.main()
