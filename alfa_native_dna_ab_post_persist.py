@@ -12,6 +12,7 @@ from pathlib import Path
 import hashlib,json,os,re,sys
 from unittest.mock import patch
 import alfa_native_dna_ab_source as source
+import alfa_native_dna_ab_v2_scope as v2
 import alfa_native_dna_ab_receipts as public_ab
 import alfa_candidate_receipts_v2 as receipts
 import alfa_decision_audit as audit
@@ -240,14 +241,17 @@ def _model_prior(frame,prior_book,previous,previous_asof):
     if restored is None:raise ValueError('MODEL_PRIOR_DIGEST_MISMATCH')
     return restored,False
 
-def _terminal_updates(previous,new_rows,prior_a,after_a,prior_b,after_b,now):
+def _terminal_updates(previous,new_rows,prior_a,after_a,prior_b,after_b,now,*,v2_context=None,meta=None):
     # The prior native offer receipt and actual active witness must match.
     # Recover only exact order identity; never infer a fill from price touch.
-    existing=(previous or {}).get('terminals') or []
+    if v2_context is not None:
+        old,existing,all_old=v2.terminal_context(previous,v2_context,meta)
+    else:
+        existing=(previous or {}).get('terminals') or []
+        old=source.active_epoch_rows(previous)
+        all_old={r['event_sha256'] for r in (previous or {}).get('decisions') or []}
+        all_old.update(((previous or {}).get('model_epoch_transition') or {}).get('inherited_event_sha256') or [])
     seen={(r.get('event_sha256'),r.get('arm')) for r in existing if isinstance(r,dict)}
-    old=source.active_epoch_rows(previous)
-    all_old={r['event_sha256'] for r in (previous or {}).get('decisions') or []}
-    all_old.update(((previous or {}).get('model_epoch_transition') or {}).get('inherited_event_sha256') or [])
     decisions={r['event_sha256']:r['decision'] for r in old}
     for r in new_rows:
         if r['event_sha256'] not in all_old:decisions.setdefault(r['event_sha256'],r)
@@ -284,7 +288,24 @@ def _terminal_updates(previous,new_rows,prior_a,after_a,prior_b,after_b,now):
             updates.append(dict(event_sha256=ev,arm=arm,observed_asof_ts=now,outcome=out))
     return updates,unknown
 
-def evaluate(frame,prior_book,actual_book,actual_baseline,meta=None,previous=None,previous_asof=None,actual_depth_report=None):
+def _v2_model_prior(frame,prior_book,previous,previous_asof,meta,context):
+    _,journal,_,_=v2.validate_context(previous,context,meta)
+    if journal is None:
+        # Flat genesis only. Never model an inherited active PAPER order.
+        if p.positions(prior_book):raise ValueError('V2_GENESIS_NOT_FLAT')
+        return prior_book,True
+    delta=journal.get('model_delta');anchor=journal.get('model_source') or {}
+    if (not v2.delta_ready(delta,anchor) or
+        previous_asof!=anchor.get('asof_ts') or frame['asof_ts']<=previous_asof or
+        anchor.get('code_build_sha')!=frame['code_build_sha'] or
+        anchor.get('prior_runtime_sha')==frame['prior_runtime_sha']):
+        raise ValueError('V2_PRIOR_SOURCE_GAP')
+    restored=native.restore_model_book_delta(prior_book,delta,frame['code_build_sha'],anchor['prior_runtime_sha'],
+        source_frame_sha256=anchor['frame_sha256'],nominal_asof=previous_asof,cache_contract=native.PROJECTED_CACHE_CONTRACT)
+    if restored is None:raise ValueError('V2_PRIOR_RESTORE_UNKNOWN')
+    return restored,False
+
+def evaluate(frame,prior_book,actual_book,actual_baseline,meta=None,previous=None,previous_asof=None,actual_depth_report=None,*,v2_context=None):
     transition=None
     try:
         now=frame['asof_ts'];session=(prior_book.get(p.paper_session.KEY) or {}).get('id')
@@ -304,16 +325,20 @@ def evaluate(frame,prior_book,actual_book,actual_baseline,meta=None,previous=Non
         cap_diagnostic=(failed_epoch and (previous.get('continuity_privacy_diagnostic') or {}).get('reason')=='DELTA_OP_CAP'
             and previous.get('continuity_cap_diagnostic') is None)
         diagnostic_only=(failed_epoch and (previous.get('continuity_privacy_diagnostic') is None or cap_diagnostic))
-        if not diagnostic_only and isinstance(meta,dict):
+        if v2_context is not None:
+            _dry_source_identity(frame,prior_book,actual_baseline,meta,actual_depth_report)
+            diagnostic_only=False
+        elif not diagnostic_only and isinstance(meta,dict):
             inherited=p.positions(prior_book)
             inherited_ids=[_event_hash(session,native._id(x)) for x in inherited]
             if all(inherited_ids):
                 transition=source.prospective_epoch_transition(previous,meta,len(inherited),
                     source.digest([native._id(x) for x in inherited]),sorted(set(inherited_ids)))
-        if diagnostic_only:model_prior,genesis=prior_book,False
+        if v2_context is not None:model_prior,genesis=_v2_model_prior(frame,prior_book,previous,previous_asof,meta,v2_context)
+        elif diagnostic_only:model_prior,genesis=prior_book,False
         elif transition is not None:model_prior,genesis=prior_book,True
         else:model_prior,genesis=_model_prior(frame,prior_book,previous,previous_asof)
-        b=_arm(frame,model_prior,True,actual_depth_report,prior_book,a['screens'])
+        b=_arm(frame,model_prior,True,actual_depth_report,prior_book,a['screens'],v2_context is not None)
         ga,ua=_gate_groups(a,session);gb,ub=_gate_groups(b,session)
         pa,pb=_placements_map(a,session),_placements_map(b,session)
         rows=[];unknown=0
@@ -359,7 +384,8 @@ def evaluate(frame,prior_book,actual_book,actual_baseline,meta=None,previous=Non
                 return _hold('BASELINE_TRADING_BOOK_PARITY_MISMATCH')
             operations={}
             delta=native.make_model_book_delta(actual_book,b['book'],frame['code_build_sha'],frame['prior_runtime_sha'],
-                source_frame_sha256=meta['frame_sha256'],nominal_asof=now,operation_measure=operations)
+                source_frame_sha256=meta['frame_sha256'],nominal_asof=now,operation_measure=operations,
+                cache_contract=native.PROJECTED_CACHE_CONTRACT if v2_context is not None else None)
             if diagnostic_only:
                 # One fresh detached decision-only check; NEVER resume, reseed,
                 # publish B delta, or enroll new events in the failed epoch.
@@ -378,10 +404,10 @@ def evaluate(frame,prior_book,actual_book,actual_baseline,meta=None,previous=Non
                     'source':{k:meta.get(k) for k in source.EPOCH_SOURCE_KEYS},'old_head_sha256':transition['old_head_sha256']})
             # Terminal paired evidence is only eligible while exact B
             # continuation is sealed. No fake result from a broken delta.
-            if delta.get('status')=='READY_EXACT_MODEL_DELTA':
+            if delta.get('status')==(native.PROJECTED_READY if v2_context is not None else 'READY_EXACT_MODEL_DELTA'):
                 with patch.dict(os.environ,_allowed_env(frame),clear=True):
                     terminal_previous={**previous,'model_epoch_transition':transition} if transition is not None else previous
-                    terminal_updates,terminal_unknown=_terminal_updates(terminal_previous,rows,prior_book,actual_book,model_prior,b['book'],now)
+                    terminal_updates,terminal_unknown=_terminal_updates(terminal_previous,rows,prior_book,actual_book,model_prior,b['book'],now,v2_context=v2_context,meta=meta)
         return dict(version=VERSION,status='OBSERVED_NATIVE_PAIRED_DECISIONS',asof_ts=now,
             model_epoch_started=True,model_genesis=genesis,model_delta=delta,
             model_continuity_status=delta.get('status',UNKNOWN) if isinstance(delta,dict) else UNKNOWN,
@@ -397,6 +423,7 @@ def evaluate(frame,prior_book,actual_book,actual_baseline,meta=None,previous=Non
             **({'model_epoch_transition':transition} if transition is not None else {}))
     except Exception as exc:
         # Only fixed known codes, never print native exceptions or raw book.
+        if v2_context is not None:return _hold(v2._reason(dict(reason=str(exc))))
         if transition is not None:
             reason='PROSPECTIVE_EPOCH_DEPTH_UNKNOWN' if str(exc)=='NATIVE_B_DEPTH_TIMING_UNKNOWN' else 'PROSPECTIVE_EPOCH_NATIVE_INCOMPLETE'
             return _hold(reason,prospective_epoch_attempt={'version':source.EPOCH_VERSION,'status':'HOLD','reason':reason,
@@ -404,7 +431,7 @@ def evaluate(frame,prior_book,actual_book,actual_baseline,meta=None,previous=Non
         allowed={'CONFIG_SCOPE','CONFIG_TYPE','NOT_ORDINARY_PRIMARY','BUILD_IDENTITY','UNEXPECTED_REPLAY_SCOPE','NATIVE_GATE_RECEIPT_INCOMPLETE','PRIVATE_CANDIDATE_V2_HOLD','NATIVE_ARM_NOT_OBSERVED','PLACEMENT_UNKNOWN','PLACEMENT_IDENTITY_UNKNOWN','MODEL_ARCHIVE_FLUSH_UNSUPPORTED','MODEL_CONTINUITY_MISSING','MODEL_BUILD_CHANGED','MODEL_PRIOR_SOURCE_GAP','MODEL_PRIOR_DIGEST_MISMATCH','MODEL_CONTINUITY_HOLD','NATIVE_A_DEPTH_RECEIPT_INCOMPLETE','NATIVE_A_DEPTH_ATTEMPT_ORDER','NATIVE_A_DEPTH_WALL_UNKNOWN','NATIVE_A_DEPTH_PROOF_MISMATCH','NATIVE_B_DEPTH_TIMING_UNKNOWN'}
         return _hold(str(exc) if str(exc) in allowed else 'DETACHED_NATIVE_REPLAY_INCOMPLETE')
 
-# Explicit dry-run only. No ordinary workflow/environment path selects V2.
+# Explicit dry-run remains an isolated caller-only proof; ordinary V2 requires a separate validated owner context.
 # The former actual V1 epochs and all 12 records remain immutable; this
 # proposal identifies their proof, never claims the lost third frame recovered.
 PROJECTED_PROPOSAL_VERSION='ALFA_NATIVE_DNA_AB_V2_PROSPECTIVE_PROPOSAL_V1'
@@ -635,7 +662,13 @@ def main():
     # Local paths only, provided by the ordinary run_one stage after its
     # native state and memory files were written and ledger guard passed.
     try:
-        if len(sys.argv)!=3:raise ValueError('STAGE_ARGS')
+        if len(sys.argv) not in (3,4) or (len(sys.argv)==4 and sys.argv[3]!='--v2-owner-context'):raise ValueError('STAGE_ARGS')
+        context=None
+        if len(sys.argv)==4:
+            raw=sys.stdin.buffer.read(8193)
+            if not 0<len(raw)<=8192:raise ValueError('V2_CONTEXT_CAP')
+            context=json.loads(raw)
+            if type(context) is not dict:raise ValueError('V2_CONTEXT')
         prior=Path(sys.argv[1]);stage=Path(sys.argv[2])
         root=Path(os.environ['RUNNER_TEMP'])/'alfa-private'
         snaps=root/'.alfa-state'/'snapshots'
@@ -653,7 +686,7 @@ def main():
         prior_book=_book(prior/'multi_scanner_memory.json')
         actual=_book(stage/'multi_scanner_memory.json')
         frame,reason=source.load_exact(root,meta,prior_book,da.get('native_dna_ab_receipts'))
-        result=_hold(reason) if frame is None else evaluate(frame,prior_book,actual,da['native_dna_ab_receipts'],meta,previous_state.get(source.RUNTIME_KEY),previous_state.get('updated_ts'),state['main_summary'].get('primary_depth_final_gate'))
+        result=_hold(reason) if frame is None else evaluate(frame,prior_book,actual,da['native_dna_ab_receipts'],meta,previous_state.get(source.RUNTIME_KEY),previous_state.get('updated_ts'),state['main_summary'].get('primary_depth_final_gate'),v2_context=context)
         result['source_prior_runtime_sha']=meta['prior_runtime_sha'];result['source_frame_sha256']=meta['frame_sha256']
     except Exception:
         result=_hold('EXACT_STORED_SOURCE_UNAVAILABLE')

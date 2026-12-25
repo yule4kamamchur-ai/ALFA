@@ -677,12 +677,43 @@ def after_stage(previous_path,stage_path,state,previous_state):
     result=dict(status='HOLD',reason='SOURCE_NOT_STORED')
     stage_start=time.perf_counter_ns()
     root=_root()
+    # No new epoch from old HOLD. Only provider-bound owner input can create
+    # one new prospective V2 scope. Subsequent ordinary runs may continue its
+    # exact durable marker, never initiate or retry a failed attempt.
+    import alfa_native_dna_ab_v2_scope as v2
+    owner_context=v2.owner_launch_context(previous)
+    continuation=v2.continuation_context(previous)
+    context=owner_context if owner_context is not None else continuation
+    if owner_context is not None and owner_context.get('mode')=='REFUSED' and continuation is not None:
+        context=continuation if continuation.get('mode')=='CONTINUE' else dict(mode='HOLD')
+        if context.get('mode')=='CONTINUE':
+            # Duplicate permit request does not trigger another replay/epoch.
+            try:state[RUNTIME_KEY]=v2.force_hold(previous,context,{'code_build_sha':os.environ.get('GITHUB_SHA'),'prior_runtime_sha':os.environ.get('ALFA_RESET_PRIOR_RUNTIME_SHA'),**(meta or {})},'V2_CONTINUITY_HOLD')
+            except Exception:state[RUNTIME_KEY]={**previous,'v2_launch_refusal':dict(status='HOLD_PRIOR_CHAIN',continuity_broken=True)}
+            context=dict(mode='HOLD',already_handled=True)
+    if context is not None and context.get('mode') in ('REFUSED','HOLD'):
+        if not context.get('already_handled'):
+            state[RUNTIME_KEY]=dict(previous or {})
+            if context['mode']=='REFUSED':state[RUNTIME_KEY]['v2_launch_refusal']=dict(status='HOLD_OWNER_PERMIT',reason=context['reason'],continuity_broken=False)
+        if root is not None:
+            for name in (SOURCE_NAME,META_NAME):
+                f=root/name
+                try:
+                    if not f.is_symlink() and f.is_file():f.unlink()
+                except OSError:pass
+        return
+    if context is not None:
+        # Preserve permit consumption when a valid attempt cannot seal source.
+        if not isinstance(meta,dict):meta={}
+        meta={'code_build_sha':os.environ.get('GITHUB_SHA'),'prior_runtime_sha':os.environ.get('ALFA_RESET_PRIOR_RUNTIME_SHA'),**meta}
     if (root is not None and previous_path is not None and isinstance(meta,dict)
             and meta.get('status')=='SOURCE_STORED_EPHEMERAL'):
         try:
             env={k:os.environ[k] for k in ('RUNNER_TEMP','GITHUB_SHA','ALFA_RESET_PRIOR_RUNTIME_SHA') if k in os.environ}
-            call=subprocess.run([sys.executable,'-B','-m','alfa_native_dna_ab_post_persist',str(previous_path),str(stage_path)],
-                env=env,capture_output=True,timeout=8,check=True)
+            args=[sys.executable,'-B','-m','alfa_native_dna_ab_post_persist',str(previous_path),str(stage_path)]
+            if context is not None:args.append('--v2-owner-context')
+            request_input={'input':_json_bytes(context)} if context is not None else {}
+            call=subprocess.run(args,env=env,capture_output=True,timeout=8,check=True,**request_input)
             if len(call.stdout)>JOURNAL_MAX_BYTES:raise ValueError('RESULT_CAP')
             result=json.loads(call.stdout)
             if (not isinstance(result,dict) or result.get('version')!='ALFA_NATIVE_DNA_AB_POST_PERSIST_V1'
@@ -700,6 +731,21 @@ def after_stage(previous_path,stage_path,state,previous_state):
                 try:
                     if not f.is_symlink() and f.is_file():f.unlink()
                 except OSError:pass
+    if context is not None:
+        try:
+            state[RUNTIME_KEY]=v2.append(previous,result,meta or {},context)
+        except Exception:
+            try:state[RUNTIME_KEY]=v2.force_hold(previous,context,meta or {},'V2_CONTINUITY_HOLD')
+            except Exception:
+                state[RUNTIME_KEY]={**previous,'v2_launch_refusal':dict(status='HOLD_PRIOR_CHAIN',continuity_broken=True)}
+        if isinstance(state[RUNTIME_KEY].get(v2.KEY),dict):
+            record=state[RUNTIME_KEY][v2.KEY]
+            if v2._verified(record):
+                body={k:v for k,v in record.items() if k!='record_sha256'}
+                body['stage_replay_ms']=round((time.perf_counter_ns()-stage_start)/1e6,3)
+                state[RUNTIME_KEY][v2.KEY]=v2._signed(body)
+        # No V1 update, state reseed, or normal fallback from this branch.
+        return
     if (isinstance(previous,dict) and previous.get('model_epoch_started') is True
             and previous.get('model_failure')=='DELTA_RAW_SOURCE_SHAPE' and previous.get('model_delta') is None
             and previous.get('continuity_privacy_diagnostic') is None
