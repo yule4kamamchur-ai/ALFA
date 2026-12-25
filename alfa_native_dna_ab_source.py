@@ -55,7 +55,7 @@ def _configuration():
 def _base_status(status,reason=None):
     return dict(version=VERSION,status=status,reason=reason,prior_runtime_sha=None,
                 code_build_sha=None,frame_sha256=None,prior_book_sha256=None,
-                baseline_receipt_sha256=None,frame_bytes=None,capture_ms=None,
+                baseline_receipt_sha256=None,frame_bytes=None,capture_ms=None,seal_ms=None,
                 raw_publication=False,book_dump=False)
 
 def before(state,inputs,flow,transfers,allow_new,manual_requests=()):
@@ -116,7 +116,7 @@ def finish(capture,prior_book,summary):
     clean={k:v for k,v in capture.items() if not k.startswith('_')}
     if clean.get('status')!='PREPARED':
         audit['native_dna_ab_source']=clean;return
-    root=capture['_root'];written=[]
+    root=capture['_root'];written=[];seal_start=time.perf_counter_ns()
     try:
         receipt=audit.get('native_dna_ab_receipts')
         if not isinstance(receipt,dict) or receipt.get('asof_ts')!=clean['asof_ts']:
@@ -124,9 +124,11 @@ def finish(capture,prior_book,summary):
         if not isinstance(prior_book,dict):raise ValueError('missing prior primary book')
         clean.update(status='SOURCE_STORED_EPHEMERAL',prior_book_sha256=digest(prior_book),
                      baseline_receipt_sha256=digest(receipt))
-        for name,raw in ((SOURCE_NAME,capture['_frame']),(META_NAME,_json_bytes(clean))):
-            path=root/name
-            _exclusive_write(path,raw);written.append(path)
+        path=root/SOURCE_NAME
+        _exclusive_write(path,capture['_frame']);written.append(path)
+        clean['seal_ms']=round((time.perf_counter_ns()-seal_start)/1e6,3)
+        path=root/META_NAME
+        _exclusive_write(path,_json_bytes(clean));written.append(path)
         audit['native_dna_ab_source']=clean
     except Exception:
         for path in written:
@@ -200,6 +202,9 @@ TERMINAL_MAX_BYTES=256*1024
 def _terminal_valid(row,decision):
     arm=row.get('arm');out=row.get('outcome')
     if arm not in _TERMINAL_STATUSES or not isinstance(out,dict) or out.get('status') not in _TERMINAL_STATUSES[arm] or out.get('terminal') is not True or out.get('cost_complete') is not True:return False
+    observed=row.get('observed_asof_ts')
+    if type(observed) is not int or observed<=0:return False
+    if out.get('status')!='NO_ADMISSION_AT_FROZEN_DECISION' and (type(out.get('terminal_ts')) is not int or not 0<out['terminal_ts']<=observed or type(out.get('reason')) is not str or not out['reason']):return False
     place=decision.get('actual_paper_placement' if arm=='A' else 'hypothetical_b_placement')
     if place is None:
         return out.get('status')=='NO_ADMISSION_AT_FROZEN_DECISION' and out.get('net_usdt') is None and out.get('opportunity_net_usdt')==0.
@@ -247,6 +252,9 @@ def append_decisions(previous,result,meta):
     rows,head=_previous_chain(previous)
     seen={r['event_sha256'] for r in rows};duplicates=0;omitted=0
     if result.get('status')=='OBSERVED_NATIVE_PAIRED_DECISIONS':
+        if (type(result.get('asof_ts')) is not int or result.get('asof_ts')!=meta.get('asof_ts') or
+                not all(_digest64(meta.get(k)) for k in ('frame_sha256','prior_book_sha256','baseline_receipt_sha256')) or
+                not all(_sha(meta.get(k)) for k in ('code_build_sha','prior_runtime_sha'))):raise ValueError('DECISION_SOURCE_IDENTITY')
         for decision in result.get('records') or []:
             event=decision.get('event_sha256')
             if (not _digest64(event) or decision.get('paired_complete') is not False or
@@ -283,6 +291,7 @@ def append_decisions(previous,result,meta):
     model_delta=(previous or {}).get('model_delta')
     model_source=(previous or {}).get('model_source')
     continuation_status=(previous or {}).get('model_continuity_status','NOT_EVALUATED')
+    model_failure=(previous or {}).get('model_failure')
     prior_delta_sha=(model_delta or {}).get('delta_sha256')
     if result.get('model_epoch_started'):
         next_delta=result.get('model_delta')
@@ -294,16 +303,17 @@ def append_decisions(previous,result,meta):
                 and next_delta.get('nominal_asof')==result.get('asof_ts')):
             model_delta=next_delta
             model_source={k:meta.get(k) for k in ('asof_ts','prior_runtime_sha','frame_sha256','code_build_sha')}
-            continuation_status='READY_EXACT_MODEL_DELTA'
+            continuation_status='READY_EXACT_MODEL_DELTA';model_failure=None
         else:
             continuation_status='MODEL_DELTA_UNKNOWN'
+            model_failure=(next_delta or {}).get('reason') if isinstance(next_delta,dict) else 'MODEL_DELTA_MISSING'
     elif model_started:
         continuation_status='MODEL_CONTINUITY_HOLD'
-    return dict(version=JOURNAL_VERSION,status='HOLD_CAPACITY' if omitted else (result.get('status') or 'UNKNOWN'),
+    return dict(version=JOURNAL_VERSION,status='HOLD_CAPACITY' if omitted else ('HOLD_MODEL_CONTINUITY' if model_started and continuation_status!='READY_EXACT_MODEL_DELTA' else (result.get('status') or 'UNKNOWN')),
         head_sha256=head,decision_count=len(rows),duplicate_events_this_cycle=duplicates,omitted_this_cycle=omitted,
         **pair,pair_report_threshold=30,terminal_count=len(terminal),terminal_head_sha256=terminal_head,terminals=terminal,
         report_ready_sha256=report_ready,terminal_status='OBSERVED_EXACT_TERMINALS' if terminal else 'PENDING_OR_UNKNOWN',
-        model_epoch_started=model_started,model_continuity_status=continuation_status,
+        model_epoch_started=model_started,model_continuity_status=continuation_status,model_failure=model_failure,
         previous_model_delta_sha256=prior_delta_sha,model_delta=model_delta,model_source=model_source,
         last=counts,decisions=rows)
 
@@ -320,6 +330,7 @@ def after_stage(previous_path,stage_path,state,previous_state):
     import subprocess,sys
     meta=(state.get('main_summary') or {}).get('decision_audit',{}).get('native_dna_ab_source')
     result=dict(status='HOLD',reason='SOURCE_NOT_STORED')
+    stage_start=time.perf_counter_ns()
     root=_root()
     if (root is not None and previous_path is not None and isinstance(meta,dict)
             and meta.get('status')=='SOURCE_STORED_EPHEMERAL'):
@@ -346,6 +357,7 @@ def after_stage(previous_path,stage_path,state,previous_state):
                 except OSError:pass
     try:
         state[RUNTIME_KEY]=append_decisions(previous,result,meta or {})
+        state[RUNTIME_KEY]['stage_replay_ms']=round((time.perf_counter_ns()-stage_start)/1e6,3)
     except Exception:
         # Never destroy or silently reset an existing valid history.
         if isinstance(previous,dict):state[RUNTIME_KEY]=previous

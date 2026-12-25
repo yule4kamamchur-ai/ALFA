@@ -299,6 +299,8 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
             except Exception:
                 if previous_state and 'native_dna_ab_replay' in previous_state:
                     state['native_dna_ab_replay']=previous_state['native_dna_ab_replay']
+                elif os.getenv('ALFA_NATIVE_DNA_AB_SOURCE_CAPTURE')=='true':
+                    state['native_dna_ab_replay']={'version':'ALFA_NATIVE_DNA_AB_JOURNAL_V1','status':'HOLD_STAGE_ERROR','paired_complete':0,'pair_report_threshold':30}
             state['alfa_runtime'] = identity
             _write_json(stage / STATE, state)
             _write_json(stage / EVENTS, event_index(state))

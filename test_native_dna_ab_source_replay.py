@@ -56,6 +56,67 @@ class SourceReplayTests(unittest.TestCase):
                 c=src.before({'updated_ts':1},{},{},[],True)
             self.assertEqual(c['reason'],'FRAME_CAP')
 
+    def test_stage_timeout_fail_open_preserves_native_state(self):
+        import subprocess
+        with TemporaryDirectory() as tmp,patch.dict(os.environ):
+            top=Path(tmp);self.cfg(top);local=top/'alfa-private'
+            meta={'status':'SOURCE_STORED_EPHEMERAL'}
+            state={'main_summary':{'trades':2,'realised_usdt':1.0,'decision_audit':{'native_dna_ab_source':meta}},'closed_history':[{'trade_id':'fixture-only'}]}
+            before=deepcopy(state)
+            for name in (src.SOURCE_NAME,src.META_NAME):(local/name).write_text('ephemeral')
+            with patch('subprocess.run',side_effect=subprocess.TimeoutExpired('fixture',8)):
+                src.after_stage(top/'prior',top/'stage',state,{})
+            journal=state.pop(src.RUNTIME_KEY)
+            self.assertEqual(state,before)
+            self.assertEqual(journal['last']['reason'],'DETACHED_REPLAY_TIMEOUT')
+            self.assertEqual(journal['paired_complete'],0)
+            self.assertFalse((local/src.SOURCE_NAME).exists());self.assertFalse((local/src.META_NAME).exists())
+
+    def test_ordinary_run_one_staged_replay_primary_preserved(self):
+        import alfa_runtime as runtime
+        import mexc_paper_session_reset as reset
+        import test_alfa_runtime as stock
+        from ops.alfa_ledger_guard import validate_pair
+        with TemporaryDirectory() as tmp,patch.dict(os.environ):
+            top=Path(tmp);self.cfg(top)
+            root=top/'alfa-private'/'.alfa-state'
+            old=stock.LedgerRecoveryRegressionTests()
+            old.seed(root)
+            owner=json.loads((root/'identity.json').read_text())['instance']
+            os.environ[src.FLAG]='false'
+            with patch.object(reset,'RESET_INSTANCE',owner):
+                runtime.run_one(root,fetcher=stock.fixture)
+                os.environ['ALFA_OWNER_SESSION_RESET_V2_APPROVED']='true'
+                runtime.run_one(root,fetcher=stock.fixture)
+                prev=(root/'current').resolve()
+                prior_state=json.loads((prev/runtime.STATE).read_text())
+                prior_mem=json.loads((prev/runtime.MEMORY).read_text())
+                self.assertEqual(prior_state['main_summary']['financial_session']['id'],reset.RESET_ID_V2)
+                os.environ[src.FLAG]='true'
+                counts=[]
+                def fetch(url):
+                    counts.append(url);return stock.fixture(url)
+                state=runtime.run_one(root,fetcher=fetch)
+            current=(root/'current').resolve()
+            self.assertNotEqual(current,prev)
+            self.assertTrue(prev.exists())
+            self.assertEqual(json.loads((prev/runtime.STATE).read_text()),prior_state)
+            self.assertEqual(json.loads((prev/runtime.MEMORY).read_text()),prior_mem)
+            current_mem=json.loads((current/runtime.MEMORY).read_text())
+            validate_pair(state,current_mem)
+            self.assertIn('native_dna_ab_source',state['main_summary']['decision_audit'])
+            self.assertEqual(state['main_summary']['decision_audit']['native_dna_ab_source']['status'],'SOURCE_STORED_EPHEMERAL')
+            replay_journal=state[src.RUNTIME_KEY]
+            self.assertEqual(replay_journal['status'],'OBSERVED_NATIVE_PAIRED_DECISIONS',replay_journal.get('last'))
+            self.assertEqual(replay_journal['model_continuity_status'],'READY_EXACT_MODEL_DELTA')
+            self.assertEqual(replay_journal['paired_complete'],0)
+            self.assertEqual(state['main_summary']['trades'],0)
+            self.assertEqual(state['main_summary']['realised_usdt'],0)
+            self.assertEqual(len(list(root/'snapshots')),2)
+            self.assertFalse((top/'alfa-private'/src.SOURCE_NAME).exists())
+            self.assertFalse((top/'alfa-private'/src.META_NAME).exists())
+            print(f"AB_STAGE_NATIVE status={replay_journal['status']} market_requests={len(counts)} capture_ms={state['main_summary']['decision_audit']['native_dna_ab_source']['capture_ms']}; generated fixture only")
+
     def test_native_stored_frame_and_detached_source_parity(self):
         import mexc_profit_v168 as p
         import mexc_multi_scanner as sc
