@@ -283,6 +283,18 @@ def ordinary_A_fixture_observer(flow,decision_ms,fixture_transport):
     finally:p._DETACHED_ORDINARY_A_SCOPE.reset(token)
 
 
+
+
+def _parallel_final_lifecycle(root):
+    """Exact trading/evidence projection; no latency or raw quote telemetry."""
+    result={}
+    for profile,book in (root.get('books') or {}).items():
+        result[profile]={k:v for k,v in book.items() if k.endswith(('_active','_history','_unfilled'))
+            or k in ('consumed_signals','contexts','v168_probes','v168_probe_history','v168_probe_unfilled',
+                     'v178_pairs','v1712_restore_cancelled','archived','archived_last_closed_ts','admissions')}
+    return digest(result)
+
+
 def _native_management_projection(book,evidence_history,transfers,now):
     """Compare trading/evidence state, not a re-labelled decision timestamp."""
     import mexc_profit_v168 as p
@@ -367,7 +379,7 @@ def run_ordinary_native_A(frame,memory,policy,plan,broker,nominal):
     return {"status":"ORDINARY_A_CLONE_WOULD_ADMIT_ONLY","preflow_sha256":pre['native_postflow_ranked_sha256'],
         "managed_state_sha256":pre['management_sha256'],"native_gates":{**ranked,
             'native_postflow_ranked_count':ranked['count'],'native_funded_check':{'sizing':selected['funded'][0] if selected['funded'] else None}},
-        "ordinary_A_selected":selected,"complete_parallel_postflow":True,
+        "ordinary_A_selected":selected,"complete_parallel_postflow":True,"final_lifecycle_sha256":_parallel_final_lifecycle(owned),
         "depth_count":len(depths),"funding_count":len(funds),"native_admission":None,
         "actual_performance":"NOT_EVALUATED_NO_B_RELEASE"}
 
@@ -384,10 +396,15 @@ def _evaluate_native_live_arm(staged,scope,deals,broker):
     cp=staged.checkpoint()
     management=_native_management_projection(staged.primary._book,staged.primary._preflow[6],staged.transfers,scope.nominal_ms)
     result=staged.primary.evaluate_priority_batch_v2(flow,decision,depth_receipts=depths,funding_receipts=funds)
-    # Do NOT call ordinary staged.resume(flow): it would apply later Depth to
-    # nominal t0 control/other profiles. Full parallel postflow proof pending.
+    complete=False;final_lifecycle=None
+    if staged.primary._prepared_t1 is not None:
+        # The actual native no-admit gate result is consumed once. Primary
+        # resumes its original suffix; other profiles execute native t1 in
+        # their original selection→lifecycle order, no t0 replay.
+        root,out,updated=staged.resume_prepared_t1(flow,decision)
+        complete=True;final_lifecycle=_parallel_final_lifecycle(root)
     return {"status":result["status"],"preflow_sha256":digest(cp["primary"]["eligible"]),
-        "managed_state_sha256":management,"native_gates":result,"complete_parallel_postflow":False,
+        "managed_state_sha256":management,"native_gates":result,"complete_parallel_postflow":complete,"final_lifecycle_sha256":final_lifecycle,
         "depth_count":len(depths),"funding_count":len(funds),"native_admission":None,
         "actual_performance":"NOT_EVALUATED_FULL_NATIVE_RELEASE"}
 
@@ -416,6 +433,8 @@ def run_native_pair(frame,memory,policy,plan,broker):
         status="NO_PAIR_NATIVE_PREFLOW"
     elif result_a["managed_state_sha256"]!=result_b["managed_state_sha256"]:
         status="NO_PAIR_NATIVE_MANAGEMENT_EVIDENCE"
+    elif (result_b.get('complete_parallel_postflow') and result_a.get('final_lifecycle_sha256')!=result_b.get('final_lifecycle_sha256')):
+        status='NO_PAIR_NATIVE_FINAL_LIFECYCLE_EVIDENCE'
     else:
         ga=result_a["native_gates"];gb=result_b["native_gates"]
         if not ga.get("native_postflow_ranked_count") and not gb.get("native_postflow_ranked_count"):

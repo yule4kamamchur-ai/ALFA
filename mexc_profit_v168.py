@@ -1684,7 +1684,9 @@ def _update_core(sc,book,state,inputs,transfers=(),allow_new=True,manual_request
     if private_policy is None:independent_shadow.observe_feed(sc,book,state,inputs,flow)
     elif manual_requests:raise ValueError('Manual requests forbidden in independent Shadow')
     now=int(state['updated_ts']);book.setdefault('started_ts',now)
-    audit=CycleAudit(now,origin_diagnostics=_primary_budget_enabled(),market_diagnostics=_primary_budget_enabled(),base_context_diagnostics=_primary_budget_enabled())
+    audit=CycleAudit(now,origin_diagnostics=_primary_budget_enabled(),market_diagnostics=_primary_budget_enabled(),base_context_diagnostics=_primary_budget_enabled(),
+        native_ab_session=(book.get(paper_session.KEY) or {}).get('id') if private_policy is None and _primary_budget_enabled() else None,
+        native_ab_build=os.getenv('GITHUB_SHA'))
     depth_target_counts={'threshold_ms':2000,'targets':0,'fresh':0,'stale':0,'unknown':0,'max_age_ms':None,'by_symbol':{}}
     measure_depth=_primary_budget_enabled() and (state.get('health') or {}).get('source')=='GITHUB_ACTIONS' and (state.get('health') or {}).get('microstructure_schedule')=='DEPTH_LAST'
     if book.get('last_run_ts',-1)>=now:raise ValueError('Non-monotonic v16.8 time')
@@ -2046,6 +2048,7 @@ def _update_core(sc,book,state,inputs,transfers=(),allow_new=True,manual_request
             if _sym in diag:
                 _rj=diag[_sym].setdefault('rejections',[])
                 if 'QUIET_HOURS_00_07' not in _rj:_rj.append('QUIET_HOURS_00_07')
+    prepared_t1=None
     if staged_fixture:
         # Actual native management, evidence, candidate construction and funded
         # previews ran ONCE on a detached clone. Preserve these local objects.
@@ -2064,9 +2067,21 @@ def _update_core(sc,book,state,inputs,transfers=(),allow_new=True,manual_request
         # the actual native preflow inputs. It is never a public receipt.
         preflow=(book,eligible,diag,state.get('btc_macro'),alt_trend_frames,private_policy,
                  evidence_history,[r for r in staged_v171 if any(r[0] is c for c in eligible)])
-        flow=yield (checkpoint,preflow)
-        flow_snaps={sym:flow_fresh((flow or {}).get(sym),now) for sym in data}
-        gate.observe(book,flow_snaps,now)
+        supplied=yield (checkpoint,preflow)
+        from alfa_jit_depth_native import _PreparedT1Continuation,consume_prepared_t1
+        if type(supplied) is _PreparedT1Continuation:
+            prepared_t1=consume_prepared_t1(supplied,book,eligible,now)
+            now=prepared_t1['now'];flow=prepared_t1['flow'];flow_snaps=prepared_t1['flow_snaps']
+            # Preserve original audit target-option object references; only
+            # the actual native t1 gate diagnostic fields are transferred.
+            for sym,actual_diag in prepared_t1['diag'].items():
+                native_diag=diag.setdefault(sym,{})
+                for key in ('entry_routes','rejections','v176_gate','v175_pressure'):
+                    if key in actual_diag:native_diag[key]=deepcopy(actual_diag[key])
+        else:
+            flow=supplied
+            flow_snaps={sym:flow_fresh((flow or {}).get(sym),now) for sym in data}
+            gate.observe(book,flow_snaps,now)
         for sym,public_base,series in staged_audit_symbols:
             audit.symbol(sym,public_base,series,flow_snaps[sym])
     ordinary_a=_DETACHED_ORDINARY_A_SCOPE.get()
@@ -2074,8 +2089,15 @@ def _update_core(sc,book,state,inputs,transfers=(),allow_new=True,manual_request
         from alfa_jit_live_adapter import _observe_ordinary_A
         _observe_ordinary_A(ordinary_a,'preflow',state,book,eligible,flow,evidence_history,transfers)
     audit_available=list(eligible)
-    eligible,audit_after_gate,audit_after_pressure,pilot_active,pilot_reasons,pilot_report,weak_report=_native_postflow_filters(
-        eligible,flow_snaps,book,now,diag,state.get('btc_macro'),alt_trend_frames,private_policy)
+    if prepared_t1 is None:
+        eligible,audit_after_gate,audit_after_pressure,pilot_active,pilot_reasons,pilot_report,weak_report=_native_postflow_filters(
+            eligible,flow_snaps,book,now,diag,state.get('btc_macro'),alt_trend_frames,private_policy)
+    else:
+        # Actual native t1 gates already consumed once on owned management
+        # clone, no final candidate. Resume the original native suffix only.
+        eligible=[];audit_after_gate=prepared_t1['after_gate'];audit_after_pressure=prepared_t1['after_pressure']
+        pilot_active=prepared_t1['pilot_active'];pilot_reasons=prepared_t1['pilot_reasons']
+        pilot_report=prepared_t1['pilot_report'];weak_report=prepared_t1['weak_report']
     adaptive_plan=None
     adaptive_report={'version':adaptive.VERSION,'mode':'PASSIVE_FINAL_ELIGIBLE_POOL','status':'DISABLED','promotion_evidence':False}
     if private_policy=='C':
@@ -2195,4 +2217,8 @@ def _update_core(sc,book,state,inputs,transfers=(),allow_new=True,manual_request
         book[paper_session.KEY]['prior_cycles']=book['cycles']
     paper_session.present(book,summary,hist,now)
     if reset_status:summary['session_reset_receipt']=reset_status
+    if prepared_t1 is not None:
+        summary['detached_t1_prepared_no_admit']={'management_asof_ms':prepared_t1['report']['management_asof_ms'],
+            'decision_asof_ms':now,'native_gate_receipt':prepared_t1['report'],
+            'original_candidate_audit_scope':'T0_PREPARATION_WITH_T1_GATE_ANNOTATIONS_NOT_ADMISSION'}
     book['last_summary']=summary;return summary

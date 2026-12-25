@@ -130,6 +130,7 @@ class NativeDepthJITTests(unittest.TestCase):
                     return chosen
                 with patch.object(p.gate,'filter_pool',side_effect=observe_gate('V176',p.gate.filter_pool)),                     patch.object(p.v175,'filter_pool',side_effect=observe_gate('BTC',p.v175.filter_pool)),                     patch.object(p.alt_trend_pilot,'filter_pool',side_effect=observe_gate('ALT_PILOT',p.alt_trend_pilot.filter_pool)),                     patch.object(p,'weak_route_paper_pool',side_effect=observe_gate('WEAK',p.weak_route_paper_pool)),                     patch.object(p,'admit_ranked',side_effect=observe_admit):
                     inputs=state.pop('_v164_inputs');flow=state.pop('_v164_flow')
+                    if trial:stock_t1_source=deepcopy((root,state,inputs,flow))
                     import mexc_storage_v1716 as archive
                     @archive.archival_cycle
                     def execute():
@@ -156,6 +157,42 @@ class NativeDepthJITTests(unittest.TestCase):
             trace=all_traces[0]
             print('JIT_NATIVE_FIXTURE_PAIR', {name:len(value) if name in ('final_ranked','selected') else [len(x) for x in value] for name,value in trace.items()},
                   'NO_FINAL_ELIGIBLE_NOT_EVALUATED' if not trace['final_ranked'] else 'FIXTURE_FINAL_RANK_ONLY_NOT_LIVE')
+            # Same already-acquired native stock frame, actual distinct t1
+            # no-admit continuation; no additional scan/request.
+            import alfa_jit_live_adapter as live
+            rr,x,ii,ff=deepcopy(stock_t1_source)
+            tape={sym:native._native_tape_fields(snap) for sym,snap in ff.items()}
+            receipts={sym:{'url':native.ORIGIN+'/api/v1/contract/depth/'+sym+'?limit=10',
+                'payload':baseline_payloads[native.ORIGIN+'/api/v1/contract/depth/'+sym+'?limit=10'],
+                'receive_ms':snap['depth_received_ts'],'decision_ms':now+100} for sym,snap in ff.items()}
+            @archive.archival_cycle
+            def prepared_parallel():
+                with native.open_parallel_fixture(sc,rr,x,ii,tape,fixture_transport=frozen,allow_new=True,allow_new_primary=True) as stage:
+                    with patch('time.time',return_value=(now+100)/1000),patch('time.time_ns',return_value=(now+100)*1000000):
+                        pre=stage.primary.evaluate_priority_batch_v2(ff,now+100,depth_receipts=receipts)
+                        self.assertEqual(pre['native_postflow_ranked_count'],0)
+                        result=stage.resume_prepared_t1(ff,now+100)
+                        with self.assertRaises(ValueError):stage.resume_prepared_t1(ff,now+100)
+                    return result
+            rb,ob,sb=prepared_parallel()
+            self.assertFalse(any(v.get('mode')=='ERROR' for v in ob['accounts'].values()))
+            self.assertEqual(sb['updated_ts'],now+100)
+            self.assertEqual(rb['books'][p.PROFILE]['last_run_ts'],now+100)
+            self.assertIsNone(ob['accounts'][p.PROFILE]['detached_t1_prepared_no_admit']['native_gate_receipt']['native_admission'])
+            ra,xa,ia,fa=deepcopy(stock_t1_source);xa['updated_ts']=now+100
+            from datetime import datetime,timezone
+            xa['updated_kyiv']=datetime.fromtimestamp((now+100)/1000,tz=timezone.utc).astimezone(sc.KYIV_TZ).strftime("%d.%m.%Y %H:%M")
+            with patch('time.time',return_value=(now+100)/1000),patch('time.time_ns',return_value=(now+100)*1000000):
+                oa=archive.archival_cycle(par.update)(sc,ra,xa,ia,fa,allow_new=True,primary_profit=True,allow_new_primary=True)
+            self.assertFalse(any(v.get('mode')=='ERROR' for v in oa['accounts'].values()))
+            keys=('symbol','phase','entry','stop','tp','placed_ts','opened_ts')
+            self.assertEqual([[v.get(k) for k in keys] for v in p.positions(ra['books'][p.PROFILE])],
+                             [[v.get(k) for k in keys] for v in p.positions(rb['books'][p.PROFILE])])
+            self.assertEqual(ra['books'][p.PROFILE].get('admissions',0),rb['books'][p.PROFILE].get('admissions',0))
+            self.assertEqual(p.rows(ra['books'][p.PROFILE],'_history'),p.rows(rb['books'][p.PROFILE],'_history'))
+            print('NATIVE_PREPARED_T1_FULL_PARALLEL',{'accounts':len(ob['accounts']),'actual_t1':sb['updated_ts'],
+                'final_lifecycle_exact':live._parallel_final_lifecycle(ra)==live._parallel_final_lifecycle(rb),
+                'native_admission':None,'status':'NO_FINAL_NATIVE_CANDIDATE_NOT_LIVE'})
 
     def test_nonempty_native_primary_candidate_full_stage_receipts(self):
         self._seeded_native_fixture(False)
@@ -337,6 +374,26 @@ class NativeDepthJITTests(unittest.TestCase):
                   'dna':[(row[1],row[2]) for row in dna_rows],'targets':[(row[1],row[2],row[3]) for row in target_rows],
                   'final_funded':len(funded),'final_category_a':len(cats),'liquidation_trials':len(liqs),
                   'status':'FIXTURE_FINAL_RANK_ONLY_NOT_LIVE' if trace.get('final_ranked') else 'NO_FINAL_ELIGIBLE_NOT_EVALUATED'})
+            if complete_preferred:
+                # Same observed native candidate, t1 actual no-admit suffix.
+                xb=deepcopy(bases[1]);ib=xb.pop('_v164_inputs');fb=xb.pop('_v164_flow')
+                bb=deepcopy(helper.book);tape={sym:native._native_tape_fields(snap) for sym,snap in fb.items()}
+                receipts={sym:{'url':native.ORIGIN+'/api/v1/contract/depth/'+sym+'?limit=10',
+                    'payload':captured[native.ORIGIN+'/api/v1/contract/depth/'+sym+'?limit=10'],
+                    'receive_ms':snap['depth_received_ts'],'decision_ms':now+100} for sym,snap in fb.items()}
+                with native.open_primary_fixture(sc,bb,xb,ib,fixture_transport=frozen,allow_new=True,t0_deals=tape) as continuation:
+                    with patch('time.time',return_value=(now+100)/1000),patch('time.time_ns',return_value=(now+100)*1000000):
+                        pre=continuation.evaluate_priority_batch_v2(fb,now+100,depth_receipts=receipts)
+                        self.assertEqual(pre['stage_counts']['after_V171'],1)
+                        self.assertEqual(pre['native_postflow_ranked_count'],0)
+                        actual_book,actual_summary,actual_state=continuation.resume_prepared_t1(fb,now+100)
+                self.assertEqual(actual_book['last_run_ts'],now+100)
+                self.assertEqual(actual_state['updated_ts'],now+100)
+                self.assertEqual(actual_book.get('admissions',0),bb.get('admissions',0))
+                self.assertIsNone(actual_summary['detached_t1_prepared_no_admit']['native_gate_receipt']['native_admission'])
+                print('NATIVE_PREPARED_T1_ACTUAL_CANDIDATE',{'V171':pre['stage_counts']['after_V171'],
+                    'final_rank':pre['native_postflow_ranked_count'],'native_admission':None,'status':'ACTUAL_NATIVE_NO_ADMIT_SUFFIX'})
+
 
     def test_current_funding_source_requires_exact_interval_rate_mark_and_clock(self):
         import alfa_primary_liquidation as liq

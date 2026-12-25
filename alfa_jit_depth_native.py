@@ -330,6 +330,58 @@ def _native_funding_witness(candidate,receipt,depth_receipt,nominal_ms,actual_ms
         return out
     except (ValueError,TypeError,KeyError,AttributeError,OverflowError,ArithmeticError,InvalidOperation):return out
 
+
+_PREPARED_T1_AUTH=object()
+
+
+class _PreparedT1Continuation:
+    """One owned no-admit native gate result; not a caller-supplied verdict."""
+    def __init__(self,*,nominal,actual,source_book,source_candidates,owned,diag,flow,flow_snaps,
+                 after_gate,after_pressure,pilot_active,pilot_reasons,pilot_report,weak_report,report,live_scope,candidate_observations):
+        self.auth=_PREPARED_T1_AUTH;self.nominal=nominal;self.actual=actual;self.live_scope=live_scope
+        self.book_sha=_book_digest(source_book)
+        self.candidates_sha=_book_digest([_identity_digest(c) for c in source_candidates])
+        self.owned=deepcopy(owned);self.diag=deepcopy(diag);self.flow=deepcopy(flow);self.flow_snaps=deepcopy(flow_snaps)
+        self.after_gate=tuple(after_gate);self.after_pressure=tuple(after_pressure)
+        self.pilot_active=pilot_active;self.pilot_reasons=deepcopy(pilot_reasons);self.pilot_report=deepcopy(pilot_report)
+        self.weak_report=deepcopy(weak_report);self.report=deepcopy(report);self.consumed=False
+        self.candidate_observations=deepcopy(candidate_observations)
+
+
+def consume_prepared_t1(packet,book,eligible,nominal):
+    """Bind detached prepared no-admit result to the actual paused body."""
+    if (type(packet) is not _PreparedT1Continuation or packet.auth is not _PREPARED_T1_AUTH or packet.consumed
+        or packet.nominal!=nominal or _PRIMARY_FIXTURE_SCOPE.get()!=nominal
+        or _PRIMARY_LIVE_SCOPE.get() is not packet.live_scope
+        or packet.book_sha!=_book_digest(book) or packet.candidates_sha!=_book_digest([_identity_digest(c) for c in eligible])
+        or packet.report.get('native_postflow_ranked_count')!=0 or packet.report.get('native_admission') is not None):
+        raise ValueError('Prepared native t1 no-admit scope changed')
+    now=time.time_ns()//1000000
+    if packet.live_scope is None:
+        if packet.actual!=now:raise ValueError('Prepared t1 fixture wall clock moved')
+    else:
+        from alfa_jit_live_adapter import _live_arm_allowed
+        if not _live_arm_allowed(packet.live_scope,nominal) or not 0<=now-packet.actual<=2000:
+            raise ValueError('Prepared live t1 native wall clock moved')
+    if any(not 0<=i<len(eligible) for i in packet.after_gate+packet.after_pressure+tuple(packet.pilot_reasons)):
+        raise ValueError('Prepared t1 candidate identity missing')
+    if len(packet.candidate_observations)!=len(eligible):raise ValueError('Prepared t1 observer identity missing')
+    packet.consumed=True
+    # Only actual native gate annotations on the original owned candidate
+    # references. Keep frozen geometry and original t0 target proof intact.
+    for c,obs in zip(eligible,packet.candidate_observations):
+        for key in ('v176_gate','v178_context'):
+            if key in obs:c[key]=deepcopy(obs[key])
+    # Exact owned management clone; the gate.observe/native filters already
+    # ran once. The paused body must never recompute them a second time.
+    book.clear();book.update(deepcopy(packet.owned));book['_v168_asof']=packet.actual
+    return {'now':packet.actual,'diag':deepcopy(packet.diag),'flow':deepcopy(packet.flow),
+        'flow_snaps':deepcopy(packet.flow_snaps),'after_gate':[eligible[i] for i in packet.after_gate],
+        'after_pressure':[eligible[i] for i in packet.after_pressure],
+        'pilot_active':packet.pilot_active,'pilot_reasons':{id(eligible[i]):reason for i,reason in packet.pilot_reasons.items()},
+        'pilot_report':deepcopy(packet.pilot_report),'weak_report':deepcopy(packet.weak_report),
+        'report':deepcopy(packet.report)}
+
 _PRIMARY_FIXTURE_SCOPE=ContextVar('alfa_native_primary_fixture_stage',default=None)
 _PRIMARY_LIVE_SCOPE=ContextVar('alfa_native_primary_live_stage',default=None)
 
@@ -355,6 +407,7 @@ class FixturePrimaryContinuation:
         self._t0_deals=deepcopy(t0_deals)
         self._live_scope=live_scope
         self._preview_done=False
+        self._prepared_t1=None
         self._done=False
 
     def checkpoint(self):
@@ -397,9 +450,7 @@ class FixturePrimaryContinuation:
             'unverified':['actual_funding_boundary','actual_mark_and_cost_witness',
                 'fresh_V171_market_context_at_t1','actual_portfolio_lifecycle','actual_executable_volume','actual_final_creation_clock']}
         if policy is not None:raise ValueError('Native t1 preview cannot use private policy')
-        if not eligible:
-            report.update(status='NOT_EVALUATED_NO_PREFLOW_CANDIDATE')
-            return report
+        if not eligible:report.update(status='NOT_EVALUATED_NO_PREFLOW_CANDIDATE')
         symbols={r.get('symbol') for r in self._state.get('instruments',())}
         if type(flow) is not dict or set(flow)!=symbols:
             raise ValueError('Native t1 preview requires exact flow roster')
@@ -492,14 +543,25 @@ class FixturePrimaryContinuation:
             if accepted is None:return report
             snaps={sym:p.flow_fresh(snap,actual_ms) for sym,snap in flow.items()}
             p.gate.observe(owned,snaps,actual_ms)
-            final,after_flow,after_pressure,_,reasons,pilot,weak=p._native_postflow_filters(
+            final,after_flow,after_pressure,pilot_active,reasons,pilot,weak=p._native_postflow_filters(
                 accepted,snaps,owned,actual_ms,diag,macro,frames,None)
             ranked=p.ranked_candidates(final)
             report['stage_counts']={'preflow':len(candidates),'after_V171':len(accepted),'after_V176':len(after_flow),
                 'after_BTC':len(after_pressure),'after_pilot_weak':len(final)}
             report['native_postflow_ranked_count']=len(ranked)
             report.update(native_rank_receipt(ranked))
-            if not ranked:return report
+            if not ranked:
+                # Original native candidate indexes bind cloned t1 gate subsets
+                # back to the paused t0 audit objects without new gate calls.
+                indexes={id(c):i for i,c in enumerate(candidates)}
+                self._prepared_t1=_PreparedT1Continuation(nominal=nominal,actual=actual_ms,
+                    source_book=self._preflow[0],source_candidates=self._preflow[1],owned=owned,
+                    diag=diag,flow=flow,flow_snaps=snaps,after_gate=[indexes[id(c)] for c in after_flow],
+                    after_pressure=[indexes[id(c)] for c in after_pressure],pilot_active=pilot_active,
+                    pilot_reasons={indexes[k]:v for k,v in reasons.items()},pilot_report=pilot,weak_report=weak,
+                    report=report,live_scope=live,
+                    candidate_observations=[{k:c[k] for k in ('v176_gate','v178_context') if k in c} for c in candidates])
+                return report
             if ranked[0]['symbol'] not in priority:
                 report.update(status='HOLD_T1_FINAL_PRIORITY_CHANGED');return report
             # One actual native funded/second-size boundary diagnostic. No
@@ -543,6 +605,27 @@ class FixturePrimaryContinuation:
                 return filters(candidates,b,eligible)
         except ValueError:
             report.update(status='HOLD_T1_ALT_OR_TARGET_PROOF_UNAVAILABLE');return report
+
+    def resume_prepared_t1(self,flow,actual_ms):
+        return self._context.run(self._resume_prepared_t1,flow,actual_ms)
+
+    def _resume_prepared_t1(self,flow,actual_ms):
+        if self._done or self._prepared_t1 is None:
+            raise ValueError('No actual native prepared no-admit t1 result')
+        packet=self._prepared_t1
+        if packet.actual!=actual_ms or packet.flow!=flow:
+            raise ValueError('Prepared native t1 flow or decision clock changed')
+        self._done=True
+        try:
+            try:self._runner.send(packet)
+            except StopIteration as done:
+                self._state['updated_ts']=actual_ms
+                from datetime import datetime,timezone
+                import mexc_multi_scanner as sc
+                self._state['updated_kyiv']=datetime.fromtimestamp(actual_ms/1000,tz=timezone.utc).astimezone(sc.KYIV_TZ).strftime("%d.%m.%Y %H:%M")
+                return self._book,done.value,self._state
+            raise RuntimeError('Prepared native t1 continuation unexpectedly yielded twice')
+        finally:self._runner.close()
 
     def resume(self,flow):
         if self._live_scope is not None:raise ValueError('Live t1 cannot resume a nominal t0 fixed fixture')
@@ -627,8 +710,13 @@ _PARALLEL_FIXTURE_SCOPE=ContextVar('alfa_native_parallel_fixture_stage',default=
 
 
 def _parallel_fixture_allowed(stage,root,state,inputs):
-    return (_PARALLEL_FIXTURE_SCOPE.get() is stage and root is stage.root and state is stage.state and inputs is stage.inputs
-            and time.time_ns()//1000000==state.get('updated_ts'))
+    if _PARALLEL_FIXTURE_SCOPE.get() is not stage or root is not stage.root or inputs is not stage.inputs:return False
+    if stage.prepared_decision_ms is None:
+        return state is stage.state and time.time_ns()//1000000==state.get('updated_ts')
+    if state is not stage.prepared_state or state.get('updated_ts')!=stage.prepared_decision_ms:return False
+    if stage.live_scope is None:return time.time_ns()//1000000==stage.prepared_decision_ms
+    from alfa_jit_live_adapter import _live_arm_allowed
+    return _live_arm_allowed(stage.live_scope,stage.state.get('updated_ts'))
 
 
 class FixtureParallelContinuation:
@@ -645,6 +733,7 @@ class FixtureParallelContinuation:
         self.legacy_ledger=legacy_ledger;self.allow_new=allow_new;self.allow_new_primary=allow_new_primary
         self.control_closures=control_closures;self.control_taken=False;self.primary_taken=False;self.done=False
         self.live_scope=live_scope
+        self.prepared_decision_ms=None;self.prepared_state=None
 
     def checkpoint(self):
         return {'stage':'NATIVE_CONTROL_PRIMARY_PRE_FLOW_FIXED_FIXTURE',
@@ -659,17 +748,23 @@ class FixtureParallelContinuation:
         if not _parallel_fixture_allowed(self,root,state,inputs):
             raise ValueError('Staged native parallel scope moved')
         base_keys=('regime','side','change','vol_ratio','oi','oi_delta_pct','funding')
-        now=self.setup['now'];expected=set(self.setup['by_sym'])
+        now=self.setup['now'] if self.prepared_decision_ms is None else self.prepared_decision_ms
+        expected=set(self.setup['by_sym'])
         if type(flow) is not dict or set(flow)!=expected:
             raise ValueError('Staged native parallel needs complete active Flow roster')
         merged={}
         for sym,obs in self.setup['observations'].items():
             snap=par.fresh(flow[sym],now)
             non_depth={k:v for k,v in snap.items() if not k.startswith('depth_') and k not in ('best_bid','best_ask')}
-            if non_depth!={k:v for k,v in obs.items() if k not in base_keys}:
-                raise ValueError('Native control deal/flow context changed after preflow')
+            if self.prepared_decision_ms is None:
+                same=non_depth=={k:v for k,v in obs.items() if k not in base_keys}
+            else:same=_native_tape_fields(flow[sym])==self.deals[sym]
+            if not same:raise ValueError('Native control deal/flow context changed after preflow')
             merged[sym]={**{k:obs[k] for k in base_keys},**snap}
-        return {**self.setup,'observations':merged},self.plan
+        result={**self.setup,'observations':merged}
+        if self.prepared_decision_ms is not None:
+            result.update(now=now,by_sym={r['symbol']:r for r in state['instruments']})
+        return result,self.plan
 
     def take_control(self):
         if self.control_taken or self.control is None:
@@ -681,10 +776,42 @@ class FixtureParallelContinuation:
         if self.primary_taken or actual_transfers!=self.transfers:
             raise ValueError('Native primary control transfers changed or reused')
         self.primary_taken=True
-        book,summary,state=self.primary.resume(flow)
-        if state!=self.state:
+        if self.prepared_decision_ms is None:
+            book,summary,state=self.primary.resume(flow);expected=self.state
+        else:
+            book,summary,state=self.primary.resume_prepared_t1(flow,self.prepared_decision_ms);expected=self.prepared_state
+        if state!=expected:
             raise ValueError('Staged primary native state changed outside normal ordering')
         return book,summary
+
+    def resume_prepared_t1(self,flow,actual_ms):
+        """Finish actual full native parallel once for a prepared no-admit t1.
+
+        Remaining independent profiles retain their original native
+        candidate selection, slot order, active management and same-cycle
+        close/admission flags. Only ST control and primary management were
+        staged at the common t0; primary native gates already ran once.
+        """
+        import mexc_parallel_v164 as par
+        import mexc_multi_scanner as sc
+        from datetime import datetime,timezone
+        if self.done or self.primary._prepared_t1 is None:
+            raise ValueError('Native parallel t1 no-admit result unavailable')
+        packet=self.primary._prepared_t1
+        if packet.actual!=actual_ms or packet.flow!=flow:
+            raise ValueError('Native parallel prepared flow or clock changed')
+        self.done=True;self.prepared_decision_ms=actual_ms
+        self.prepared_state=deepcopy(self.state);self.prepared_state['updated_ts']=actual_ms
+        self.prepared_state['updated_kyiv']=datetime.fromtimestamp(actual_ms/1000,tz=timezone.utc).astimezone(sc.KYIV_TZ).strftime("%d.%m.%Y %H:%M")
+        token=_PARALLEL_FIXTURE_SCOPE.set(self)
+        try:
+            out=par.update(self.sc,self.root,self.prepared_state,self.inputs,deepcopy(flow),allow_new=self.allow_new,
+                legacy_ledger=self.legacy_ledger,primary_profit=True,allow_new_primary=self.allow_new_primary,
+                _staged_fixture=self)
+            if not self.primary_taken or (self.control is not None and not self.control_taken) or any(r.get('mode')=='ERROR' for r in out['accounts'].values()):
+                raise ValueError('Native prepared parallel t1 failed or skipped continuation')
+            return self.root,out,self.prepared_state
+        finally:_PARALLEL_FIXTURE_SCOPE.reset(token)
 
     def resume(self,flow):
         if self.live_scope is not None:raise ValueError('Live t1 cannot replay nominal parallel lifecycle')
