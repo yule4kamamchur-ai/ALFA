@@ -1528,7 +1528,7 @@ def refresh_boundary_rows(data, counts, cut, sync_cut, fetcher, denied, on_error
 
 
 def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_pct=3., max_leverage=5.,
-             memory=None, apply_locks=True, primary_profit=False) -> dict[str, Any]:
+             memory=None, apply_locks=True, primary_profit=False, _before_late_depth=None) -> dict[str, Any]:
     """Bounded parallel data collection, independent failures, quote fetched last."""
     started=time.monotonic(); cut=now_ms if now_ms is not None else int(time.time()*1000)
     provenance=market_receipts.current()
@@ -1778,6 +1778,7 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
     # Native depth is first consumed only after run_scan returns. All existing
     # funding GETs, closed-bar analysis and ranking precede this final batch.
     if late_depth:
+        if _before_late_depth is not None:_before_late_depth(parallel.KEY)
         try:
             depth_start=time.monotonic()
             depths=collect(micro_symbols,MEXC_BASE,short_fetch,kinds=('depth',))
@@ -1967,6 +1968,36 @@ def publish_h4_chart(state, output):
         row['chart_candles_4h'] = [current[t] for t in sorted(current)[-H4_CHART_LIMIT:]]
 
 
+class _ParallelBookSeed:
+    """Keep the exact transaction copy off the final-depth age path."""
+    def __init__(self, memory):
+        self.memory=memory
+        self.key=None
+        self.attempted=False
+        self.book=None
+        self.error=None
+        self.elapsed_s=None
+
+    def prepare(self, key):
+        # One call in the depth-last branch. Keep failure handling at the
+        # existing PAPER transaction boundary, not in optional Depth capture.
+        if self.attempted:return
+        self.attempted=True
+        self.key=key
+        started=time.monotonic()
+        try:
+            self.book=deepcopy(self.memory.get(self.key,{}))
+        except Exception as exc:
+            self.error=exc
+        self.elapsed_s=time.monotonic()-started
+
+    def take(self, key):
+        if not self.attempted:return deepcopy(self.memory.get(key,{}))
+        if key!=self.key:raise ValueError('Parallel seed key mismatch')
+        if self.error is not None:raise self.error
+        return self.book
+
+
 @archival_cycle
 def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_json, manual_requests=(), allow_new=True):
     output.parent.mkdir(parents=True,exist_ok=True); memory_path.parent.mkdir(parents=True,exist_ok=True)
@@ -1984,14 +2015,16 @@ def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_js
         migrate_metal_slot(mem)
         retirement=universe.retire(mem,int(time.time()*1000))
         # v15.5 uses rolling same-schema PAPER labels only; calibration artifacts are research-only.
-        state=run_scan(fetcher=fetcher,deposit=deposit,risk_pct=risk,max_leverage=lev,memory=mem,apply_locks=False,primary_profit=True)
+        seed=_ParallelBookSeed(mem)
+        state=run_scan(fetcher=fetcher,deposit=deposit,risk_pct=risk,max_leverage=lev,memory=mem,apply_locks=False,primary_profit=True,
+                       _before_late_depth=seed.prepare)
         # Isolated challenger accounts use pre-lock market rows, never primary history or slots.
         from mexc_parallel_v164 import KEY as parallel_key, enabled as parallel_enabled, update as parallel_update
         inputs=state.pop('_v164_inputs',{}); micro=state.pop('_v164_flow',{})
         # Primary V168 runs independently of optional research toggles.
         paper_started=time.monotonic()
         try:
-            book=deepcopy(mem.get(parallel_key,{}))
+            book=seed.take(parallel_key)
             allow_entries = allow_new and os.getenv("BZU_ALLOW_NEW_ENTRIES", "true").lower() in ("true", "1", "yes")
             result=parallel_update(sys.modules[__name__],book,state,inputs,micro,allow_new=parallel_enabled() and allow_entries,primary_profit=True,legacy_ledger=mem.get("opportunity_ledger",{}).get("resolved",[]),allow_new_primary=allow_entries,**({"manual_requests":manual_requests} if manual_requests else {}))
             json.dumps(book,allow_nan=False);json.dumps(result,allow_nan=False)
@@ -2001,6 +2034,7 @@ def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_js
             state['parallel_v164']={'mode':'ERROR','error':type(exc).__name__}
         state['universe']={'active_symbols':list(universe.ACTIVE_SYMBOLS),'retired_symbols':list(universe.RETIRED_SYMBOLS),'retired_research':retirement}
         state['health']['timings']['parallel_paper_s']=round(time.monotonic()-paper_started,3)
+        if seed.elapsed_s is not None:state['health']['timings']['parallel_seed_s']=round(seed.elapsed_s,3)
         # Preserve existing entry/initial SL/TP/R. Start new trailing only after migration time.
         for active in (mem.get("oil_active"),mem.get("cm_active"),mem.get("metal_active")):
             if active and active.get("model_schema")=="MEXC_HYBRID_15_0" and not active.get("geometry_policy"):
