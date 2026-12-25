@@ -346,8 +346,13 @@ class GitSupervisionBackend:
               'LEASE_GENERATION_MISMATCH')
         old=expected.lease
         if next_lease.owner==old.owner:
-            _need(next_lease.owner_high_water==old.owner_high_water and
-                (next_lease.nonce,next_lease.issued_ms,next_lease.expires_ms)==(old.nonce,old.issued_ms,old.expires_ms),'LEASE_OWNER_REWRITTEN')
+            _need(next_lease.owner_high_water==old.owner_high_water and next_lease.nonce==old.nonce,
+                'LEASE_OWNER_REWRITTEN')
+            same_clock=(next_lease.issued_ms,next_lease.expires_ms)==(old.issued_ms,old.expires_ms)
+            renewal=(old.owner is not None and new_runtime_sha==expected.runtime_sha and
+                next_lease.last_transition_id==old.last_transition_id and
+                old.issued_ms<next_lease.issued_ms<old.expires_ms and next_lease.expires_ms>old.expires_ms)
+            _need(same_clock or renewal,'LEASE_OWNER_REWRITTEN')
         elif next_lease.owner is None:
             _need(old.owner is not None and next_lease.owner_high_water==old.owner_high_water,'LEASE_RELEASE_HIGH_WATER_CHANGED')
         else:

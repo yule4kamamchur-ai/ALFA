@@ -225,6 +225,47 @@ class Fence:
                 self.dead=True
                 raise
 
+    def renew(self, *, ttl_ms, reserve_ms, attempt_status):
+        """Same live run and native runtime, forward atomic lease generation only.
+
+        A provider must return the exact current run attempt as in_progress.
+        The old lease must still be live after proof and sufficient I/O budget.
+        New monotonic deadline starts before proof; never re-open an expired or
+        ambiguous owner. No market source or runtime timestamp is modified.
+        """
+        with self._lock:
+            try:
+                _need(type(ttl_ms) is int and 0<ttl_ms<=MAX_LEASE_MS,'INVALID_TTL')
+                current=self._current(reserve_ms)
+                old=current.lease;owner=old.owner
+                _need(owner is not None and owner.attempt==1,'RENEW_OWNER_UNKNOWN')
+                begin=self.monotonic();issued=self.clock()
+                proof=attempt_status(owner)
+                _need(type(proof) is AttemptStatus and proof.owner==owner and proof.status=='in_progress'
+                    and proof.conclusion is None,'RENEW_ATTEMPT_NOT_CURRENT')
+                self._current(reserve_ms)
+                now=self.clock();mono=self.monotonic()
+                _need(_ts(issued) and issued>old.issued_ms and now>=issued and mono>=begin,'RENEW_CLOCK_UNVERIFIED')
+                deadline=begin+ttl_ms;expires=issued+ttl_ms
+                _need(deadline>self.local_deadline_ms and expires>old.expires_ms and
+                    mono+reserve_ms<deadline and now+reserve_ms<expires,'RENEW_NO_EXTENSION')
+                new=replace(old,generation=old.generation+1,issued_ms=issued,expires_ms=expires)
+                actual=self.backend.cas(current,new,current.runtime_sha)
+                _need(isinstance(actual,Heads),'RENEW_ATOMIC_CAS_LOST')
+                actual.validate()
+                _need(actual.lease==new and actual.runtime_sha==current.runtime_sha and
+                    actual.lease_sha!=current.lease_sha and self.backend.read()==actual,'RENEW_READBACK_MISMATCH')
+                # A lost/delayed acknowledgement cannot revive the old local
+                # owner. Future takeover still observes this durable extension.
+                ack_mono=self.monotonic();ack_wall=self.clock()
+                _need(ack_mono>=mono and ack_wall>=now and ack_mono+reserve_ms<min(deadline,self.local_deadline_ms)
+                    and ack_wall+reserve_ms<min(expires,old.expires_ms),'RENEW_ACK_AFTER_OLD_DEADLINE')
+                self.heads=actual;self.local_deadline_ms=deadline
+                return actual
+            except Exception:
+                self.dead=True
+                raise
+
     def release(self, *, reserve_ms, cadence):
         with self._lock:
             _need(type(reserve_ms) is int and 0<=reserve_ms<=MAX_IO_RESERVE_MS,"INVALID_IO_RESERVE")

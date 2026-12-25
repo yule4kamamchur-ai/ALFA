@@ -163,6 +163,130 @@ class ProviderReadinessTests(unittest.TestCase):
         self.assertFalse(out['provider_write_authority'])
         with self.assertRaises(Hold):g._get('/unknown')
 
+
+class OwnerRenewalTests(unittest.TestCase):
+    def setUp(self):
+        self.f=fixture.NativeFencedGitCommitTests(methodName='runTest')
+        self.f.setUp();self.addCleanup(self.f.doCleanups)
+        self.backend,_=commit.GitSupervisionBackend.cutover_fixture(self.f.git,self.f.control,self.f.archive)
+
+    def test_same_owner_atomic_extension_covers_15m_pending_without_runtime_change(self):
+        from alfa_supervision_lease import AttemptStatus
+        f=self.f;backend=self.backend
+        fence=f.acquire(backend,100,ttl=300000)
+        old=fence.heads;runtime=old.runtime_sha
+        expiry=micro._book(f.fixture.memory)[f.fixture.slot+'_active']['expires_ts']
+        self.assertEqual(expiry-f.now,900000)
+        # Renewal mechanics only, not a simulated 280s of actual market scan.
+        f.clocks(f.now+280000)
+        full=ScanCadence(f.mono+120000)
+        ctl=control.Controller(backend,fence,f.archive,control.WatchCadence(full,f.wall,f.mono))
+        loop=control.OwnerLoop(ctl,hard_stop_mono_ms=f.mono+1000000,lease_ttl_ms=900000,
+            renew_margin_ms=30000,attempt_status=lambda owner:AttemptStatus(owner,'in_progress',None))
+        out=loop.advance()
+        self.assertEqual(out['status'],'HOLD_NATIVE_BBO_EVENT_CLOCK')
+        self.assertTrue(out['renewed'])
+        new=fence.heads
+        self.assertEqual(new.runtime_sha,runtime)
+        self.assertNotEqual(new.lease_sha,old.lease_sha)
+        self.assertEqual(new.lease.generation,old.lease.generation+1)
+        self.assertEqual(new.lease.owner,old.lease.owner)
+        self.assertEqual(new.lease.owner_high_water,old.lease.owner_high_water)
+        self.assertEqual(new.lease.nonce,old.lease.nonce)
+        self.assertEqual(new.lease.last_transition_id,old.lease.last_transition_id)
+        self.assertGreater(new.lease.expires_ms,expiry)
+        self.assertEqual(backend.read(),new)
+        self.assertEqual(ctl.step()['status'],'WAIT_WATCH')
+        s,m,e,_,_=backend.restore_owned(fence,f.archive)
+        self.assertEqual(s['updated_ts'],f.now);self.assertEqual(s['main_summary']['cycles'],2)
+        self.assertEqual(micro._book(m)[f.fixture.slot+'_active']['expires_ts'],expiry)
+        self.assertFalse(fence.dead)
+        print('OWNER_RENEWAL_FIXTURE',{'old_lease_ms':300000,'renewed_lease_ms':900000,'ttl_ms':900000,
+            'runtime_unchanged':True,'same_owner':True,'market_requests':0,'production_writes':0})
+
+    def test_renew_wrong_attempt_or_expired_fails_closed(self):
+        from alfa_supervision_lease import AttemptStatus,Owner
+        f=self.f;backend=self.backend
+        fence=f.acquire(backend,100,ttl=10000);old=backend.read();f.clocks(f.now+1000)
+        with self.assertRaisesRegex(Hold,'RENEW_ATTEMPT_NOT_CURRENT'):
+            fence.renew(ttl_ms=300000,reserve_ms=100,attempt_status=lambda o:
+                AttemptStatus(Owner(o.run_id+1,o.attempt,o.build_sha),'in_progress',None))
+        self.assertTrue(fence.dead);self.assertEqual(backend.read(),old)
+        f.clocks(f.now+10001)
+        nxt=f.acquire(backend,101,ttl=1000);before=backend.read()
+        f.clocks(f.now+11002)
+        with self.assertRaisesRegex(Hold,'FENCE_EXPIRED'):
+            nxt.renew(ttl_ms=300000,reserve_ms=100,attempt_status=lambda o:AttemptStatus(o,'in_progress',None))
+        self.assertTrue(nxt.dead);self.assertEqual(backend.read(),before)
+
+    def test_atomic_renew_lost_ack_fences_old_process_and_recovers_exact_generation(self):
+        from alfa_supervision_lease import AttemptStatus
+        f=self.f;backend=self.backend
+        fence=f.acquire(backend,100,ttl=10000);old=fence.heads
+        f.clocks(f.now+1000)
+        push=f.git.atomic_push
+        def lost(runtime,lease):
+            push(runtime,lease);raise Hold('SIMULATED_RENEW_ACK_LOST')
+        f.git.atomic_push=lost
+        try:
+            with self.assertRaisesRegex(Hold,'SIMULATED_RENEW_ACK_LOST'):
+                fence.renew(ttl_ms=300000,reserve_ms=100,attempt_status=lambda o:AttemptStatus(o,'in_progress',None))
+        finally:f.git.atomic_push=push
+        self.assertTrue(fence.dead)
+        actual=backend.read()
+        self.assertEqual(actual.runtime_sha,old.runtime_sha)
+        self.assertEqual(actual.lease.generation,old.lease.generation+1)
+        self.assertEqual(actual.lease.owner,old.lease.owner)
+        self.assertEqual(actual.lease.expires_ms,f.wall+300000)
+        with self.assertRaisesRegex(Hold,'OWNER_ACTIVE_SKIP'):f.acquire(backend,101)
+        f.clocks(actual.lease.expires_ms+1)
+        next_owner=f.acquire(backend,101)
+        self.assertEqual(next_owner.heads.runtime_sha,old.runtime_sha)
+        self.assertEqual(next_owner.heads.lease.owner_high_water,101)
+
+    def test_bounded_loop_hold_active_at_job_deadline_no_fetch_or_early_release(self):
+        from alfa_supervision_lease import AttemptStatus
+        from unittest.mock import patch
+        f=self.f;backend=self.backend
+        fence=f.acquire(backend,100,ttl=300000);old=fence.heads
+        cadence=control.WatchCadence(ScanCadence(f.mono+120000),f.wall,f.mono)
+        ctl=control.Controller(backend,fence,f.archive,cadence)
+        loop=control.OwnerLoop(ctl,hard_stop_mono_ms=f.mono+6500,lease_ttl_ms=300000,
+            renew_margin_ms=10000,attempt_status=lambda owner:AttemptStatus(owner,'in_progress',None))
+        sleeps=[]
+        def sleep(seconds):
+            sleeps.append(seconds);f.clocks(f.wall+round(seconds*1000))
+        with patch('time.sleep',side_effect=sleep):
+            result=loop.run(max_steps=12)
+        self.assertEqual(result['status'],'HOLD_JOB_DEADLINE_HANDOFF_REQUIRED')
+        self.assertEqual(result['market_requests'],0)
+        self.assertTrue(sleeps)
+        self.assertTrue(all(0<x<=2 for x in sleeps))
+        self.assertEqual(backend.read(),old)
+        self.assertFalse(fence.dead)
+
+class ProviderRenewalIdentityTests(unittest.TestCase):
+    def test_current_exact_run_attempt_required(self):
+        import os
+        from unittest.mock import patch
+        from ops import alfa_supervision_provider_guard as provider
+        from alfa_supervision_lease import Owner,AttemptStatus
+        owner=Owner(100,1,'a'*40);g=provider.ReadOnlyProvider('fixture-not-a-real-token')
+        env={'GITHUB_REPOSITORY':provider.REPO,'GITHUB_RUN_ID':'100','GITHUB_RUN_ATTEMPT':'1',
+             'GITHUB_SHA':'a'*40,'GITHUB_EVENT_NAME':'workflow_dispatch',
+             'GITHUB_WORKFLOW_REF':provider.REPO+'/'+control.LEGACY_WORKFLOW_PATH+'@refs/heads/main'}
+        row={'id':100,'run_attempt':1,'head_sha':'a'*40,'workflow_id':control.LEGACY_WORKFLOW_ID,
+             'event':'workflow_dispatch','head_branch':'main','repository':{'full_name':provider.REPO},
+             'actor':{'login':'yule4kamamchur-ai'},'status':'in_progress','conclusion':None}
+        with patch.dict(os.environ,env),patch.object(g,'_get',return_value=row) as reads:
+            self.assertEqual(g.current_attempt(owner),AttemptStatus(owner,'in_progress',None))
+            reads.assert_called_once_with('/actions/runs/100/attempts/1')
+            row['head_sha']='b'*40
+            with self.assertRaisesRegex(Hold,'PROVIDER_CURRENT_ATTEMPT_UNVERIFIED'):g.current_attempt(owner)
+        with patch.dict(os.environ,{**env,'GITHUB_RUN_ATTEMPT':'2'}):
+            with self.assertRaisesRegex(Hold,'PROVIDER_CURRENT_PROCESS_IDENTITY'):g.current_attempt(owner)
+
 if __name__=='__main__':unittest.main()
+
 
 

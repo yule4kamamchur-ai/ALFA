@@ -7,12 +7,13 @@ old-run restore and non-force CAS barriers are independently enforced by
 the transactional Git writer after a separately authorized cutover.
 """
 import json
+import os
 import re
 from urllib.request import Request,build_opener,HTTPRedirectHandler
 from urllib.error import HTTPError
 
 from ops.alfa_supervision_controller import LEGACY_WORKFLOW_ID,LEGACY_WORKFLOW_PATH
-from alfa_supervision_lease import Hold
+from alfa_supervision_lease import Hold,Owner,AttemptStatus
 
 REPO='yule4kamamchur-ai/ALFA'
 BASE='https://api.github.com/repos/'+REPO
@@ -40,7 +41,7 @@ class ReadOnlyProvider:
         allowed={'/actions/workflows/'+str(LEGACY_WORKFLOW_ID),'/git/ref/heads/main',
             *('/git/ref/heads/'+r for r in REFS),*('/rules/branches/'+r for r in REFS),
             *('/actions/workflows/'+str(LEGACY_WORKFLOW_ID)+'/runs?status='+s+'&per_page=1' for s in NONTERMINAL)}
-        _need(path in allowed,'PROVIDER_PATH_SCOPE')
+        _need(path in allowed or re.fullmatch(r'/actions/runs/[1-9][0-9]*/attempts/[1-9][0-9]*',path),'PROVIDER_PATH_SCOPE')
         url=BASE+path
         req=Request(url,method='GET',headers={'Authorization':'Bearer '+self._token,
             'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'ALFA-0012-readiness'})
@@ -52,6 +53,24 @@ class ReadOnlyProvider:
         except (HTTPError,ValueError,OSError) as exc:
             # No raw headers, URLs with secrets or response body in evidence.
             raise Hold('PROVIDER_READ_UNVERIFIED') from exc
+
+    def current_attempt(self,owner):
+        """Exact running dispatcher witness for same-owner renewal only."""
+        _need(type(owner) is Owner and owner.attempt==1,'PROVIDER_OWNER_IDENTITY')
+        owner.validate()
+        _need(os.getenv('GITHUB_REPOSITORY')==REPO and os.getenv('GITHUB_RUN_ID')==str(owner.run_id)
+            and os.getenv('GITHUB_RUN_ATTEMPT')==str(owner.attempt) and os.getenv('GITHUB_SHA')==owner.build_sha
+            and os.getenv('GITHUB_EVENT_NAME')=='workflow_dispatch'
+            and os.getenv('GITHUB_WORKFLOW_REF')==REPO+'/'+LEGACY_WORKFLOW_PATH+'@refs/heads/main',
+            'PROVIDER_CURRENT_PROCESS_IDENTITY')
+        run=self._get('/actions/runs/'+str(owner.run_id)+'/attempts/'+str(owner.attempt))
+        _need(type(run) is dict and run.get('id')==owner.run_id and run.get('run_attempt')==owner.attempt
+            and run.get('head_sha')==owner.build_sha and run.get('workflow_id')==LEGACY_WORKFLOW_ID
+            and run.get('event')=='workflow_dispatch' and run.get('head_branch')=='main'
+            and run.get('repository',{}).get('full_name')==REPO and run.get('actor',{}).get('login')=='yule4kamamchur-ai'
+            and run.get('status')=='in_progress' and run.get('conclusion') is None,
+            'PROVIDER_CURRENT_ATTEMPT_UNVERIFIED')
+        return AttemptStatus(owner,'in_progress',None)
 
     def inspect(self,*,approved_main):
         _need(type(approved_main) is str and SHA.fullmatch(approved_main),'PROVIDER_MAIN_PIN_REQUIRED')

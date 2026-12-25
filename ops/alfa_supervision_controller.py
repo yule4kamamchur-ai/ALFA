@@ -237,3 +237,83 @@ class Controller:
                 return {**result,'fixture_fetch_attempts':len(market.calls),'market_requests':0}
             finally:
                 os.environ.clear();os.environ.update(env)
+
+
+class OwnerLoop:
+    """Bounded owner loop, with exact same-owner renewal and no new market calls.
+
+    Disposable backend only. A future provider runner must supply real job
+    deadline and exact current run-attempt proof. The old workflow cannot be
+    disabled by this class. If active at hard stop, do not pretend seamless
+    handoff or release the live position's owner early.
+    """
+    def __init__(self,controller,*,hard_stop_mono_ms,lease_ttl_ms,renew_margin_ms,attempt_status):
+        from alfa_supervision_lease import MAX_LEASE_MS
+        _need(type(controller) is Controller and type(hard_stop_mono_ms) is int
+            and hard_stop_mono_ms>controller.fence.monotonic()
+            and type(lease_ttl_ms) is int and 0<lease_ttl_ms<=MAX_LEASE_MS
+            and type(renew_margin_ms) is int and controller.reserve<renew_margin_ms<lease_ttl_ms,
+            'OWNER_LOOP_DEADLINE')
+        self.controller=controller;self.hard_stop=hard_stop_mono_ms;self.lease_ttl=lease_ttl_ms
+        self.renew_margin=renew_margin_ms;self.attempt_status=attempt_status
+
+    def _remaining(self):
+        f=self.controller.fence
+        return min(f.local_deadline_ms-f.monotonic(),f.heads.lease.expires_ms-f.clock())
+
+    def advance(self,*,fixture_events=None,pb_source=None,pb_receipts=None,full_market=None):
+        c=self.controller;f=c.fence
+        if f.dead:return {'status':'HOLD_FENCE_DEAD','market_requests':0}
+        if self.hard_stop-f.monotonic()<=c.reserve:
+            # Exact native active state cannot be fetched beyond the job IO
+            # deadline. Never release/extend at this point or fabricate flat.
+            return {'status':'HOLD_JOB_DEADLINE_HANDOFF_REQUIRED','market_requests':0}
+        plan,_,_,active=c.inspect()
+        renewed=False
+        if active or plan.kind=='FULL':
+            remaining=self._remaining()
+            if remaining<=self.renew_margin:
+                ttl=min(self.lease_ttl,self.hard_stop-f.monotonic()-c.reserve)
+                if ttl<=remaining+c.reserve:
+                    return {'status':'HOLD_ACTIVE_HANDOFF_REQUIRED','market_requests':0}
+                f.renew(ttl_ms=ttl,reserve_ms=c.reserve,attempt_status=self.attempt_status)
+                renewed=True
+        if self.hard_stop-f.monotonic()<=c.reserve:
+            return {'status':'HOLD_JOB_DEADLINE_HANDOFF_REQUIRED','market_requests':0}
+        if plan.kind=='FULL' and full_market is None:
+            return {'status':'HOLD_NATIVE_FULL_SOURCE_UNAVAILABLE','market_requests':0,'renewed':renewed}
+        result=c.step(fixture_events=fixture_events,pb_source=pb_source,pb_receipts=pb_receipts,full_market=full_market)
+        return {**result,'renewed':renewed}
+
+    def run(self,*,fixture_events=None,full_markets=None,max_steps=10000):
+        """No hosted scheduling or network adapter here; exact bounded fixture loop."""
+        import time
+        _need(type(max_steps) is int and 0<max_steps<=10000,'OWNER_LOOP_STEP_LIMIT')
+        _need(full_markets is None or type(full_markets) is dict,'OWNER_LOOP_FULL_CORPUS')
+        markets=dict(full_markets or {});last=None
+        for _ in range(max_steps):
+            if self.controller.fence.dead:return last or {'status':'HOLD_FENCE_DEAD','market_requests':0}
+            now=self.controller.fence.monotonic()
+            if now>=self.hard_stop-self.controller.reserve:
+                return {'status':'HOLD_JOB_DEADLINE_HANDOFF_REQUIRED','market_requests':0}
+            # Exact full corpus is consumed at most once, by its actual due
+            # cadence. No duplicate full scan and no fabricated catch-up.
+            due=self.controller.cadence.full.next_due_ms
+            market=markets.get(due) if now>=due else None
+            last=self.advance(fixture_events=fixture_events,full_market=market)
+            status=last['status']
+            if status=='COMMITTED_NATIVE_FULL_SUCCESSOR_FIXTURE':markets.pop(due,None)
+            if status in ('FLAT_RELEASED','HOLD_FENCE_DEAD','HOLD_JOB_DEADLINE_HANDOFF_REQUIRED',
+                          'HOLD_ACTIVE_HANDOFF_REQUIRED','HOLD_NATIVE_FULL_SOURCE_UNAVAILABLE'):
+                return last
+            if status.startswith('WAIT'):
+                now=self.controller.fence.monotonic()
+                wake=last['wake'].deadline_mono_ms
+                renewal=self.controller.fence.local_deadline_ms-self.renew_margin
+                # No busy-spin: wake at actual next action or renewal/stop.
+                until=min(wake,self.hard_stop-self.controller.reserve,renewal if renewal>now else wake)
+                if until>now:time.sleep((until-now)/1000)
+                continue
+            # A completed/held watch schedules next watch; another step reads
+            # only immutable owned state and will return WAIT or FULL.
+        return {'status':'HOLD_OWNER_LOOP_STEP_LIMIT','market_requests':0}
