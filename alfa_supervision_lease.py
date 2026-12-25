@@ -125,11 +125,12 @@ class Fence:
         self.clock=clock_ms
         self.monotonic=monotonic_ms
         self.local_deadline=local_deadline_ms
+        self.hard_deadline=None
         self.dead=False
         self._lock=threading.Lock()
 
     @classmethod
-    def acquire(cls, backend, owner, *, clock_ms, monotonic_ms, ttl_ms, attempt_status, verify_dispatch_authority, nonce_factory=lambda:secrets.token_hex(16)):
+    def acquire(cls, backend, owner, *, clock_ms, monotonic_ms, ttl_ms, attempt_status, verify_dispatch_authority, nonce_factory=lambda:secrets.token_hex(16), hard_deadline_ms=None):
         owner.validate()
         # A new workflow/guard cannot retroactively change older workflow runs.
         # Actual cutover authority (legacy workflow disabled and all old runs
@@ -139,7 +140,18 @@ class Fence:
         begin_mono=monotonic_ms()
         now=clock_ms()
         _need(_ts(now) and type(begin_mono) is int and begin_mono>=0,"INVALID_CLOCK")
-        heads=backend.read();heads.validate()
+        if hard_deadline_ms is not None:
+            _need(type(hard_deadline_ms) is int and hard_deadline_ms>begin_mono,'INVALID_JOB_DEADLINE')
+            ttl_ms=min(ttl_ms,hard_deadline_ms-begin_mono)
+        local_deadline=begin_mono+ttl_ms
+        def acquire_budget():
+            left=local_deadline-monotonic_ms()
+            _need(left>0,'LEASE_ACQUIRE_TIMEOUT')
+            return left
+        reader=getattr(backend,'read_owned',None)
+        def read_acquire():
+            return reader(acquire_budget) if hard_deadline_ms is not None and callable(reader) else backend.read()
+        heads=read_acquire();heads.validate()
         old=heads.lease
         _need(owner.run_id>old.owner_high_water,'OWNER_RUN_ALREADY_SEEN')
         if old.owner is not None:
@@ -159,27 +171,54 @@ class Fence:
                   now2,now2+remaining,old.last_transition_id,owner.run_id)
         new.validate()
         try:
-            acquired=backend.cas(heads,new,heads.runtime_sha)
+            writer=getattr(backend,'cas_owned',None)
+            acquired=writer(heads,new,heads.runtime_sha,acquire_budget,0) if hard_deadline_ms is not None and callable(writer) else backend.cas(heads,new,heads.runtime_sha)
         except Exception as exc:
             raise Hold("ACQUIRE_AMBIGUOUS_NO_RETRY") from exc
         _need(isinstance(acquired,Heads),"ACQUIRE_CAS_LOST")
         acquired.validate()
-        _need(acquired.lease==new and acquired.lease_sha!=heads.lease_sha and backend.read()==acquired,"ACQUIRE_UNEXPECTED_REF")
-        return cls(backend,acquired,clock_ms=clock_ms,monotonic_ms=monotonic_ms,local_deadline_ms=local_deadline)
+        _need(acquired.lease==new and acquired.lease_sha!=heads.lease_sha and read_acquire()==acquired,"ACQUIRE_UNEXPECTED_REF")
+        fence=cls(backend,acquired,clock_ms=clock_ms,monotonic_ms=monotonic_ms,local_deadline_ms=local_deadline)
+        if hard_deadline_ms is not None:fence.bind_hard_deadline(hard_deadline_ms)
+        return fence
+
+    def bind_hard_deadline(self,deadline):
+        _need(not self.dead and type(deadline) is int and deadline>self.monotonic()
+            and (self.hard_deadline is None or deadline<=self.hard_deadline),'INVALID_JOB_DEADLINE')
+        self.hard_deadline=deadline
+
+    def _effective_deadline(self):
+        return min(self.local_deadline,self.hard_deadline) if self.hard_deadline is not None else self.local_deadline
+
+    def remaining_io_ms(self):
+        _need(not self.dead,'FENCE_DEAD')
+        now=self.clock();mono=self.monotonic()
+        _need(_ts(now) and type(mono) is int and now>=self.heads.lease.issued_ms,'FENCE_CLOCK_INVALID')
+        remaining=min(self.heads.lease.expires_ms-now,self._effective_deadline()-mono)
+        _need(remaining>0,'FENCE_HARD_OR_LEASE_DEADLINE')
+        return remaining
+
+    def _read_owned(self):
+        reader=getattr(self.backend,'read_owned',None)
+        return reader(self.remaining_io_ms) if callable(reader) else self.backend.read()
+
+    def _cas_owned(self,current,new,runtime_sha,reserve_ms):
+        writer=getattr(self.backend,'cas_owned',None)
+        return writer(current,new,runtime_sha,self.remaining_io_ms,reserve_ms) if callable(writer) else self.backend.cas(current,new,runtime_sha)
 
     def _current(self, reserve_ms):
         _need(type(reserve_ms) is int and 0 <= reserve_ms <= MAX_IO_RESERVE_MS,"INVALID_IO_RESERVE")
         _need(not self.dead,"FENCE_DEAD")
         now=self.clock();mono=self.monotonic()
         _need(_ts(now) and type(mono) is int and self.heads.lease.issued_ms<=now
-              and now+reserve_ms<self.heads.lease.expires_ms and mono+reserve_ms<self.local_deadline,
+              and now+reserve_ms<self.heads.lease.expires_ms and mono+reserve_ms<self._effective_deadline(),
               "FENCE_EXPIRED_OR_CLOCK_REVERSED")
-        actual=self.backend.read();actual.validate()
+        actual=self._read_owned();actual.validate()
         _need(actual==self.heads,"FENCE_REF_CHANGED")
         # Check again after the remote read: the budget did not stop during I/O.
         after=self.clock();later=self.monotonic()
         _need(_ts(after) and after>=now and type(later) is int and later>=mono and
-              after+reserve_ms<self.heads.lease.expires_ms and later+reserve_ms<self.local_deadline,
+              after+reserve_ms<self.heads.lease.expires_ms and later+reserve_ms<self._effective_deadline(),
               "FENCE_EXPIRED_AFTER_CHECK")
         return actual
 
@@ -215,10 +254,11 @@ class Fence:
                             runtime_sha=new_runtime_sha,last_transition_id=transition_id)
                 # Backend must atomically CAS BOTH refs, never commit the
                 # runtime first and update the fence later.
-                actual=self.backend.cas(current,new,new_runtime_sha)
+                actual=self._cas_owned(current,new,new_runtime_sha,reserve_ms)
                 _need(isinstance(actual,Heads),"ATOMIC_CAS_LOST")
                 actual.validate()
-                _need(actual.lease==new and actual.lease_sha!=current.lease_sha and self.backend.read()==actual,"ATOMIC_CAS_UNEXPECTED")
+                _need(actual.lease==new and actual.lease_sha!=current.lease_sha and self._read_owned()==actual,"ATOMIC_CAS_UNEXPECTED")
+                _need(self.remaining_io_ms()>reserve_ms,'FENCE_ACK_AFTER_DEADLINE')
                 self.heads=actual
                 return actual
             except Exception:
@@ -246,19 +286,21 @@ class Fence:
                 self._current(reserve_ms)
                 now=self.clock();mono=self.monotonic()
                 _need(_ts(issued) and issued>old.issued_ms and now>=issued and mono>=begin,'RENEW_CLOCK_UNVERIFIED')
+                if self.hard_deadline is not None:
+                    _need(begin+ttl_ms<=self.hard_deadline,'RENEW_EXTENDS_JOB_DEADLINE')
                 deadline=begin+ttl_ms;expires=issued+ttl_ms
                 _need(deadline>self.local_deadline and expires>old.expires_ms and
                     mono+reserve_ms<deadline and now+reserve_ms<expires,'RENEW_NO_EXTENSION')
                 new=replace(old,generation=old.generation+1,issued_ms=issued,expires_ms=expires)
-                actual=self.backend.cas(current,new,current.runtime_sha)
+                actual=self._cas_owned(current,new,current.runtime_sha,reserve_ms)
                 _need(isinstance(actual,Heads),'RENEW_ATOMIC_CAS_LOST')
                 actual.validate()
                 _need(actual.lease==new and actual.runtime_sha==current.runtime_sha and
-                    actual.lease_sha!=current.lease_sha and self.backend.read()==actual,'RENEW_READBACK_MISMATCH')
+                    actual.lease_sha!=current.lease_sha and self._read_owned()==actual,'RENEW_READBACK_MISMATCH')
                 # A lost/delayed acknowledgement cannot revive the old local
                 # owner. Future takeover still observes this durable extension.
                 ack_mono=self.monotonic();ack_wall=self.clock()
-                _need(ack_mono>=mono and ack_wall>=now and ack_mono+reserve_ms<min(deadline,self.local_deadline)
+                _need(ack_mono>=mono and ack_wall>=now and ack_mono+reserve_ms<min(deadline,self._effective_deadline())
                     and ack_wall+reserve_ms<min(expires,old.expires_ms),'RENEW_ACK_AFTER_OLD_DEADLINE')
                 self.heads=actual;self.local_deadline=deadline
                 return actual
@@ -285,7 +327,8 @@ class Fence:
                 actual=self.backend.cas(current,new,current.runtime_sha)
                 _need(isinstance(actual,Heads),"RELEASE_CAS_LOST")
                 actual.validate()
-                _need(actual.lease==new and actual.lease_sha!=current.lease_sha and self.backend.read()==actual,"RELEASE_CAS_UNEXPECTED")
+                _need(actual.lease==new and actual.lease_sha!=current.lease_sha and self._read_owned()==actual,"RELEASE_CAS_UNEXPECTED")
+                _need(self.remaining_io_ms()>reserve_ms,'FENCE_RELEASE_ACK_AFTER_DEADLINE')
                 return actual
             finally:
                 # A released/ambiguous process may never fetch or persist again.

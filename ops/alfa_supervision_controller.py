@@ -254,12 +254,13 @@ class OwnerLoop:
             and type(lease_ttl_ms) is int and 0<lease_ttl_ms<=MAX_LEASE_MS
             and type(renew_margin_ms) is int and controller.reserve<renew_margin_ms<lease_ttl_ms,
             'OWNER_LOOP_DEADLINE')
+        controller.fence.bind_hard_deadline(hard_stop_mono_ms)
         self.controller=controller;self.hard_stop=hard_stop_mono_ms;self.lease_ttl=lease_ttl_ms
         self.renew_margin=renew_margin_ms;self.attempt_status=attempt_status
 
     def _remaining(self):
         f=self.controller.fence
-        return min(f.local_deadline-f.monotonic(),f.heads.lease.expires_ms-f.clock())
+        return f.remaining_io_ms()
 
     def advance(self,*,fixture_events=None,pb_source=None,pb_receipts=None,full_market=None):
         c=self.controller;f=c.fence

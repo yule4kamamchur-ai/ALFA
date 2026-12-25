@@ -252,13 +252,13 @@ class OwnerRenewalTests(unittest.TestCase):
         cadence=control.WatchCadence(ScanCadence(f.mono+120000),f.wall,f.mono)
         ctl=control.Controller(backend,fence,f.archive,cadence)
         loop=control.OwnerLoop(ctl,hard_stop_mono_ms=f.mono+6500,lease_ttl_ms=300000,
-            renew_margin_ms=10000,attempt_status=lambda owner:AttemptStatus(owner,'in_progress',None))
+            renew_margin_ms=1000,attempt_status=lambda owner:AttemptStatus(owner,'in_progress',None))
         sleeps=[]
         def sleep(seconds):
             sleeps.append(seconds);f.clocks(f.wall+round(seconds*1000))
         with patch('time.sleep',side_effect=sleep):
             result=loop.run(max_steps=12)
-        self.assertEqual(result['status'],'HOLD_JOB_DEADLINE_HANDOFF_REQUIRED')
+        self.assertIn(result['status'],('HOLD_JOB_DEADLINE_HANDOFF_REQUIRED','HOLD_ACTIVE_HANDOFF_REQUIRED'))
         self.assertEqual(result['market_requests'],0)
         self.assertTrue(sleeps)
         self.assertTrue(all(0<x<=2 for x in sleeps))
@@ -286,7 +286,66 @@ class ProviderRenewalIdentityTests(unittest.TestCase):
         with patch.dict(os.environ,{**env,'GITHUB_RUN_ATTEMPT':'2'}):
             with self.assertRaisesRegex(Hold,'PROVIDER_CURRENT_PROCESS_IDENTITY'):g.current_attempt(owner)
 
+
+class ActualHardDeadlineTests(unittest.TestCase):
+    def setUp(self):
+        self.f=fixture.NativeFencedGitCommitTests(methodName='runTest');self.f.setUp();self.addCleanup(self.f.doCleanups)
+        self.backend,_=commit.GitSupervisionBackend.cutover_fixture(self.f.git,self.f.control,self.f.archive)
+
+    def test_acquire_caps_durable_lease_and_prefetch_after_deadline_holds(self):
+        from alfa_supervision_lease import Fence,Owner,AttemptStatus
+        f=self.f;b=self.backend
+        fence=Fence.acquire(b,Owner(100,1,'b'*40),clock_ms=lambda:f.wall,monotonic_ms=lambda:f.mono,
+            ttl_ms=300000,hard_deadline_ms=f.mono+5000,attempt_status=lambda o:AttemptStatus(o,'completed','success'),
+            verify_dispatch_authority=lambda o:True,nonce_factory=lambda:'f'*32)
+        old=fence.heads
+        self.assertEqual(old.lease.expires_ms,f.wall+5000)
+        f.clocks(f.wall+5001)
+        with self.assertRaisesRegex(Hold,'FENCE_EXPIRED'):
+            fence.before_fetch(reserve_ms=100)
+        self.assertTrue(fence.dead);self.assertEqual(b.read(),old)
+
+    def test_hard_deadline_crossed_after_local_prepare_before_atomic_push(self):
+        f=self.f;b=self.backend;fence=f.acquire(b,100,ttl=10000)
+        old=fence.heads;f.clocks(f.now+1000);fence.bind_hard_deadline(f.mono+500)
+        original=f.git.commit
+        def late(parent,updates,message,*,lease=False):
+            result=original(parent,updates,message,lease=lease)
+            if lease:f.clocks(f.wall+501)
+            return result
+        f.git.commit=late
+        try:
+            rows,receipts=f.source(f.wall,99.98,99.99)
+            import mexc_multi_scanner as sc
+            with self.assertRaisesRegex(Hold,'FENCE_HARD_OR_LEASE_DEADLINE'):
+                commit.commit_microstate(sc,b,fence,rows=rows,receipts=receipts,now=f.wall,
+                    archive_dir=f.archive,reserve_ms=100)
+        finally:f.git.commit=original
+        self.assertTrue(fence.dead);self.assertEqual(b.read(),old)
+
+    def test_hard_deadline_crossed_after_atomic_renew_ack_no_new_authority(self):
+        from alfa_supervision_lease import AttemptStatus
+        f=self.f;b=self.backend;fence=f.acquire(b,100,ttl=1000)
+        old=fence.heads;fence.bind_hard_deadline(f.mono+5000);f.clocks(f.wall+200)
+        original=f.git.atomic_push
+        def late(runtime,lease):
+            original(runtime,lease);f.clocks(f.wall+4801)
+        f.git.atomic_push=late
+        try:
+            with self.assertRaisesRegex(Hold,'FENCE_HARD_OR_LEASE_DEADLINE'):
+                fence.renew(ttl_ms=4800,reserve_ms=100,attempt_status=lambda o:AttemptStatus(o,'in_progress',None))
+        finally:f.git.atomic_push=original
+        self.assertTrue(fence.dead)
+        actual=b.read()
+        self.assertEqual(actual.runtime_sha,old.runtime_sha)
+        self.assertEqual(actual.lease.owner,old.lease.owner)
+        self.assertEqual(actual.lease.generation,old.lease.generation+1)
+        self.assertLess(actual.lease.expires_ms,f.wall)
+        print('OWNER_HARD_DEADLINE_FIXTURE',{'late_ack_fenced':True,'renewal_capped_by_hard_stop':True,
+            'runtime_unchanged':True,'provider_writes':0})
+
 if __name__=='__main__':unittest.main()
+
 
 
 

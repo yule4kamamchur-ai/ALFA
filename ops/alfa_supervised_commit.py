@@ -9,6 +9,7 @@ protected-ref/old-workflow drain/controller authority proof -- not an env flag.
 """
 from __future__ import annotations
 from dataclasses import asdict
+from contextvars import ContextVar
 from hashlib import sha256
 import json
 import os
@@ -28,6 +29,7 @@ RUNTIME_REF='refs/heads/alfa-runtime'
 LEASE_REF='refs/heads/alfa-supervision-lease'
 VERSION='ALFA_FENCED_GENERATION_V1'
 _DISPOSABLE_AUTH=object()
+_IO_BUDGET=ContextVar('ALFA_DISPOSABLE_GIT_IO_BUDGET',default=None)
 HEX40=re.compile(r'[a-f0-9]{40}\Z')
 HEX64=re.compile(r'[a-f0-9]{64}\Z')
 
@@ -98,8 +100,13 @@ class GitObjects:
         return self._raw(*args,input=input,env=env,ok=ok)
 
     def _raw(self,*args,input=None,env=None,ok=True):
-        p=subprocess.run(['git','-C',str(self.repo),*args],input=input,stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,env={**self.env,**(env or {})},timeout=20)
+        budget=_IO_BUDGET.get()
+        timeout=20.0 if budget is None else min(20.0,budget()/1000.0)
+        _need(timeout>0,'GIT_IO_DEADLINE_EXPIRED')
+        try:
+            p=subprocess.run(['git','-C',str(self.repo),*args],input=input,stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,env={**self.env,**(env or {})},timeout=timeout)
+        except subprocess.TimeoutExpired as exc:raise Hold('GIT_IO_DEADLINE_AMBIGUOUS') from exc
         if ok:
             _need(p.returncode==0,'GIT_OPERATION_FAILED_'+args[0].upper().replace('-','_'))
             return p.stdout
@@ -338,7 +345,20 @@ class GitSupervisionBackend:
         _need(marker['transition']['id']==lease.last_transition_id,'LEASE_TRANSITION_UNBOUND')
         return heads
 
-    def cas(self,expected,next_lease,new_runtime_sha):
+    def read_owned(self,io_budget):
+        token=_IO_BUDGET.set(io_budget)
+        try:return self.read()
+        finally:_IO_BUDGET.reset(token)
+
+    def cas_owned(self,expected,next_lease,new_runtime_sha,io_budget,reserve_ms):
+        token=_IO_BUDGET.set(io_budget)
+        try:
+            _need(io_budget()>reserve_ms,'FENCE_CAS_IO_BUDGET')
+            return self.cas(expected,next_lease,new_runtime_sha,
+                before_atomic=lambda:_need(io_budget()>reserve_ms,'FENCE_PRE_ATOMIC_IO_BUDGET'))
+        finally:_IO_BUDGET.reset(token)
+
+    def cas(self,expected,next_lease,new_runtime_sha,*,before_atomic=None):
         expected.validate();next_lease.validate()
         if next_lease.owner is not None:
             _need(next_lease.owner.attempt==1 and next_lease.owner.build_sha==self.control['approved_build'],'OWNER_BUILD_OR_ATTEMPT_MISMATCH')
@@ -365,11 +385,17 @@ class GitSupervisionBackend:
             _need(self.git.parent(new_runtime_sha)==expected.runtime_sha,'RUNTIME_NOT_DIRECT_CHILD')
         lease_sha=self.git.commit(expected.lease_sha,{LEASE_FILE:_json_bytes(_lease_value(next_lease))},
             'ALFA fenced supervision lease fixture',lease=True)
+        if before_atomic is not None:before_atomic()
         self.git.atomic_push(new_runtime_sha,lease_sha)
         out=self.read();_need(out==Heads(lease_sha,new_runtime_sha,next_lease),'CAS_READBACK_MISMATCH')
         return out
 
     def recover_archive_owned(self,fence,archive_dir):
+        token=_IO_BUDGET.set(fence.remaining_io_ms)
+        try:return self._recover_archive_owned(fence,archive_dir)
+        finally:_IO_BUDGET.reset(token)
+
+    def _recover_archive_owned(self,fence,archive_dir):
         """Recover exact immutable archive chunks after a lost full-commit ACK."""
         _need(type(fence) is Fence and fence.backend is self and not fence.dead,'WRITER_FENCE_REQUIRED')
         actual=self.read();_need(actual==fence.heads,'RESTORE_FENCE_MOVED')
@@ -393,6 +419,11 @@ class GitSupervisionBackend:
         _archive_matches(self.git,paths,archive)
 
     def restore_owned(self,fence,archive_dir):
+        token=_IO_BUDGET.set(fence.remaining_io_ms)
+        try:return self._restore_owned(fence,archive_dir)
+        finally:_IO_BUDGET.reset(token)
+
+    def _restore_owned(self,fence,archive_dir):
         _need(type(fence) is Fence and fence.backend is self and not fence.dead and fence.heads.lease.owner is not None
             and fence.heads.lease.owner.attempt==1 and fence.heads.lease.owner.build_sha==self.control['approved_build'],'WRITER_FENCE_REQUIRED')
         actual=self.read();_need(actual==fence.heads,'RESTORE_FENCE_MOVED')
