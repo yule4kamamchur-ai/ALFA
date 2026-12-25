@@ -4,6 +4,7 @@ Targets are observed price zones; historical analogues do not grant admission.
 from __future__ import annotations
 import math
 import alfa_alt_target_receipt_provenance as alt_receipts
+import alfa_primary_alt_horizon as horizon_diag
 from statistics import median
 from mexc_direction import closed_prefix, contiguous, scale
 from mexc_geometry import directional_round
@@ -15,7 +16,7 @@ HORIZONS=(15,60,240,1080)
 def complete(rows,step,now):
     return [b for b in closed_prefix(rows or [],step,now) if all(math.isfinite(x) for x in (b.open,b.high,b.low,b.close)) and 0<b.low<=min(b.open,b.close)<=max(b.open,b.close)<=b.high]
 
-def zones(c,series,now,smc_zones=(),*,capture_alt=False):
+def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None):
     """Confirmed multi-scale pivots. Use nearest edge, merge redundant levels.
     Prior penetrations weaken a level; the confirmed pivot remains a possible barrier.
     Reject targets passed after the current signal, not all earlier crossings.
@@ -35,6 +36,7 @@ def zones(c,series,now,smc_zones=(),*,capture_alt=False):
             # Historical crossings do not erase a price level after price returns behind it.
             crossed=any(s*((x.high if s==1 else x.low)-p)>tick for x in r[i+depth+1:])
             raw=(s*(p-e),step,not crossed);levels.append(raw)
+            horizon_diag.source_raw(_source_trace,raw,'SWING',step)
             if capture_alt and step in (900000,3600000):sources[id(raw)]=dict(step=step,center_ts=b.ts,native_level=p,distance=raw[0],confirmed_ms=b.ts+step*(depth+1))
             alt_receipts.pivot(c,raw,step,p,b.ts+step*(depth+1),around+r[i+depth+1:]+(r[-15:] if step==300000 else []))
     for zone in smc_zones:
@@ -43,6 +45,7 @@ def zones(c,series,now,smc_zones=(),*,capture_alt=False):
         p=zone["low"] if s==1 else zone["high"]
         if s*(p-e)>tick:
             raw=(s*(p-e),zone["step"],not zone["touches"]);levels.append(raw)
+            horizon_diag.source_raw(_source_trace,raw,"OPPOSING_ZONE",zone["step"])
             alt_receipts.zone_level(c,raw,zone)
     tol=max(2*tick,.12*d);out=[]
     for raw in sorted(levels):
@@ -51,10 +54,12 @@ def zones(c,series,now,smc_zones=(),*,capture_alt=False):
             out[-1]['strength']=max(out[-1]['strength'],step);out[-1]['touches']+=1;out[-1]['untouched']=out[-1]['untouched'] or untouched
             if capture_alt and '_primary_alt_source' not in out[-1] and id(raw) in sources and distance==out[-1]['distance']:
                 out[-1]['_primary_alt_source']=sources[id(raw)]
+            horizon_diag.source_merge(_source_trace,out[-1],raw,new=False,exact=distance==out[-1]['distance'])
         else:
             out.append(dict(distance=distance,strength=step,touches=1,untouched=untouched))
             alt_receipts.representative(out[-1],raw)
             if capture_alt and id(raw) in sources:out[-1]['_primary_alt_source']=sources[id(raw)]
+            horizon_diag.source_merge(_source_trace,out[-1],raw,new=True,exact=True)
     return out
 
 
@@ -64,7 +69,8 @@ def levels(c,series,now,smc_zones=(),*,capture_alt=False):
     """
     if capture_alt and '_primary_alt_source' in c:c={k:v for k,v in c.items() if k!='_primary_alt_source'}
     s,e,tick,d=int(c['side']),float(c['entry']),float(c['tick']),float(c['risk'])
-    z=zones(c,series,now,smc_zones,capture_alt=True) if capture_alt else zones(c,series,now,smc_zones);tol=max(2*tick,.12*d)
+    trace=horizon_diag.source_trace(now) if capture_alt else None
+    z=zones(c,series,now,smc_zones,capture_alt=True,_source_trace=trace) if capture_alt else zones(c,series,now,smc_zones);tol=max(2*tick,.12*d)
     def info(tp):
         dist=s*(tp-e);between=[x for x in z if x['distance']+tol<dist]
         return dict(barriers=len(between),barrier_levels=[e+s*x['distance'] for x in between],barrier_strength=sum((1 if x['strength']<=900000 else 2 if x['strength']<=3600000 else 3)*(1 if x['untouched'] else .5) for x in between))
@@ -81,6 +87,7 @@ def levels(c,series,now,smc_zones=(),*,capture_alt=False):
         out.append({**c,'tp':tp,'target_kind':'V1684_CONFIRMED_ZONE',**({'v1686_target_zone':kind} if kind else {}),**{'v1684_'+k:v for k,v in info(tp).items()}})
         alt_receipts.target_level(out[-1],x)
         if capture_alt and '_primary_alt_source' in x:out[-1]['_primary_alt_source']=x['_primary_alt_source']
+        horizon_diag.source_target(trace,x,out[-1],now)
     # Measured move from a real, closed pre-break range. Projection, not an
     # observed resistance level. Never increase the projection to meet $7.
     trig=c.get('v1688_trigger')
