@@ -24,8 +24,12 @@ def filter_pool(candidates,frames,now,*,active):
                 checked=0,passed=0,blocked_conflict=0,blocked_unknown=0,
                 symbols={},automatic_promotion=False)
     import atlas_intraday as pilot
-    exclusive=pilot._SCOPE.get() is not None
-    if not active and not exclusive:return list(candidates),{},report
+    scope=pilot._SCOPE.get()
+    scoped=scope is not None
+    coexist=(scoped and scope.get('coexistence') is True and
+             scope.get('nominal_ms')==now and pilot.coexistence_window(now))
+    exclusive=scoped and not coexist
+    if not active and not scoped:return list(candidates),{},report
     kept=[];blocked={};by=defaultdict(Counter)
     for c in candidates:
         report['checked']+=1
@@ -34,6 +38,11 @@ def filter_pool(candidates,frames,now,*,active):
         if exclusive and (not active or not pilot.verified(c,now)):
             blocked[id(c)]='LEGACY_SHADOW_ONLY'
             report['legacy_excluded']=report.get('legacy_excluded',0)+1
+            continue
+        if coexist and (not active or (pilot.looks_adaptive(c) and not pilot.verified(c,now))
+                        or (not pilot.looks_adaptive(c) and not pilot.legacy_allowed(c))):
+            blocked[id(c)]='ATLAS_COEXISTENCE_ROUTE_BLOCKED'
+            report['blocked_conflict']+=1;by[sym]['blocked_conflict']+=1
             continue
         reason=UNAVAILABLE
         try:
