@@ -224,6 +224,9 @@ class CycleAudit:
         if self.target_origins is not None and result.get('alt_origin_audit',{}).get('status')=='OBSERVED':
             result['alt_origin_audit']['base_source_missing_provenance']=horizon_diag.source_missing_report(
                 self.targets,self.target_origins,self.target_horizons,origin_reasons,self.now)
+            if horizon_diag.opposing_zone_enabled():
+                result['alt_origin_audit']['atlas_source_offers']=horizon_diag.source_offer_report(
+                    self.targets,self.target_horizons,origin_reasons,self.now)
         if unavailable_counts:
             result['funded_admission_unavailable'] = {order: dict(counts) for order, counts in unavailable_counts.items()}
         if self.market_diagnostics_requested:

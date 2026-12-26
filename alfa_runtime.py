@@ -224,7 +224,25 @@ def _reconcile_closures(root: Path, state: dict) -> None:
                            'source': 'ALFA_PAPER', **{k: row[k] for k in fields if k in row}})
 
 
-def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_public_market) -> dict:
+def _market_session():
+    from alfa_public_market_session import MarketSession
+    def set_next(value):
+        global _next_request
+        _next_request = value
+    return MarketSession(_market_url, _REQUEST_LOCK, lambda: _next_request, set_next)
+
+
+def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_public_market,
+            keep_alive=False, jit_depth=False, opposing_zone=False) -> dict:
+    # Strict Python boolean opt-in, no new environment switch or workflow
+    # activation. Custom/initial bootstrap runs never select the experimental path.
+    experimental = keep_alive is True or jit_depth is True or opposing_zone is True
+    if experimental and (bootstrap or run is not None):
+        raise ValueError('ALFA experimental market mode requires ordinary PAPER')
+    if jit_depth is True and keep_alive is not True:
+        raise ValueError('ALFA JIT requires the same cycle shared market transport/cooldown')
+    if keep_alive is True and fetcher is not fetch_public_market:
+        raise ValueError('ALFA keep-alive requires the native public market fetcher')
     if root.is_symlink() or root.name != '.alfa-state':
         raise ValueError('Use only an independent .alfa-state directory')
     root.mkdir(mode=0o700, exist_ok=True)
@@ -239,6 +257,8 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
             raise ValueError('ALFA snapshot directory must be owned')
         snapshots.mkdir(mode=0o700, exist_ok=True)
         previous = _current(root, identity)
+        if experimental and previous is None:
+            raise ValueError('ALFA experimental market mode requires existing PAPER')
         if previous is None and not allow_initial_bootstrap(root, snapshots, bootstrap):
             raise ValueError('Missing committed ALFA snapshot. Restore it; do not reset ALFA.')
         if previous is not None:
@@ -268,8 +288,26 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
                         os.environ['ALFA_OWNER_SESSION_RESET_V2_INTERNAL']=RESET_ID_V2
                 elif previous is not None and identity.get('instance') == RESET_INSTANCE and book.get(KEY) is None:
                     os.environ['ALFA_OWNER_SESSION_RESET']='true'
+                if experimental and any(os.getenv(k) not in (None, '', 'false') for k in (
+                        'ALFA_OWNER_SESSION_RESET', 'ALFA_OWNER_SESSION_RESET_V2_INTERNAL',
+                        'ALFA_NATIVE_DNA_AB_SOURCE_CAPTURE', 'ALFA_PAPER_TARGET10',
+                        'ALFA_STAGED_CAPTURE', 'ALFA_CANDIDATE_AUTO_CAPTURE',
+                        'ALFA_CANDIDATE_ONLY_CAPTURE','ALFA_AUDITED_NEW_SEGMENT_CAPTURE',
+                        'ALFA_STAGED_MARKET_RECEIPTS_CAPTURE','ALFA_STAGED_DEPTH_RECEIPTS_CAPTURE',
+                        'ALFA_NATIVE_DNA_V2_REQUESTED','ALFA_NATIVE_DNA_V2_SUCCESSOR_REQUESTED')) or experimental and os.getenv('ALFA_SHADOW_PREPARE')=='success':
+                    raise ValueError('ALFA experimental market mode incompatible with reset/replay')
                 from mexc_multi_scanner import run_cycle as run
-            run(stage / STATE, stage / MEMORY, notify=False, fetcher=fetcher, manual_requests=())
+            extra = {'jit_depth': True} if jit_depth is True else {}
+            if opposing_zone is True:extra['opposing_zone']=True
+            if keep_alive is True:
+                with _market_session() as session:
+                    try:
+                        run(stage / STATE, stage / MEMORY, notify=False, fetcher=session, manual_requests=(), **extra)
+                    finally:
+                        report=session.report()
+                        print("ATLAS_MARKET_TRANSPORT "+json.dumps({k:v for k,v in report.items() if k!='rows'},separators=(',',':')),flush=True)
+            else:
+                run(stage / STATE, stage / MEMORY, notify=False, fetcher=fetcher, manual_requests=(), **extra)
             state = _json(stage / STATE)
             memory = stage / MEMORY
             if not memory.is_file() or memory.is_symlink():
@@ -334,6 +372,34 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
                 pending_link.unlink(missing_ok=True)
 
 
+def _ordinary_atlas_cli(root, bootstrap, *, shadow=False):
+    """Explicit invocation only from ordinary, protected persisted main scan.
+    The workflow is the activation authority, not an inherited env variable.
+    """
+    expected = Path(os.getenv('RUNNER_TEMP','/nonexistent'))/'alfa-private'/'.alfa-state'
+    if (bootstrap or shadow or root.absolute()!=expected.absolute()
+            or os.getenv('ALFA_ATLAS_NATIVE_ALLOWED')!='true'
+            or os.getenv('GITHUB_ACTIONS')!='true'
+            or os.getenv('GITHUB_REPOSITORY')!='yule4kamamchur-ai/ALFA'
+            or os.getenv('GITHUB_REPOSITORY_ID')!='1503999681'
+            or os.getenv('GITHUB_REF')!='refs/heads/main'
+            or os.getenv('GITHUB_REF_PROTECTED')!='true'
+            or os.getenv('GITHUB_EVENT_NAME')!='workflow_dispatch'
+            or os.getenv('GITHUB_RUN_ATTEMPT')!='1'
+            or os.getenv('ALFA_NEW_LEDGER')!='false'
+            or os.getenv('ALFA_NATIVE_DNA_AB_SOURCE_CAPTURE')!='false'
+            or not re.fullmatch('[0-9a-f]{40}',os.getenv('ALFA_RESET_PRIOR_RUNTIME_SHA',''))
+            or os.getenv('ALFA_PRIMARY_DEPTH_LAST')!='true'
+            or os.getenv('ALFA_SHADOW_PREPARE')=='success'
+            or any(os.getenv(k) not in (None,'','false') for k in (
+                'ALFA_OWNER_SESSION_RESET_V2_APPROVED','ALFA_CANDIDATE_ONLY_REQUESTED',
+                'ALFA_CANDIDATE_ONLY_CAPTURE','ALFA_CANDIDATE_AUTO_CAPTURE','ALFA_AUDITED_NEW_SEGMENT_CAPTURE',
+                'ALFA_STAGED_CAPTURE','ALFA_STAGED_MARKET_RECEIPTS_CAPTURE','ALFA_STAGED_DEPTH_RECEIPTS_CAPTURE',
+                'ALFA_NATIVE_DNA_V2_REQUESTED','ALFA_NATIVE_DNA_V2_SUCCESSOR_REQUESTED'))):
+        raise ValueError('Atlas native release requires ordinary protected persisted PAPER')
+    return {'keep_alive':True,'jit_depth':True,'opposing_zone':True}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description='ALFA: independent PAPER-only market cycle')
     parser.add_argument('--bootstrap', action='store_true',
@@ -342,10 +408,12 @@ def main() -> int:
                         help='Independent local ALFA state directory; basename must be .alfa-state')
     parser.add_argument('--shadow-dir', type=Path, help='Existing owner-only private Shadow directory, local host only')
     parser.add_argument('--init-shadow', action='store_true', help='Explicitly initialize NEW private A/B/C books; no primary scan')
+    parser.add_argument('--atlas-native',action='store_true',help='Exact protected ordinary persisted PAPER release only')
     args = parser.parse_args()
     os.umask(0o077)
     logging.basicConfig(level=logging.WARNING)
     try:
+        opts=_ordinary_atlas_cli(args.state_dir,args.bootstrap,shadow=bool(args.shadow_dir or args.init_shadow)) if args.atlas_native else {}
         if args.init_shadow:
             if not args.shadow_dir:raise ValueError('--init-shadow needs --shadow-dir')
             from alfa_target10_shadow import initialize
@@ -357,7 +425,7 @@ def main() -> int:
             state,receipt=run_shadow_cycle(args.state_dir.absolute(),args.shadow_dir,bootstrap=args.bootstrap)
             print('ALFA private Shadow: '+receipt['status'],flush=True)
         else:
-            state = run_one(args.state_dir.absolute(), bootstrap=args.bootstrap)
+            state = run_one(args.state_dir.absolute(), bootstrap=args.bootstrap, **opts)
     except (OSError, ValueError) as exc:
         print(f'ALFA PAPER cycle failed: {exc}', flush=True)
         return 2
