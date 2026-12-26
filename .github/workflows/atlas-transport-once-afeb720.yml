@@ -1,0 +1,41 @@
+name: Atlas read-only transport observation afeb720
+on:
+  push:
+    branches: ['bench/atlas-transport-once-afeb720-20261226']
+    paths:
+      - 'atlas_transport_once_afeb720.py'
+      - '.github/workflows/atlas-transport-once-afeb720.yml'
+permissions:
+  contents: read
+jobs:
+  one_shot:
+    if: >-
+      github.repository == 'yule4kamamchur-ai/ALFA' &&
+      github.repository_id == '1503999681' &&
+      github.event.repository.private == false &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/bench/atlas-transport-once-afeb720-20261226' &&
+      github.event.before == 'afeb720a5f93bc34fab206e1c4162d3b78e41639' &&
+      github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact disposable parent and observed files
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = afeb720a5f93bc34fab206e1c4162d3b78e41639
+          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort | tr '\n' ' ')" = '.github/workflows/atlas-transport-once-afeb720.yml atlas_transport_once_afeb720.py '
+          test "$(sha256sum alfa_public_market_session.py | cut -d' ' -f1)" = 2e8be29643deabcca317d02e678fe0d1bd72fa7563df3b2e3eaa35affe26c1fc
+          python3 -c 'import sys; assert sys.version_info[:2]==(3,12)'
+      - name: Observe bounded public MEXC transport, no scanner or ledger
+        shell: bash
+        run: |
+          set -euo pipefail
+          env -u GH_TOKEN -u GITHUB_TOKEN -u GITHUB_PAT -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u GITHUB_ENV -u GITHUB_OUTPUT -u GITHUB_STEP_SUMMARY timeout --signal=KILL 12s python3 -B atlas_transport_once_afeb720.py
