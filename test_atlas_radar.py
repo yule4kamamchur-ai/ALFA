@@ -76,3 +76,41 @@ class Radar(unittest.TestCase):
         report = observe({}, {}, [r], {}, flow, [r], NOW)
         self.assertEqual(report['inputs']['A']['bbo'],'BBO_MOVED')
         self.assertEqual(original,(r,flow))
+
+
+class PrimaryScheduling(unittest.TestCase):
+    def test_control_first_with_identical_transaction(self):
+        import os
+        import time
+        from unittest.mock import patch
+        import alfa_runtime
+        import mexc_multi_scanner as sc
+        import mexc_parallel_v164 as parallel
+        import mexc_profit_v168 as primary
+        from test_alfa_runtime import fixture
+        observations = []
+        native = primary.transfer_rows
+
+        def capture(books,ledger):
+            observations.append(set(books))
+            return native(books,ledger)
+
+        with patch.dict(os.environ), patch.object(time,'time',return_value=NOW/1000), \
+                patch.object(time,'time_ns',return_value=NOW*1000000), \
+                patch.object(primary,'transfer_rows',capture):
+            alfa_runtime._paper_environment()
+            state = sc.run_scan(fetcher=fixture,now_ms=NOW,primary_profit=True)
+            inputs = state.pop('_v164_inputs')
+            flow = state.pop('_v164_flow')
+            def cycle(allow):
+                book = {}
+                result = parallel.update(sc,book,deepcopy(state),deepcopy(inputs),deepcopy(flow),
+                                         primary_profit=True,allow_new_primary=allow,
+                                         opposing_zone=True,jit_depth_fetcher=fixture)
+                self.assertNotIn('error',result['accounts'][primary.PROFILE])
+                return result,book
+            ordinary = cycle(None)
+            priority = cycle(True)
+            self.assertEqual(priority,ordinary)
+            self.assertEqual(observations[1],{'ST_M15_CONTROL'})
+            self.assertGreater(len(observations[0]),1)

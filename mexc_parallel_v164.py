@@ -87,7 +87,59 @@ def update(sc,root,state,inputs,flow,allow_new=True,legacy_ledger=(),primary_pro
     risk5_on=new_on and os.getenv('BZU_V165_RISK5_PAPER','false').lower() in ('true','1','yes')
     st_on=allow_new and os.getenv('BZU_V166_PAPER','false').lower() in ('true','1','yes')
     profiles=(*PROFILES,*(p for p in v165.LIVE_PROFILES if (risk5_on if p.startswith('EQ5') else new_on) or p in books),*(p for p in v166.PROFILES if st_on or p in books))
+    # Only ST_M15_CONTROL supplies current-cycle transfer rows to V168.
+    # All other accounts remain on this same frozen feed and finish before commit.
+    def primary_step():
+        # v16.8: distinct account; existing controls and main account remain unchanged.
+        import mexc_profit_v168 as v168
+        primary_allow = allow_new if allow_new_primary is None else bool(allow_new_primary)
+        v168_on=(primary_allow and os.getenv("BZU_V168_PAPER","true").lower() in ("true","1","yes")) if primary_profit else allow_new and v168.enabled()
+        if primary_profit or v168_on or v168.PROFILE in books:
+            try:
+                prior_primary=books.get(v168.PROFILE,{})
+                book=deepcopy(prior_primary)
+                transfers=v168.transfer_rows(books,legacy_ledger)
+                # Exact native source, before primary decisions, bounded ephemeral
+                # capture only. The prior native object remains unchanged; its
+                # digest is taken after decisions, not on the hot depth path.
+                ab_source=None
+                try:
+                    if primary_profit:
+                        from alfa_native_dna_ab_source import before as ab_source_before, finish as ab_source_finish
+                        ab_source=ab_source_before(state,inputs,flow,transfers,v168_on,manual_requests)
+                except Exception:pass
+                import atlas_intraday
+                ordinary = (primary_profit and v168_on and ab_source is None and not manual_requests
+                            and opposing_zone is True and jit_depth_fetcher is not None)
+                summary=atlas_intraday.run(v168.update,ordinary,sc,book,state,inputs,transfers,allow_new=v168_on,flow=flow,
+                    passive_diagnostics=ordinary,
+                    **({"manual_requests":manual_requests} if primary_profit and manual_requests else {}),
+                    **({"jit_depth_fetcher":jit_depth_fetcher} if primary_profit and v168_on and ab_source is None and not manual_requests and jit_depth_fetcher is not None else {}),
+                    **({"jit_deals_refresh":True} if ordinary and jit_deals_refresh is True else {}),
+                    **({"opposing_zone":True} if primary_profit and v168_on and ab_source is None and not manual_requests and opposing_zone is True else {}))
+                if ab_source is not None:
+                    try:ab_source_finish(ab_source,prior_primary,summary)
+                    except Exception:pass
+                import json
+                json.dumps(book,allow_nan=False);json.dumps(summary,allow_nan=False)
+                books[v168.PROFILE]=book;result[v168.PROFILE]=summary
+                if primary_profit and (summary.get('intraday_pilot') or {}).get('enabled') is True:
+                    import atlas_comparison
+                    atlas_comparison.compare(root,sc,state,inputs,flow,book,summary)
+            except Exception as exc:
+                logging.exception('v16.8 independent PAPER failed')
+                result[v168.PROFILE]={'mode':'ERROR','error':type(exc).__name__,'previous':books.get(v168.PROFILE,{}).get('last_summary')}
+
+    priority = (primary_profit and allow_new_primary is True and not manual_requests
+                and opposing_zone is True and jit_depth_fetcher is not None)
+    if priority:
+        control = 'ST_M15_CONTROL'
+        profiles = (*(p for p in profiles if p == control), None,
+                    *(p for p in profiles if p != control))
     for profile in profiles:
+        if profile is None:
+            primary_step()
+            continue
         is_st=profile in v166.PROFILES
         is_new=profile in v165.CONFIGS or is_st
         profile_allow=st_on if is_st else allow_new and (not is_new or (risk5_on if profile.startswith('EQ5') else new_on))
@@ -179,43 +231,6 @@ def update(sc,root,state,inputs,flow,allow_new=True,legacy_ledger=(),primary_pro
         except Exception as exc:
             logging.exception('v16.7 independent PAPER failed')
             result[profit.PROFILE]={'mode':'ERROR','error':type(exc).__name__,'previous':books.get(profit.PROFILE,{}).get('last_summary')}
-    # v16.8: distinct account; existing controls and main account remain unchanged.
-    import mexc_profit_v168 as v168
-    primary_allow = allow_new if allow_new_primary is None else bool(allow_new_primary)
-    v168_on=(primary_allow and os.getenv("BZU_V168_PAPER","true").lower() in ("true","1","yes")) if primary_profit else allow_new and v168.enabled()
-    if primary_profit or v168_on or v168.PROFILE in books:
-        try:
-            prior_primary=books.get(v168.PROFILE,{})
-            book=deepcopy(prior_primary)
-            transfers=v168.transfer_rows(books,legacy_ledger)
-            # Exact native source, before primary decisions, bounded ephemeral
-            # capture only. The prior native object remains unchanged; its
-            # digest is taken after decisions, not on the hot depth path.
-            ab_source=None
-            try:
-                if primary_profit:
-                    from alfa_native_dna_ab_source import before as ab_source_before, finish as ab_source_finish
-                    ab_source=ab_source_before(state,inputs,flow,transfers,v168_on,manual_requests)
-            except Exception:pass
-            import atlas_intraday
-            ordinary = (primary_profit and v168_on and ab_source is None and not manual_requests
-                        and opposing_zone is True and jit_depth_fetcher is not None)
-            summary=atlas_intraday.run(v168.update,ordinary,sc,book,state,inputs,transfers,allow_new=v168_on,flow=flow,
-                passive_diagnostics=ordinary,
-                **({"manual_requests":manual_requests} if primary_profit and manual_requests else {}),
-                **({"jit_depth_fetcher":jit_depth_fetcher} if primary_profit and v168_on and ab_source is None and not manual_requests and jit_depth_fetcher is not None else {}),
-                **({"jit_deals_refresh":True} if ordinary and jit_deals_refresh is True else {}),
-                **({"opposing_zone":True} if primary_profit and v168_on and ab_source is None and not manual_requests and opposing_zone is True else {}))
-            if ab_source is not None:
-                try:ab_source_finish(ab_source,prior_primary,summary)
-                except Exception:pass
-            import json
-            json.dumps(book,allow_nan=False);json.dumps(summary,allow_nan=False)
-            books[v168.PROFILE]=book;result[v168.PROFILE]=summary
-            if primary_profit and (summary.get('intraday_pilot') or {}).get('enabled') is True:
-                import atlas_comparison
-                atlas_comparison.compare(root,sc,state,inputs,flow,book,summary)
-        except Exception as exc:
-            logging.exception('v16.8 independent PAPER failed')
-            result[v168.PROFILE]={'mode':'ERROR','error':type(exc).__name__,'previous':books.get(v168.PROFILE,{}).get('last_summary')}
+    if not priority:
+        primary_step()
     return {'mode':'PARALLEL_PAPER_ONLY' if allow_new else 'DRAIN_ONLY','accounts':result,'latency':latency,'flow':observations,'samples':len(root.get('samples',[])),'discarded_samples':root.get('discarded_samples',0),'sample_bytes':root.get('sample_bytes',0),'historical_flow':'UNAVAILABLE'}

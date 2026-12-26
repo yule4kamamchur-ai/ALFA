@@ -207,4 +207,4 @@ class SharedCooldown(unittest.TestCase):
         self.assertFalse(pilot.cooling(book,c,NOW))
 
 # Included in the existing offline CI suite.
-from test_atlas_radar import Radar as AtlasRadarTests
+from test_atlas_radar import Radar as AtlasRadarTests, PrimaryScheduling
