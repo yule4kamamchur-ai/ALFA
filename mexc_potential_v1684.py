@@ -45,10 +45,11 @@ def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None):
         p=zone["low"] if s==1 else zone["high"]
         if s*(p-e)>tick:
             raw=(s*(p-e),zone["step"],not zone["touches"]);levels.append(raw)
-            horizon_diag.source_raw(_source_trace,raw,"OPPOSING_ZONE",zone["step"])
+            allow_zone=(capture_alt and c.get('v167_route')!='MEMORY_RETEST' and
+                    horizon_diag.opposing_zone_enabled() and zone['step'] in horizon_diag.SWING_SOURCE_STEPS)
+            horizon_diag.source_raw(_source_trace,raw,"OPPOSING_ZONE",zone["step"],opposing_zone=allow_zone)
             alt_receipts.zone_level(c,raw,zone)
-            if (capture_alt and c.get('v167_route')!='MEMORY_RETEST' and
-                    horizon_diag.opposing_zone_enabled() and zone['step'] in horizon_diag.SWING_SOURCE_STEPS):
+            if allow_zone:
                 zone_sources[id(raw)]=dict(source_type=horizon_diag.ZONE_SOURCE,zone=dict(zone))
     tol=max(2*tick,.12*d);out=[]
     for raw in sorted(levels):
@@ -58,6 +59,11 @@ def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None):
             if capture_alt and id(raw) in sources and distance==out[-1]['distance'] and (
                     '_primary_alt_source' not in out[-1] or out[-1]['_primary_alt_source'].get('source_type')==horizon_diag.ZONE_SOURCE):
                 out[-1]['_primary_alt_source']=sources[id(raw)]
+            elif (distance==out[-1]['distance'] and id(raw) in zone_sources and
+                    '_primary_alt_source' not in out[-1]):
+                # Same native price only; never donate an adjacent zone.
+                # Existing exact swing retains priority, including SWING_H4.
+                out[-1]['_primary_alt_source']=zone_sources[id(raw)]
             horizon_diag.source_merge(_source_trace,out[-1],raw,new=False,exact=distance==out[-1]['distance'])
         else:
             out.append(dict(distance=distance,strength=step,touches=1,untouched=untouched))

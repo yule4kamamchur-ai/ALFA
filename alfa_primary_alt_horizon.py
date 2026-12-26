@@ -28,12 +28,13 @@ SOURCE_DIAG_PRODUCERS=tuple(f'{kind}_{step}' for kind in ('SWING','OPPOSING_ZONE
 SOURCE_DIAG_REASONS=('UNSUPPORTED_PRODUCER','MERGED_ALLOWED_DIFFERENT_PRICE','EXACT_ALLOWED_SOURCE_PRESENT_BUT_MISSING','UNKNOWN')
 SOURCE_DIAG_HANDOFF=('MISSING_AT_MERGE','MISSING_AT_FORWARD','MISSING_BEFORE_ISSUE','NOT_APPLICABLE','UNKNOWN')
 _SOURCE_DIAG_TF={60000:'M1',300000:'M5',900000:'M15',3600000:'H1',14400000:'H4'}
-BASE_STATUS=('VERIFIED_CONDITIONAL_PRICE_PATH','NOT_ATTEMPTED_INPUT_CLOCK','NOT_ATTEMPTED_SOURCE_MISSING','NOT_ATTEMPTED_FRAME_MISSING',
+LEGACY_BASE_STATUS=('VERIFIED_CONDITIONAL_PRICE_PATH','NOT_ATTEMPTED_INPUT_CLOCK','NOT_ATTEMPTED_SOURCE_MISSING','NOT_ATTEMPTED_FRAME_MISSING',
              'NOT_ATTEMPTED_H4_DISABLED',
              'TARGET_POLICY_UNKNOWN','TARGET_IDENTITY_UNKNOWN','TARGET_CLOCK_UNKNOWN','TARGET_GEOMETRY_UNKNOWN','SOURCE_UNKNOWN',
              'FRAME_UNKNOWN','SOURCE_PIVOT_UNKNOWN','SOURCE_CLOCK_UNKNOWN','SOURCE_GEOMETRY_UNKNOWN','ATR_HISTORY_UNKNOWN',
-             'H4_LIVENESS_UNKNOWN','H4_TARGET_ALREADY_TOUCHED','OPPOSING_ZONE_REPLAY_UNKNOWN',
-             'OPPOSING_ZONE_LIVENESS_UNKNOWN','OPPOSING_ZONE_TARGET_ALREADY_TOUCHED','NO_COMPATIBLE_WINDOWS','NO_TP_FIRST','EVALUATION_ERROR','ISSUE_ERROR')
+             'H4_LIVENESS_UNKNOWN','H4_TARGET_ALREADY_TOUCHED','NO_COMPATIBLE_WINDOWS','NO_TP_FIRST','EVALUATION_ERROR','ISSUE_ERROR')
+OPPOSING_ZONE_STATUS=('OPPOSING_ZONE_REPLAY_UNKNOWN','OPPOSING_ZONE_LIVENESS_UNKNOWN','OPPOSING_ZONE_TARGET_ALREADY_TOUCHED')
+BASE_STATUS=LEGACY_BASE_STATUS+OPPOSING_ZONE_STATUS
 M1=60000
 M15=900000
 H1=3600000
@@ -66,6 +67,11 @@ def opposing_zone_enabled():
     return scope is not None and scope[3]
 
 
+def base_statuses():
+    # Preserve the legacy public diagnostic dictionary exactly when OFF.
+    return BASE_STATUS if opposing_zone_enabled() else LEGACY_BASE_STATUS
+
+
 def _diagnostic_key(c):
     # Same frozen target identity across native tag/TTL copies; no exported ID.
     return _digest([c.get(k) for k in FIELDS+('v167_route','signal_known_ts','tick','target_kind','v168_tp_band')])
@@ -75,7 +81,7 @@ def note_diagnostic(c,now,status):
     if d is None:return
     try:
         if d['failed']:return
-        if d['now']!=now or c.get('primary_target_origin')!='ALTERNATIVE_BASE' or status not in BASE_STATUS:
+        if d['now']!=now or c.get('primary_target_origin')!='ALTERNATIVE_BASE' or status not in base_statuses():
             d['failed']=True;return
         key=_diagnostic_key(c);rows=d['rows']
         if key in rows:
@@ -93,7 +99,7 @@ def diagnostic_status(c,now):
     if d is None or d['failed'] or d['now']!=now:return None
     try:
         key=_diagnostic_key(c);reason=d['rows'].get(key)
-        if (reason not in BASE_STATUS or (reason=='VERIFIED_CONDITIONAL_PRICE_PATH' and not live_verified(c)) or
+        if (reason not in base_statuses() or (reason=='VERIFIED_CONDITIONAL_PRICE_PATH' and not live_verified(c)) or
                 (reason!='VERIFIED_CONDITIONAL_PRICE_PATH' and (PROOF in c or DIGEST in c))):
             d['failed']=True;return None
         d['observed'].add(key)
@@ -116,7 +122,7 @@ def source_trace(now):
         return {'raw':{},'merged':{},'failed':False} if d is not None and d['now']==now and not d['source_failed'] else None
     except Exception:return None
 
-def source_raw(trace,raw,kind,step):
+def source_raw(trace,raw,kind,step,*,opposing_zone=False):
     if trace is None:return
     try:
         if trace['failed']:return
@@ -125,7 +131,7 @@ def source_raw(trace,raw,kind,step):
         if producer not in SOURCE_DIAG_PRODUCERS:producer='UNKNOWN'
         # Independent producer classification, not inferred from presence of SOURCE.
         trace['raw'][id(raw)]=(producer,step in SWING_SOURCE_STEPS and (kind=='SWING' or
-            (kind==ZONE_SOURCE and opposing_zone_enabled())))
+            (kind==ZONE_SOURCE and opposing_zone is True and opposing_zone_enabled())))
     except Exception:trace['failed']=True
 
 def source_merge(trace,merged,raw,*,new,exact):
@@ -460,12 +466,13 @@ def live_verified(c):
                 (c.get('quote_valid') is True and p['decision_quote' if p.get('version')==ZONE_VERSION else 'h4_quote']==_h4_quote(c))))
     except (KeyError,TypeError,ValueError,OverflowError):return False
 
-def historical_verified(c,now):
+def historical_verified(c,now,*,opposing_zone=False):
     try:
         p=c[PROOF];d=c[DIGEST]
         if p['asof_ms']!=now or d!=_digest(p):return False
         base={**c,SOURCE:p['source'],READY:p['input_ready_ms']}
         is_zone=p.get('version')==ZONE_VERSION
+        if is_zone and opposing_zone is not True:return False
         if is_zone or p['source'].get('step')==H4:
             qt=p['decision_quote' if is_zone else 'h4_quote'][0]
             if c.get('quote_ts',qt)!=qt or c.get('quote_valid',True) is not True:return False

@@ -510,7 +510,7 @@ def _valid_primary_leverage_record(a,z):
         if c['entry']!=a['entry'] or c['stop']!=a['initial_stop']:return False
         if c[PRIMARY_TARGET_ORIGIN]!=a.get(PRIMARY_TARGET_ORIGIN):return False
         if c[PRIMARY_TARGET_ORIGIN]=='ALTERNATIVE_BASE':
-            if legacy_rr or c.get(alt_horizon.DIGEST)!=a.get(alt_horizon.DIGEST) or not alt_horizon.historical_verified(c,now):return False
+            if legacy_rr or c.get(alt_horizon.DIGEST)!=a.get(alt_horizon.DIGEST) or not alt_horizon.historical_verified(c,now,opposing_zone=True):return False
         elif c[PRIMARY_TARGET_ORIGIN] not in ('NATIVE_DETECTOR','NATIVE_BASE'):return False
         frozen=[c.get(k) for k in PRIMARY_TARGET_ID_FIELDS]
         if c[PRIMARY_TARGET_FROZEN]!=frozen or a.get(PRIMARY_TARGET_FROZEN)!=frozen:return False
