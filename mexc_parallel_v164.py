@@ -197,7 +197,10 @@ def update(sc,root,state,inputs,flow,allow_new=True,legacy_ledger=(),primary_pro
                     from alfa_native_dna_ab_source import before as ab_source_before, finish as ab_source_finish
                     ab_source=ab_source_before(state,inputs,flow,transfers,v168_on,manual_requests)
             except Exception:pass
-            summary=v168.update(sc,book,state,inputs,transfers,allow_new=v168_on,flow=flow,
+            import atlas_wave
+            ordinary = (primary_profit and v168_on and ab_source is None and not manual_requests
+                        and opposing_zone is True and jit_depth_fetcher is not None)
+            summary=atlas_wave.run_primary(v168.update,ordinary,sc,book,state,inputs,transfers,allow_new=v168_on,flow=flow,
                 **({"manual_requests":manual_requests} if primary_profit and manual_requests else {}),
                 **({"jit_depth_fetcher":jit_depth_fetcher} if primary_profit and v168_on and ab_source is None and not manual_requests and jit_depth_fetcher is not None else {}),
                 **({"opposing_zone":True} if primary_profit and v168_on and ab_source is None and not manual_requests and opposing_zone is True else {}))

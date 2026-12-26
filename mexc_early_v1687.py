@@ -213,4 +213,7 @@ def select(sc,base,consumed,now,*,m1,m5,m15,h1,spec,market_break_retest=False):
     if market_break_retest is True:
         extra,reasons[BREAK_RETEST]=break_retest_market(sc,base,consumed,now,m=m,f=f,fifteen=fifteen,hour=hour,spec=spec,existing=out)
         out.extend(extra)
+        import atlas_wave
+        if atlas_wave.active():
+            out.extend(atlas_wave.detect(sc,base,consumed,now,m,f,fifteen,spec,ctx))
     return out,reasons,ctx
