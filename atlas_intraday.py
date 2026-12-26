@@ -207,9 +207,28 @@ def _side_edge(b, side):
     return b.low if side == 1 else b.high
 
 
-def detect(base, series, now, consumed, spec):
-    """Closed M1 stop run through a prior M5 extreme followed by a micro structure break."""
-    m = [b for b in series[0] if b.ts + MINUTE <= now][-30:]
+def detect(base, series, now, consumed, spec, *, sweep_window_research=False):
+    """Native detector; research opt-in is deliberately unavailable in PAPER scope.
+
+    Baseline A is unchanged. B first tries A, then checks a micro-break already
+    confirmed one or two closed M1 bars ago; it never rewrites the old quote
+    or places a historical order. No production or Shadow caller enables B.
+    """
+    baseline = _detect_closed_window(base, series, now, consumed, spec, 0)
+    if baseline or sweep_window_research is not True or _SCOPE.get() is not None:
+        return baseline
+    for lag in (1, 2):
+        candidate = _detect_closed_window(base, series, now, consumed, spec, lag)
+        if candidate:
+            return candidate
+    return []
+
+
+def _detect_closed_window(base, series, now, consumed, spec, confirmation_lag):
+    """The baseline sweep is already a five-bar search. Lag changes only the
+    reclaim/micro-break confirmation bar, never the five-bar sweep rule."""
+    closed = [b for b in series[0] if b.ts + MINUTE <= now]
+    m = closed[-30:]
     f = [b for b in series[1] if b.ts + 5*MINUTE <= now][-72:]
     def reject(reason, **kwargs):
         _observe('DETECTION',reason,base,now,**kwargs)
@@ -236,12 +255,18 @@ def detect(base, series, now, consumed, spec):
     a = scale(f)
     if a <= 0:
         return reject('ATR_UNAVAILABLE')
-    bar = m[-1]
+    # Freeze the confirmation prefix to the time the micro-break was known.
+    # The current quote and latest closed candles still drive the actual
+    # order type, current geometry, distance/reach, and target search.
+    prefix = closed[-30-confirmation_lag:-confirmation_lag] if confirmation_lag else m
+    if confirmation_lag and not contiguous(prefix,MINUTE,15):
+        return reject('M1_GAP_OR_SHORT')
+    bar = prefix[-1]
     side = 1 if bar.close > bar.open else -1
     quote = ask if side==1 else bid
     edge = lambda b: _side_edge(b,side)
     far = lambda b: _side_edge(b,-side)
-    sweep = min(m[-6:-1], key=lambda b:side*edge(b))
+    sweep = min(prefix[-6:-1], key=lambda b:side*edge(b))
     prior = [b for b in f if b.ts+5*MINUTE <= sweep.ts][-6:]
     if len(prior)!=6:
         return reject('PRIOR_M5_UNAVAILABLE')
@@ -249,7 +274,7 @@ def detect(base, series, now, consumed, spec):
         return reject(reason,side=side,sweep_ts=sweep.ts,**kwargs)
     level = min(map(edge,prior),key=lambda x:side*x)
     anchor = edge(sweep)
-    shift = max(map(far,m[-3:-1]),key=lambda x:side*x)
+    shift = max(map(far,prefix[-3:-1]),key=lambda x:side*x)
     distance = side*(quote-level)
     if side*(level-anchor) < .999*tick:
         return reject('NO_SWEEP')
@@ -259,11 +284,20 @@ def detect(base, series, now, consumed, spec):
         return reject_candidate('NO_MICRO_BREAK')
     if side*(bar.close-level) <= 0:
         return reject_candidate('NO_RECLAIM')
+    if confirmation_lag:
+        # Do not resurrect an invalidated sweep or allow a stale breakout.
+        # Every complete subsequent bar must hold the original anchor,
+        # reclaimed level and micro-break on its close.
+        for later in m[-confirmation_lag:]:
+            if (side*(edge(later)-anchor) <= 0
+                    or side*(later.close-level) <= 0
+                    or side*(later.close-shift) < .499*tick):
+                return reject_candidate('RECLAIM_INVALIDATED')
     if distance <= 0 or distance > 1.6*a:
         return reject_candidate('RECLAIM_DISTANCE')
-    if abs(quote-bar.close) > .55*a:
+    if abs(quote-bar.close) > .55*a or (confirmation_lag and abs(quote-m[-1].close) > .55*a):
         return reject_candidate('CHASE')
-    if side*(bar.close-bar.open) < .15*scale(m[:-1]):
+    if side*(bar.close-bar.open) < .15*scale(prefix[:-1]):
         return reject_candidate('BODY_TOO_SMALL')
     # Tight reclaim: trade the actual spread. Extended reclaim: rest at the swept edge.
     limit = distance > max(.48*a,2*tick)
@@ -325,6 +359,11 @@ def detect(base, series, now, consumed, spec):
              target_kind='V1684_CONFIRMED_ZONE',v171_entry=dict(kind=MODEL,level=level,
              known=known,sweep_ts=sweep.ts,anchor=anchor))
     c['net_rr']=c['net_rr_estimate']=rr-cost_r(c,tp,partial=False)
+    if confirmation_lag:
+        # Research provenance, not an authorization marker. Current decision
+        # remains known at the most recent closed M1, not the old break.
+        c['research_sweep_confirmation_lag'] = confirmation_lag
+        c['research_sweep_confirmed_ts'] = bar.ts + MINUTE
     _observe('DETECTION','DETECTED',base,now,side=side,sweep_ts=sweep.ts,order=order)
     return [c]
 
