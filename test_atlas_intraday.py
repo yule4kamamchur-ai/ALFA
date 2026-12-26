@@ -80,7 +80,9 @@ class Pilot(unittest.TestCase):
                 def bars(step):
                     return [sc.Bar(NOW//step*step-(80-i)*step,95+i*.06,95.3+i*.06,94.9+i*.06,95.2+i*.06,100.) for i in range(80)]
                 m15=bars(900000)
-                for i in range(60,68):
+                # Anchor synthetic H1 structure to the last complete UTC hour.
+                offset = (NOW - 3*900000) % 3600000 // 900000 - 1
+                for i in range(60-offset,68-offset):
                     m15[i]=sc.Bar(m15[i].ts,102.,102.3,101.9,102.1,100.)
                 series=(*series[:2],m15,bars(3600000),bars(14400000))
                 for k,tf,data in zip(('candles_1m','candles_5m','candles_15m','_trend_h1','_trend_h4'),('Min1','Min5','Min15','Min60','Hour4'),series):
@@ -143,6 +145,13 @@ class Pilot(unittest.TestCase):
                 a=engine.positions(book)[0]
                 self.assertTrue(pilot.marked(a))
                 self.assertEqual(a['order_type'],order)
+                if pilot.night_window(NOW):
+                    self.assertTrue(out['intraday_pilot']['exclusive'])
+                    self.assertEqual(out['intraday_pilot']['overnight_until_ms'],pilot.NIGHT_END)
+                    self.assertFalse(out['quiet_hours_active'])
+                    self.assertEqual(os.getenv('BZU_QUIET_HOURS_ENABLED'),'true')
+                    if order == 'LIMIT':
+                        self.assertEqual(a['expires_ts']-a['placed_ts'],900000)
                 self.assertFalse(a['tp1_enabled'])
                 self.assertEqual(a['atlas_session_end_ms'],pilot.session_end(NOW))
                 self.assertLessEqual(a['sizing']['portfolio_reserved_risk_usd'],7.5)
@@ -345,3 +354,49 @@ class Comparison(unittest.TestCase):
 
 # Exercise the moved BBO path in the existing protected offline suite.
 from test_atlas_requote import Requote
+
+
+class OvernightPaper(unittest.TestCase):
+    def test_one_night_only(self):
+        start,end = pilot.NIGHT_START,pilot.NIGHT_END
+        self.assertEqual(start,pilot.COEXIST_END_MS)
+        self.assertFalse(pilot.coexistence_window(start))
+        self.assertEqual(end-start,435*60000)
+        self.assertEqual([pilot.night_window(t) for t in
+                          (start-1,start,end-1,end,start+86400000)],
+                         [False,True,True,False,False])
+        self.assertEqual(pilot.deadline(start-1),start)
+        self.assertEqual(pilot.deadline(start),start+240*60000)
+        self.assertEqual(pilot.deadline(start+86400000),start+86400000)
+
+    def test_market_and_limit_across_midnight(self):
+        import os
+        import sys
+        for minute in (0,10,15,195,430):
+            ts = pilot.NIGHT_START + minute*60000
+            with self.subTest(minute=minute), patch.object(sys.modules[__name__],'NOW',ts), \
+                    patch.dict(os.environ,GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_ACTIONS='true',GITHUB_REPOSITORY_ID='1503999681'):
+                Pilot().test_native_paper()
+
+    def test_stale_clock_and_exception_cleanup(self):
+        import os
+        import alfa_runtime as runtime
+        import mexc_profit_v168 as engine
+        now = pilot.NIGHT_START + 3600000
+        state = dict(updated_ts=now,health={'source':'GITHUB_ACTIONS'})
+        with patch.dict(os.environ):
+            runtime._paper_environment()
+            os.environ.update(ALFA_PAPER_CAT_A_GUARDS='true',BZU_V171_ASSET_DNA='true',
+                ALFA_CAT_A_MIN_NET_RR='disabled',ALFA_CAT_A_RELATIVE_OPPOSED='false',
+                ALFA_ATLAS_NATIVE_ALLOWED='true',GITHUB_REPOSITORY='yule4kamamchur-ai/ALFA',
+                GITHUB_REF='refs/heads/main',GITHUB_REF_PROTECTED='true',GITHUB_RUN_ATTEMPT='1',
+                GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_ACTIONS='true',GITHUB_REPOSITORY_ID='1503999681')
+            for delay,expected in ((60000,False),(-1,False),(100,True)):
+                def probe(*args,**kw):
+                    self.assertIs(kw['allow_new'],expected)
+                    self.assertIs(engine.is_quiet_hours(now),not expected)
+                    raise RuntimeError('probe')
+                with patch('time.time_ns',return_value=(now+delay)*1000000), self.assertRaisesRegex(RuntimeError,'probe'):
+                    pilot.run(probe,True,sc,{},state,allow_new=True)
+                self.assertTrue(engine.is_quiet_hours(now))
+                self.assertIsNone(pilot._SCOPE.get())

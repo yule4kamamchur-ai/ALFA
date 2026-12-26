@@ -1,6 +1,7 @@
 """Intraday sweep/reclaim pilot. Only the protected primary PAPER scan can nominate."""
 from contextvars import ContextVar
-from datetime import datetime
+from datetime import datetime, timedelta
+import os
 from math import isfinite
 from os import getenv
 from zoneinfo import ZoneInfo
@@ -18,6 +19,16 @@ ADMISSION_MODEL = 'atlas_admission_model'
 # Owner acknowledgement 26 Dec 2026 18:57:22 Kyiv, one today's session only.
 COEXIST_START_MS = 1798304242000
 COEXIST_END_MS = 1798321500000
+
+# One protected PAPER night. Legacy authorization is independent and ends at 23:45.
+KYIV = ZoneInfo('Europe/Kyiv')
+NIGHT_START = int(datetime(2026,12,26,23,45,tzinfo=KYIV).timestamp()*1000)
+NIGHT_END = int(datetime(2026,12,27,7,tzinfo=KYIV).timestamp()*1000)
+
+
+def night_window(ts):
+    return type(ts) is int and NIGHT_START <= ts < NIGHT_END
+
 
 def coexistence_window(now):
     return type(now) is int and COEXIST_START_MS <= now < COEXIST_END_MS
@@ -80,6 +91,10 @@ MINUTE = 60000
 def session_end(start):
     local = datetime.fromtimestamp(start / 1000, ZoneInfo('Europe/Kyiv'))
     close = local.replace(hour=23, minute=45, second=0, microsecond=0)
+    # Lifecycle also recomputes this from the opening timestamp after restart.
+    # Keep the original session deadline for every pre-window position.
+    if night_window(start) and local >= close:
+        close += timedelta(days=1)
     return int(close.timestamp()*1000)
 
 
@@ -120,9 +135,19 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
         if type(kwargs.get('jit_depth_fetcher')) is MarketSession:
             kwargs['jit_depth_fetcher']=Capture(kwargs['jit_depth_fetcher'])
     from atlas_roster import ranked
-    scope = {'book':book, 'radar':ranked(state), 'issued':{}, 'counts':{'MARKET':0,'LIMIT':0,'errors':0},
+    overnight = (enabled and night_window(now) and night_window(wall)
+                 and 0 <= wall-now < MINUTE and kwargs.get('allow_new') is True
+                 and not kwargs.get('manual_requests')
+                 and getenv('GITHUB_REPOSITORY_ID') == '1503999681'
+                 and getenv('GITHUB_ACTIONS') == 'true'
+                 and getenv('GITHUB_EVENT_NAME') == 'workflow_dispatch')
+    if enabled and night_window(now) and not overnight:
+        kwargs['allow_new'] = False
+    scope = {'overnight':overnight, 'book':book, 'radar':ranked(state), 'issued':{}, 'counts':{'MARKET':0,'LIMIT':0,'errors':0},
              'coexistence':coexist,'exclusive':not coexist,'nominal_ms':now,
              'jit_deals_refresh':deals}
+    quiet_key = 'BZU_QUIET_HOURS_ENABLED'
+    previous_quiet = getenv(quiet_key)
     token = _SCOPE.set(scope if enabled else None)
     try:
         if enabled:
@@ -136,7 +161,18 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
             previous = {(a.get('symbol'),a.get('placed_ts')) for a in engine.positions(book)}
         # Explicit permission belongs only to the already guarded native adaptive scope.
         with _capture_diagnostics(enabled and passive_diagnostics is True) as observer:
-            result = update(sc,book,state,*args,**kwargs)
+            # The serialized engine reads this switch for both admission and
+            # pending LIMIT expiry. Restore before Shadow, even on failure.
+            try:
+                if overnight:
+                    os.environ[quiet_key] = 'false'
+                result = update(sc,book,state,*args,**kwargs)
+            finally:
+                if overnight:
+                    if previous_quiet is None:
+                        os.environ.pop(quiet_key,None)
+                    else:
+                        os.environ[quiet_key] = previous_quiet
         if enabled:
             for a in engine.positions(book):
                 if ((a.get('symbol'),a.get('placed_ts')) not in previous
@@ -146,6 +182,8 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
                     a['atlas_session_end_ms'] = end
             result['intraday_pilot'] = {'model':MODEL,'enabled':True,'exclusive':not coexist,
                                         'session_end_ms':end,**scope['counts']}
+            if overnight:
+                result['intraday_pilot']['overnight_until_ms'] = NIGHT_END
             if coexist:
                 result['intraday_pilot'].update(coexistence_end_ms=COEXIST_END_MS,
                                                 coexistence_model=LEGACY_PAPER)
@@ -181,7 +219,8 @@ def detect(base, series, now, consumed, spec):
     if not contiguous(f,5*MINUTE,30):
         return reject('M5_GAP_OR_SHORT')
     known = m[-1].ts + MINUTE
-    if datetime.fromtimestamp(now/1000,ZoneInfo('Europe/Kyiv')).hour < 7:
+    if (datetime.fromtimestamp(now/1000,KYIV).hour < 7
+            and not (night_window(now) and (_SCOPE.get() or {}).get('overnight') is True)):
         return reject('QUIET_HOURS')
     if not known <= base['quote_ts'] <= now:
         return reject('QUOTE_CLOCK_INVALID')
