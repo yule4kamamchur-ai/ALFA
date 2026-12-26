@@ -1671,11 +1671,12 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
     return selected
 
 
-def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None,*,opposing_zone=False,jit_depth_fetcher=None):
+def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None,*,opposing_zone=False,jit_depth_fetcher=None,jit_deals_refresh=False):
     with alt_horizon.cycle(state['updated_ts'],state['instruments'],_primary_budget_enabled(),opposing_zone=opposing_zone):
-        return _update(sc,book,state,inputs,transfers,allow_new,manual_requests,flow,jit_depth_fetcher=jit_depth_fetcher)
+        return _update(sc,book,state,inputs,transfers,allow_new,manual_requests,flow,jit_depth_fetcher=jit_depth_fetcher,
+                       **({'jit_deals_refresh':True} if jit_deals_refresh is True else {}))
 
-def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None,*,jit_depth_fetcher=None):
+def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None,*,jit_depth_fetcher=None,jit_deals_refresh=False):
     private_policy=independent_shadow.current_policy()
     if private_policy is None:independent_shadow.observe_feed(sc,book,state,inputs,flow)
     elif manual_requests:raise ValueError('Manual requests forbidden in independent Shadow')
@@ -1686,8 +1687,14 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         from alfa_jit_depth_refresh import Cycle
         tape_report=(state.get('health') or {}).get('trade_flow_diagnostics')
         from mexc_microstructure_v164 import TRADE_FLOW_DIAGNOSTIC_VERSION
+        import atlas_intraday as pilot
+        native_scope=pilot._SCOPE.get()
+        deals=(jit_deals_refresh is True and native_scope is not None
+               and native_scope.get('book') is book and native_scope.get('jit_deals_refresh') is True
+               and native_scope.get('coexistence') is True and native_scope.get('nominal_ms')==now)
         jit_cycle=Cycle(jit_depth_fetcher,now,**({'trade_flow_diagnostics':True}
-            if type(tape_report) is dict and tape_report.get('version')==TRADE_FLOW_DIAGNOSTIC_VERSION else {}))
+            if type(tape_report) is dict and tape_report.get('version')==TRADE_FLOW_DIAGNOSTIC_VERSION else {}),
+            **({'jit_deals_refresh':True,'candidate_authority':pilot.legacy_deals_authorized} if deals else {}))
     audit=CycleAudit(now,origin_diagnostics=_primary_budget_enabled(),market_diagnostics=_primary_budget_enabled(),base_context_diagnostics=_primary_budget_enabled(),
         native_ab_session=(book.get(paper_session.KEY) or {}).get('id') if private_policy is None and _primary_budget_enabled() else None,
         native_ab_build=os.getenv('GITHUB_SHA'))
