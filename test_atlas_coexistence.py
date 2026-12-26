@@ -181,3 +181,27 @@ class NativeAdmissions(unittest.TestCase):
                v171_runner=True,processed_until_ts=END-1000,atlas_admission_model=pilot.LEGACY_PAPER)
         quote=dict(bid=100.1,ask=100.2,quote_valid=True,quote_ts=END,candles_1m=[])
         self.assertIsNone(life.advance(l,quote,END,round_price=sc.round_price))
+
+class SharedCooldown(unittest.TestCase):
+    def test_cross_model_cooldown(self):
+        from test_alfa_alt_trend_pilot import candidate
+        c = candidate(side=1)
+        row = dict(symbol=c['symbol'], side=1, placed_ts=NOW-21600000,
+                   closed_ts=NOW-1, order_type='LIMIT')
+        book = {'_v167_slots':['x'], 'x_unfilled':[row]}
+        self.assertFalse(pilot.cooling(book,c,NOW))
+        row['placed_ts'] += 1
+        self.assertFalse(pilot.cooling(book,dict(c,side=-1),NOW))
+        self.assertFalse(pilot.cooling(book,dict(c,symbol='OTHER'),NOW))
+        token = pilot._SCOPE.set(dict(book=book,coexistence=True,nominal_ms=NOW))
+        try:
+            kept, blocked, report = trend.filter_pool([c],{},NOW,active=True)
+            self.assertEqual(kept,[])
+            self.assertEqual(blocked[id(c)],'ATLAS_SYMBOL_SIDE_COOLDOWN_6H')
+            self.assertEqual(report['blocked_cooldown'],1)
+        finally:
+            pilot._SCOPE.reset(token)
+        book['x_history'] = book.pop('x_unfilled')
+        self.assertTrue(pilot.cooling(book,c,NOW))
+        book['v168_probe_history'] = book.pop('x_history')
+        self.assertFalse(pilot.cooling(book,c,NOW))

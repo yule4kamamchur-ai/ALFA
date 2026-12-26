@@ -4,6 +4,7 @@ from datetime import datetime
 from math import isfinite
 from os import getenv
 from zoneinfo import ZoneInfo
+from atlas_cooldown import cooling
 
 from mexc_direction import contiguous, scale, signal_event_key
 from mexc_geometry import directional_round
@@ -72,6 +73,8 @@ def coexistence_active():
     return scope is not None and scope.get('coexistence') is True
 _SCOPE = ContextVar('primary_intraday', default=None)
 MINUTE = 60000
+
+
 
 
 def session_end(start):
@@ -323,18 +326,6 @@ def verified(c,now):
     return (scope is not None and c.get('status')=='READY' and not c.get('rejection_codes')
             and c.get('v167_route')=='SMC_SWEEP_MSS' and marked(c)
             and scope['issued'].get(c.get('signal_id')) == (now,identity(c)))
-
-
-def cooling(book,c,now):
-    for slot in book.get('_v167_slots',()):
-        for suffix in ('_history','_unfilled'):
-            for row in book.get(slot+suffix,()):
-                if row.get('symbol') != c['symbol'] or row.get('side') != c['side']:
-                    continue
-                ts = row.get('placed_ts') or row.get('opened_ts') or row.get('closed_ts') or row.get('ts')
-                if type(ts) is int and ts > now-360*MINUTE:
-                    return True
-    return False
 
 
 def reversal(c,verdict,now):
