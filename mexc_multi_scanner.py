@@ -1894,7 +1894,11 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
     if late_depth:
         try:
             depth_start=time.monotonic()
-            depths=collect(micro_symbols,MEXC_BASE,short_fetch,kinds=('depth',))
+            queue=micro_symbols
+            if primary_profit and provenance is None:
+                from atlas_opportunities import depth_queue
+                queue=depth_queue(micro_symbols,micro,results,quote_ts)
+            depths=collect(queue,MEXC_BASE,short_fetch,kinds=('depth',))
             for sym in micro_symbols:micro[sym].update(depths[sym])
             timings['microstructure_s']=round(micro_elapsed+time.monotonic()-depth_start,3)
         except Exception:
@@ -1910,6 +1914,12 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
         except Exception:
             # Observation failure cannot change a native trading decision.
             trade_flow_report={'trade_flow_diagnostics':{'status':'OBSERVER_ERROR'}}
+    if primary_profit:
+        try:
+            from atlas_opportunities import observe
+            trade_flow_report['atlas_radar']=observe(tickers,contract_specs,results,data,micro,INSTRUMENTS,now)
+        except Exception:
+            trade_flow_report['atlas_radar']={'mode':'SHADOW','status':'INCOMPLETE'}
     timings["scan_s"]=round(time.monotonic()-started,3)
     return {"version":SCANNER_VERSION,"exchange":"MEXC","updated_ts":now,"scan_started_ts":cut,
         "updated_kyiv":datetime.fromtimestamp(now/1000,tz=timezone.utc).astimezone(KYIV_TZ).strftime("%d.%m.%Y %H:%M"),
