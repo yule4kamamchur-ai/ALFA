@@ -14,8 +14,8 @@ def field(n,x):
     if type(x) is int:return var(n<<3)+var(x)
     if type(x) is str:x=x.encode()
     return var((n<<3)|2)+var(len(x))+x
-def level(p,q):
-    return field(1,p)+field(2,q)+field(3,int(Decimal(q)>0))
+def level(p,q,n=None):
+    return field(1,p)+field(2,q)+field(3,int(Decimal(q)>0) if n is None else n)
 def frame(begin,end=None,bids=(),asks=(),cts=T+10,system=None):
     end=begin if end is None else end
     p=b"".join(field(1,level(*a)) for a in asks)+b"".join(field(2,level(*b)) for b in bids)
@@ -155,4 +155,83 @@ class Tests(unittest.TestCase):
         s=source();apply(s,frame(101,asks=((".5904","100"),),bids=((".5898","100"),)))
         r=s.observe(decision_ms=T+102)
         self.assertEqual(len(r.asks),2);self.assertEqual(len(r.bids),2)
+
+    def test_top10_exact_units_native_arithmetic_and_count_only(self):
+        from mexc_microstructure_v164 import parse_depth,REST_DEPTH_LAYOUT
+        from mexc_signal_gate_v176 import flow_check
+        bids=[[str(Decimal(".5900")-Decimal(i)*Decimal(".0001")),str(20+i),2+i] for i in range(10)]
+        asks=[[str(Decimal(".5902")+Decimal(i)*Decimal(".0001")),str(10+i),1] for i in range(10)]
+        s=Source(symbol="SUI_USDT",generation="ten",tick=".0001",contract_size="1",volume_step="1",
+          spec_source="fixture-native-spec-sha",seed_payload={"success":True,"code":0,"data":
+          {"symbol":"SUI_USDT","version":100,"timestamp":T-5,"bids":bids,"asks":asks}},seed_receive_ms=T)
+        # Both units retained when the best quantity changes, then only its
+        # order count changes. Count-only must not refresh BBO witnesses.
+        apply(s,frame(101,bids=((".5900","21",3),)))
+        a=s.observe(decision_ms=T+102)
+        ap=s.depth_projection(a,decision_ms=T+103)
+        self.assertEqual(a.bids[0],(Decimal(".5900"),Decimal(21)))
+        self.assertEqual(a.bid_levels[0],(Decimal(".5900"),Decimal(21),3))
+        self.assertEqual(ap.bids[0],a.bid_levels[0])
+        apply(s,frame(102,bids=((".5900","21",8),),cts=T+110),T+120)
+        b=s.observe(decision_ms=T+122)
+        bp=s.depth_projection(b,decision_ms=T+123)
+        self.assertEqual(b.bid_change,a.bid_change)
+        self.assertEqual(b.bid_price_change,a.bid_price_change)
+        self.assertEqual(b.bids,a.bids)
+        self.assertEqual(b.bid_levels[0],(Decimal(".5900"),Decimal(21),8))
+        self.assertEqual(bp.v176_qty_imbalance,ap.v176_qty_imbalance)
+        self.assertNotEqual(bp.v176_count_imbalance,ap.v176_count_imbalance)
+        # Independent source fixture: exact updated wire inputs projected
+        # through untouched native REST parser then V176 mapping.
+        bids[0]=[".5900","21",8]
+        native=parse_depth({"data":{"timestamp":T+110,"asks":asks,"bids":bids}},T+120)
+        self.assertEqual(native["depth_layout"],REST_DEPTH_LAYOUT)
+        self.assertEqual(bp.v176_qty_imbalance,native["depth_count_imbalance"])
+        self.assertEqual(bp.v176_count_imbalance,native["depth_qty_imbalance"])
+        for side in (1,-1):
+            verdict=flow_check({"side":side,"symbol":"SUI_USDT"},native,{})
+            self.assertEqual(verdict["dq"],round(side*bp.v176_qty_imbalance,4))
+            self.assertEqual(verdict["dc"],round(side*bp.v176_count_imbalance,4))
+        self.assertNotEqual(bp.layout,REST_DEPTH_LAYOUT)
+        self.assertEqual(bp.native_status,"HOLD_PB_CLOCK_BOUND_UNKNOWN")
+        self.assertEqual(bp.local_chronology_status,"UNKNOWN_NO_VERIFIED_CLOCK_BOUND")
+        self.assertEqual(bp.execution,"UNKNOWN")
+        self.assertIsNone(bp.exact_bbo_event_ms)
+        # The separate PB layout cannot become a native REST gate witness.
+        from alfa_primary_depth_gate import check as depth_check
+        fake_pb={**native,"depth_layout":bp.layout}
+        gate=flow_check({"side":1,"symbol":"SUI_USDT"},fake_pb,{})
+        self.assertIsNone(gate["dq"]);self.assertIsNone(gate["dc"])
+        identity={"symbol":"SUI_USDT","signal_event_key":"event","signal_id":"signal",
+                  "v167_route":"route","model_schema":"schema","side":1,"order_type":"LIMIT",
+                  "entry":.5900,"stop":.58,"tp":.6120}
+        self.assertEqual(depth_check(identity,fake_pb,T+122,T+123)["status"],"UNKNOWN")
+        with self.assertRaises(FrozenInstanceError):bp.version=4
+        with self.assertRaises(Hold):s.depth_projection(a,decision_ms=T+124)
+        with self.assertRaises(Hold):s.depth_projection(replace(b),decision_ms=T+124)
+        with self.assertRaises(Hold):s.depth_projection(b,decision_ms=T+2111)
+
+    def test_top10_boundary_gap_and_missing_counts_fail_closed(self):
+        s=source();apply(s,frame(101))
+        r=s.observe(decision_ms=T+102)
+        with self.assertRaisesRegex(Hold,"TOP10_SEED_BOUNDARY_UNKNOWN"):s.depth_projection(r,decision_ms=T+103)
+        bids=[[str(Decimal(".5900")-Decimal(i)*Decimal(".0001")),"20",2] for i in range(10)]
+        asks=[[str(Decimal(".5902")+Decimal(i)*Decimal(".0001")),"15",1] for i in range(10)]
+        s=Source(symbol="SUI_USDT",generation="ten",tick=".0001",contract_size="1",volume_step="1",
+          spec_source="fixture-native-spec-sha",seed_payload={"success":True,"code":0,"data":
+          {"symbol":"SUI_USDT","version":100,"timestamp":T-5,"bids":bids,"asks":asks}},seed_receive_ms=T)
+        apply(s,frame(101))
+        a=s.observe(decision_ms=T+102);self.assertEqual(len(s.depth_projection(a,decision_ms=T+103).bids),10)
+        # Delete known tenth, add beyond outer seed. Never substitute latter.
+        apply(s,frame(102,bids=((".5891","0",0),(".5890","25",2)),cts=T+110),T+120)
+        b=s.observe(decision_ms=T+122)
+        self.assertEqual(len(b.bid_levels),9)
+        with self.assertRaisesRegex(Hold,"TOP10_SEED_BOUNDARY_UNKNOWN"):s.depth_projection(b,decision_ms=T+123)
+        with self.assertRaises(Hold):apply(s,frame(104),T+130)
+        with self.assertRaises(Hold):s.depth_projection(b,decision_ms=T+132)
+        for q,n in (("20",0),("0",1)):
+            s=source()
+            with self.assertRaises(Hold):apply(s,frame(101,bids=((".5900",q,n),)))
+            with self.assertRaises(Hold):s.observe(decision_ms=T+102)
+
 if __name__=="__main__":unittest.main(verbosity=2)

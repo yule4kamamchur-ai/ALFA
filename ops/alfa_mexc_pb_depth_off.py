@@ -50,7 +50,7 @@ def _levels(raw,tick):
             if type(row) is not list or len(row)!=3:raise Hold("BAD_LEVEL")
             p,q,n=_d(row[0]),_d(row[1]),row[2]
         if p<=0 or p%tick or q<0 or type(n) is not int or not 0<=n<=2**31-1 or bool(q)!=bool(n) or p in out:raise Hold("BAD_LEVEL")
-        out[p]=q
+        out[p]=(q,n)
     return out
 @dataclass(frozen=True)
 class Update:
@@ -88,7 +88,7 @@ class Book:
         if d.get("symbol",symbol)!=symbol or type(v) is not int or v<=0 or type(ts) is not int or not 10**12<=ts<=receive_ms<10**13 or not 0<=receive_ms-ts<=2000:raise Hold("SEED_CLOCK")
         self.version=v;self.seed_received=receive_ms
         self.asks=_levels(d["asks"],self.tick);self.bids=_levels(d["bids"],self.tick)
-        if not self.asks or not self.bids or len(self.asks)>1000 or len(self.bids)>1000 or any(q<=0 for q in (*self.asks.values(),*self.bids.values())) or max(self.bids)>=min(self.asks):raise Hold("SEED_BOOK")
+        if not self.asks or not self.bids or len(self.asks)>1000 or len(self.bids)>1000 or any(q<=0 for q,_ in (*self.asks.values(),*self.bids.values())) or max(self.bids)>=min(self.asks):raise Hold("SEED_BOOK")
         # Provider depth snapshot is limited; do not infer unseen levels beyond seed.
         self.ask_boundary=max(self.asks);self.bid_boundary=min(self.bids)
     def apply(self,u):
@@ -97,8 +97,8 @@ class Book:
             if u.symbol!=self.symbol or u.begin!=self.version+1 or u.receive_ms<self.seed_received or (self.last and (u.engine_ms<self.last.engine_ms or u.receive_ms<self.last.receive_ms)):raise Hold("VERSION_GAP_OR_CLOCK")
             asks=dict(self.asks);bids=dict(self.bids)
             for book,rows in ((asks,u.asks),(bids,u.bids)):
-                for price,qty in rows:
-                    if qty:book[price]=qty
+                for price,(qty,n) in rows:
+                    if qty:book[price]=(qty,n)
                     else:book.pop(price,None)
             # If known seed range disappears, a previously unseen level may be better.
             if not asks or not bids or max(bids)>=min(asks) or min(asks)>self.ask_boundary or max(bids)<self.bid_boundary or len(asks)>5000 or len(bids)>5000:raise Hold("BOOK_UNKNOWN")
@@ -109,4 +109,4 @@ class Book:
         u=self.last
         if type(decision_ms) is not int or not u.receive_ms<=decision_ms or not 0<=decision_ms-u.engine_ms<=2000:raise Hold("STALE")
         bid=max(self.bids);ask=min(self.asks)
-        return {"status":"OBSERVED_ENGINE_BOOK_ONLY","symbol":self.symbol,"version":self.version,"cts":u.engine_ms,"system_ms":u.system_ms,"receive_ms":u.receive_ms,"decision_ms":decision_ms,"bid":str(bid),"ask":str(ask),"bid_contracts":str(self.bids[bid]),"ask_contracts":str(self.asks[ask]),"execution":"UNKNOWN"}
+        return {"status":"OBSERVED_ENGINE_BOOK_ONLY","symbol":self.symbol,"version":self.version,"cts":u.engine_ms,"system_ms":u.system_ms,"receive_ms":u.receive_ms,"decision_ms":decision_ms,"bid":str(bid),"ask":str(ask),"bid_contracts":str(self.bids[bid][0]),"ask_contracts":str(self.asks[ask][0]),"execution":"UNKNOWN"}

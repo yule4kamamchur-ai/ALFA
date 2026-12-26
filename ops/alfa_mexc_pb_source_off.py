@@ -8,6 +8,9 @@ from decimal import Decimal
 from hashlib import sha256
 from threading import RLock
 from ops.alfa_mexc_pb_depth_off import Book, Hold, decode, _d
+from mexc_microstructure_v164 import imbalance
+
+PB_DEPTH_LAYOUT = 'MEXC_CONTRACT_PB_PRICE_CONTRACTS_ORDERS_V1'
 
 @dataclass(frozen=True)
 class EngineFrameAnchor:
@@ -56,6 +59,27 @@ class PriceChangeInterval:
     execution: str = "UNKNOWN"
 
 @dataclass(frozen=True)
+class DepthProjection:
+    """Detached engine-book arithmetic only; not a native V176 or PR99 input."""
+    symbol: str
+    generation: str
+    version: int
+    frame_sha256: str
+    cts_ms: int
+    receive_ms: int
+    decision_ms: int
+    bids: tuple
+    asks: tuple
+    v176_qty_imbalance: float
+    v176_count_imbalance: float
+    layout: str = PB_DEPTH_LAYOUT
+    status: str = "OBSERVED_ENGINE_TOP10_ARITHMETIC_ONLY"
+    native_status: str = "HOLD_PB_CLOCK_BOUND_UNKNOWN"
+    exact_bbo_event_ms: None = None
+    local_chronology_status: str = "UNKNOWN_NO_VERIFIED_CLOCK_BOUND"
+    execution: str = "UNKNOWN"
+
+@dataclass(frozen=True)
 class BookReceipt:
     symbol: str
     generation: str
@@ -79,6 +103,8 @@ class BookReceipt:
     bid_price_change: TopChange | None
     ask_price_change: TopChange | None
     execution: str = "UNKNOWN"
+    bid_levels: tuple = ()
+    ask_levels: tuple = ()
     @property
     def age_ms(self):
         return self.decision_ms-self.cts_ms
@@ -115,7 +141,7 @@ class Source:
         self._units(self._book.bids.items())
         self._units(self._book.asks.items())
     def _units(self, rows):
-        if any(q%self._step for _,q in rows):raise Hold("CONTRACT_VOLUME_STEP")
+        if any(q%self._step for _,(q,n) in rows):raise Hold("CONTRACT_VOLUME_STEP")
     def invalidate(self):
         with self._lock:
             self._book.dead=True
@@ -126,7 +152,7 @@ class Source:
     def _top(self):
         b=self._book
         bp=max(b.bids);ap=min(b.asks)
-        return {"bid":(bp,b.bids[bp]),"ask":(ap,b.asks[ap])}
+        return {"bid":(bp,b.bids[bp][0]),"ask":(ap,b.asks[ap][0])}
     def apply_frame(self, frame, *, receive_ms, apply_ms):
         with self._lock:
             b=self._book
@@ -171,13 +197,39 @@ class Source:
             u=b.last
             # Never promise depth beyond the REST seed's known outer boundary.
             # Keep exact immutable known levels and native contract units.
-            bids=tuple(sorted(((p,q) for p,q in b.bids.items() if p>=b.bid_boundary),reverse=True))
-            asks=tuple(sorted((p,q) for p,q in b.asks.items() if p<=b.ask_boundary))
+            bid_levels=tuple(sorted(((p,q,n) for p,(q,n) in b.bids.items() if p>=b.bid_boundary),reverse=True))
+            ask_levels=tuple(sorted((p,q,n) for p,(q,n) in b.asks.items() if p<=b.ask_boundary))
+            bids=tuple((p,q) for p,q,_ in bid_levels)
+            asks=tuple((p,q) for p,q,_ in ask_levels)
             self._issued=BookReceipt(b.symbol,self._generation,b.tick,self._size,self._step,
               self._spec_source,self._seed_version,b.version,u.begin,u.engine_ms,u.system_ms,
               u.receive_ms,self._applied,decision_ms,self._frame_hash,bids,asks,
-              self._change["bid"],self._change["ask"],self._price_change["bid"],self._price_change["ask"])
+              self._change["bid"],self._change["ask"],self._price_change["bid"],self._price_change["ask"],
+              bid_levels=bid_levels,ask_levels=ask_levels)
             return self._issued
+    def depth_projection(self, receipt, *, decision_ms):
+        """Current-source top10 arithmetic, never native quote or age proof.
+
+        The finite REST seed boundary is part of the source contract. If the
+        known side has fewer than ten levels, do not infer unseen levels or
+        normalize an incomplete side. Count-only deltas alter this receipt
+        without fabricating a new top quantity/price change witness.
+        """
+        with self._lock:
+            self.require_current(receipt,decision_ms=decision_ms)
+            bids=receipt.bid_levels[:10];asks=receipt.ask_levels[:10]
+            if len(bids)!=10 or len(asks)!=10:
+                raise Hold("TOP10_SEED_BOUNDARY_UNKNOWN")
+            # Native REST's compact aliases are swapped; V176's named qty
+            # uses contracts and count uses displayed order counts. This
+            # detached result supplies the arithmetic, not the REST tag.
+            contracts=imbalance(sum(float(q) for _,q,_ in bids),sum(float(q) for _,q,_ in asks))
+            orders=imbalance(sum(float(n) for _,_,n in bids),sum(float(n) for _,_,n in asks))
+            if contracts is None or orders is None:raise Hold("TOP10_PROJECTION_UNKNOWN")
+            return DepthProjection(receipt.symbol,receipt.generation,receipt.version,
+                receipt.frame_sha256,receipt.cts_ms,receipt.receive_ms,decision_ms,
+                bids,asks,contracts,orders)
+
     def price_change_interval(self, receipt, side, *, decision_ms):
         """Return the actual previous/current frame interval, if observed.
 
