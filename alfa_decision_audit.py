@@ -227,6 +227,10 @@ class CycleAudit:
             if horizon_diag.opposing_zone_enabled():
                 result['alt_origin_audit']['atlas_source_offers']=horizon_diag.source_offer_report(
                     self.targets,self.target_horizons,origin_reasons,self.now)
+        if self.target_origins is not None:
+            first_passage=horizon_diag.first_passage_report(self.targets,self.target_origins,self.target_horizons,self.now,
+                result.get('alt_origin_audit',{}).get('status')=='OBSERVED')
+            if first_passage is not None:result.setdefault('alt_origin_audit',{})['first_passage_diagnostics']=first_passage
         if unavailable_counts:
             result['funded_admission_unavailable'] = {order: dict(counts) for order, counts in unavailable_counts.items()}
         if self.market_diagnostics_requested:

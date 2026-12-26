@@ -444,7 +444,11 @@ def main() -> int:
             state,receipt=run_shadow_cycle(args.state_dir.absolute(),args.shadow_dir,bootstrap=args.bootstrap)
             print('ALFA private Shadow: '+receipt['status'],flush=True)
         else:
-            state = run_one(args.state_dir.absolute(), bootstrap=args.bootstrap, **opts)
+            # Passive first-passage observer follows the same protected CLI
+            # authority; direct/detached run_one calls remain default OFF.
+            from alfa_alt_first_passage_diag import capture
+            with capture(args.atlas_native is True):
+                state = run_one(args.state_dir.absolute(), bootstrap=args.bootstrap, **opts)
     except (OSError, ValueError) as exc:
         print(f'ALFA PAPER cycle failed: {exc}', flush=True)
         return 2
