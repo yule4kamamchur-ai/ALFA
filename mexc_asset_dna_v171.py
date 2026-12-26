@@ -243,6 +243,12 @@ def displaced(c,series,zones,now,*,reachability_research=None,_confirmed_continu
         if source or detector_level is None:return [],'V171_CONTINUATION_RETEST_PROOF_UNKNOWN'
         level,known=detector_level
         levels=[(level,level,known,'ORIGIN_RETEST')]
+    elif c.get('atlas_wave'):
+        import atlas_wave
+        if not atlas_wave.active() or c['order_type'] != 'LIMIT' or source or not contiguous(five,300000,30):
+            return [],'ATLAS_NO_DISPLACEMENT'
+        level = c['atlas_wave']['level']
+        levels = [(level,level,c['signal_known_ts'],'ORIGIN_RETEST')]
     elif source:
         lo,hi,known=source.get('low'),source.get('high'),source.get('known')
         if not all(isinstance(v,(int,float)) and math.isfinite(v) for v in (lo,hi,known)) or lo<=0 or hi<lo or known>now or source.get('side')!=s:
@@ -283,6 +289,12 @@ def displaced(c,series,zones,now,*,reachability_research=None,_confirmed_continu
         if ask-bid>.20*d:continue
         # The old target is not evidence for the new geometry. Search anew.
         r=rates(c['symbol'],'LIMIT');x={**c,**r,'entry':e,'stop':stop,'risk':d,'tp':e+s*d,'target_kind':'SMC_PLACEHOLDER','order_type':'LIMIT','maker_pullback':True,'alpha_limit_strict':True,'limit_ttl_min':45,'fee_rate':(r['entry_fee_rate']+r['exit_fee_rate'])/2,'slippage_rate':(r['entry_slip_rate']+r['exit_slip_rate'])/2,'spread_cost_rate':.0004+(ask-bid)/(2*e),'signal_id':str(c['signal_id'])+':DNA:'+str(e),'v171_entry':{'kind':kind,'level':level,'known':known,'h1_anchor':anchor,'h1_known':anchor_known,'offset_atr':.65 if kind=='M5_SWEEP_PROXY' else None},'v1684_entry_optimizer':True,'structural_anchor':anchor}
+        if c.get('atlas_wave'):
+            executable = ask if s == 1 else bid
+            distance = s*(executable-e)
+            if not 4.999999 <= distance/tick <= 12.000001 or distance+tick > atlas_wave.budget(five,s):
+                continue
+            x['limit_ttl_min'] = 15
         if screen is not None:
             reachability_research['native_valid_examined']+=1
             executable_quote=ask if s==1 else bid
@@ -585,6 +597,9 @@ def admission(c,z,history,now,htf=None,local=None,*,evidence_cache=None,btc_pres
     if expansion:score+=1.
     if probation:score-=(.75 if rehabilitated else 1.0)
     if regime=='FLAT' and not is_sweep:score-=.5
+    if reason is None:
+        import atlas_wave
+        reason = atlas_wave.veto(c, now)
     eligible=reason is None
     return {'eligible':eligible,'status':reason or ('V180_OPTIMIZED_PROBATION' if validated_challenger else 'V176_MODERATE_ALPHA_MARKET' if (moderate_market_ok and not preferred and not nonpref_market_proven) else ('V171_REHABILITATED_PROBATION' if rehabilitated else ('V171_PROBATION_STRICT' if probation else 'V1711_ASSET_DNA_PAPER'))),'v171_route_health':health,'v1711_regime':regime,'v1711_local_expansion':expansion,'expected_r':0.,'expected_usd':0.,'p_fill':1.,'p_target':None,'v171_rank':score,'v171_evidence':ev,'v171_preferred':preferred,'net_tp_usd':z['v168_net_tp_usd'],'planned_loss_usd':z['portfolio_reserved_risk_usd'],'validated':False,'n':ev['exact_n'],'effective_n':ev['exact_effective_n']}
 

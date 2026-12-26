@@ -98,6 +98,9 @@ def levels(c,series,now,smc_zones=(),*,capture_alt=False):
         out.append({**c,'tp':tp,'target_kind':'V1684_CONFIRMED_ZONE',**({'v1686_target_zone':kind} if kind else {}),**{'v1684_'+k:v for k,v in info(tp).items()}})
         alt_receipts.target_level(out[-1],x)
         if capture_alt and '_primary_alt_source' in x:out[-1]['_primary_alt_source']=x['_primary_alt_source']
+        if c.get('atlas_wave'):
+            source = x.get('_primary_alt_source') or {}
+            out[-1]['atlas_swing'] = source.get('step') in (900000,3600000,14400000)
         horizon_diag.source_target(trace,x,out[-1],now)
     # Measured move from a real, closed pre-break range. Projection, not an
     # observed resistance level. Never increase the projection to meet $7.
