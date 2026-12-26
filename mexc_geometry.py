@@ -15,6 +15,8 @@ PROFILES = {
     'SUI_USDT': (1.70, 1.35, .28, 2.5), 'NEAR_USDT': (1.70, 1.35, .28, 2.5),
     'ATOM_USDT': (1.70, 1.35, .28, 2.5),
 }
+from atlas_roster import NAMES as RADAR_NAMES
+PROFILES.update({symbol: PROFILES["NEAR_USDT"] for symbol in RADAR_NAMES})
 FAMILY_TARGET = {
     'LIQUIDITY_SWEEP': 2.25, 'TREND_PULLBACK': 2.5, 'BREAKOUT_RETEST': 2.6,
     'MOMENTUM': 2.8, 'FAILED_BREAKOUT': 2.25, 'EXHAUSTION': 2.2,
