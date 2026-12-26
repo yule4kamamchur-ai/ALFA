@@ -23,19 +23,24 @@ def filter_pool(candidates,frames,now,*,active):
     report=dict(version=VERSION,mode='PAPER_ENTRY_FILTER' if active else 'DISABLED',
                 checked=0,passed=0,blocked_conflict=0,blocked_unknown=0,
                 symbols={},automatic_promotion=False)
-    if not active:return list(candidates),{},report
+    import atlas_intraday as pilot
+    exclusive=pilot._SCOPE.get() is not None
+    if not active and not exclusive:return list(candidates),{},report
     kept=[];blocked={};by=defaultdict(Counter)
     for c in candidates:
         report['checked']+=1
         sym=str(c.get('symbol') or 'UNKNOWN')
         by[sym]['checked']+=1
+        if exclusive and (not active or not pilot.verified(c,now)):
+            blocked[id(c)]='LEGACY_SHADOW_ONLY'
+            report['legacy_excluded']=report.get('legacy_excluded',0)+1
+            continue
         reason=UNAVAILABLE
         try:
             ctx=c.get('v178_context') or {};frozen=ctx.get('alt_trend_v1')
             fresh=trend_verdict(frames.get(sym),c.get('side'),ctx,now)
             # Validate frozen placement-time verdict against current cycle.
             if fresh.get('status')=='OBSERVED' and fresh==frozen:
-                import atlas_intraday as pilot
                 if pilot.marked(c):
                     reason=None if pilot.reversal(c,fresh,now) else CONFLICT
                 elif fresh.get('joint_retest')=='PASS':reason=None

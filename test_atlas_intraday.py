@@ -178,3 +178,51 @@ class Pilot(unittest.TestCase):
         self.assertIsNone(pilot.close_135(b,now+900000))
         a['opened_ts']+=1
         self.assertIsNone(pilot.close_135(b,now))
+
+class Comparison(unittest.TestCase):
+    def test_same_feed(self):
+        import atlas_comparison as compare
+        book={'_v167_slots':['x'],'x_history':[dict(route='MARKET',placed_ts=10,closed_ts=12,net_usd=2.,net_r=.5),
+              dict(route='LIMIT',placed_ts=10,closed_ts=13,net_usd=-1.,net_r=-.25)]}
+        book['x_unfilled']=[dict(placed_ts=11)]
+        stats=compare.report(book,10)
+        self.assertEqual(stats['MARKET']['win_pct'],100.)
+        self.assertEqual(stats['LIMIT']['fill_pct'],50.)
+        self.assertEqual(stats['LIMIT']['net_usdt'],-1.)
+        self.assertIsNone(compare.report(book,20)['LIMIT']['win_pct'])
+
+    def test_legacy_excluded_even_if_trend_disabled(self):
+        import alfa_alt_trend_pilot as rule
+        c=dict(symbol='SUI_USDT',side=1,signal_id='other',v167_route='SMC_SWEEP_MSS')
+        token=pilot._SCOPE.set({'issued':{}})
+        try:
+            for enabled in (True,False):
+                kept,reasons,_=rule.filter_pool([c],{},NOW,active=enabled)
+                self.assertFalse(kept)
+                self.assertEqual(reasons[id(c)],'LEGACY_SHADOW_ONLY')
+        finally:
+            pilot._SCOPE.reset(token)
+        self.assertEqual(rule.filter_pool([c],{},NOW,active=False)[0],[c])
+
+    def test_comparison_isolated(self):
+        import atlas_comparison as compare
+        from copy import deepcopy
+        import test_alfa_runtime as stock
+        import alfa_runtime as runtime
+        import os
+        root={}
+        with patch.dict(os.environ):
+            runtime._paper_environment()
+            for i in range(2):
+                now=NOW+i*120000
+                state=sc.run_scan(fetcher=stock.fixture,now_ms=now,memory={},apply_locks=False,primary_profit=True)
+                inputs=state.pop('_v164_inputs')
+                flow=state.pop('_v164_flow')
+                old=deepcopy((state,inputs,flow))
+                book={'balance':93}
+                summary={'asof_ts':now}
+                compare.compare(root,sc,state,inputs,flow,book,summary)
+                self.assertEqual(summary['strategy_comparison']['status'],'PAIRED')
+                self.assertEqual(summary['strategy_comparison']['paired_cycles'],i+1)
+                self.assertEqual((state,inputs,flow),old)
+                self.assertEqual(book,{'balance':93})
