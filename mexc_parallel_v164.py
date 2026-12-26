@@ -210,6 +210,9 @@ def update(sc,root,state,inputs,flow,allow_new=True,legacy_ledger=(),primary_pro
             import json
             json.dumps(book,allow_nan=False);json.dumps(summary,allow_nan=False)
             books[v168.PROFILE]=book;result[v168.PROFILE]=summary
+            if primary_profit and (summary.get('intraday_pilot') or {}).get('exclusive'):
+                import atlas_comparison
+                atlas_comparison.compare(root,sc,state,inputs,flow,book,summary)
         except Exception as exc:
             logging.exception('v16.8 independent PAPER failed')
             result[v168.PROFILE]={'mode':'ERROR','error':type(exc).__name__,'previous':books.get(v168.PROFILE,{}).get('last_summary')}

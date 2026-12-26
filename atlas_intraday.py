@@ -34,6 +34,14 @@ def run(update, ordinary, sc, book, state, *args, **kwargs):
                and (state.get('health') or {}).get('source') == 'GITHUB_ACTIONS'
                and engine._primary_budget_enabled() and engine.cat_a.guards_enabled()
                and engine.dna.enabled() and engine.alt_trend_pilot.enabled())
+    # Any non-native primary run on deployed main may manage existing positions
+    # but cannot fall back to opening a legacy order.
+    if (not enabled and getenv('GITHUB_REPOSITORY')=='yule4kamamchur-ai/ALFA'
+            and getenv('GITHUB_REF')=='refs/heads/main'
+            and getenv('GITHUB_EVENT_NAME')=='workflow_dispatch'
+            and (state.get('health') or {}).get('source')=='GITHUB_ACTIONS'
+            and engine._primary_budget_enabled()):
+        kwargs['allow_new']=False
     scope = {'book':book, 'issued':{}, 'counts':{'MARKET':0,'LIMIT':0,'errors':0}}
     token = _SCOPE.set(scope if enabled else None)
     try:
@@ -52,7 +60,7 @@ def run(update, ordinary, sc, book, state, *args, **kwargs):
                 if ((a.get('symbol'),a.get('placed_ts')) not in previous
                         and (a.get('placed_ts') or 0) >= now):
                     a['atlas_session_end_ms'] = end
-            result['intraday_pilot'] = {'model':MODEL,'enabled':True,
+            result['intraday_pilot'] = {'model':MODEL,'enabled':True,'exclusive':True,
                                         'session_end_ms':end,**scope['counts']}
         return result
     finally:
