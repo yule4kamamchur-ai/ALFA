@@ -42,6 +42,19 @@ def exercise(enabled):
     return out,opts
 
 class TestMarketCycleFunnel(unittest.TestCase):
+    def test_funded_unavailable_reason_preserves_the_stage(self):
+        audit = da.CycleAudit(NOW, market_diagnostics=True)
+        market, limit, unfunded = cand(), cand('LIMIT', 1), cand(n=2)
+        for i, c in enumerate((market, limit, unfunded)):
+            audit.target(i, c, {'money_ok': i < 2})
+        reasons = {id(market): 'NO_FREE_RISK_SLOT_OR_REPLACEMENT',
+                   id(limit): 'QUIET_HOURS', id(unfunded): 'QUIET_HOURS'}
+        out = audit.finish({}, [market, limit, unfunded], [], [], [], [], unavailable_reasons=reasons)
+        self.assertEqual(out['target_outcomes'], {'ADMISSION_UNAVAILABLE': 3})
+        self.assertEqual(out['funded_admission_unavailable'], {
+            'MARKET': {'NO_FREE_RISK_SLOT_OR_REPLACEMENT': 1},
+            'LIMIT': {'QUIET_HOURS': 1}})
+
     def test_full_stage_order_and_identity_receipts(self):
         out,opts=exercise(True)
         f=out['market_limit_funnel'];self.assertEqual(f['status'],'OBSERVED')

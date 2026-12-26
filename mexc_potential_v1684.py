@@ -37,7 +37,7 @@ def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None):
             crossed=any(s*((x.high if s==1 else x.low)-p)>tick for x in r[i+depth+1:])
             raw=(s*(p-e),step,not crossed);levels.append(raw)
             horizon_diag.source_raw(_source_trace,raw,'SWING',step)
-            if capture_alt and step in (900000,3600000):sources[id(raw)]=dict(step=step,center_ts=b.ts,native_level=p,distance=raw[0],confirmed_ms=b.ts+step*(depth+1))
+            if capture_alt and step in horizon_diag.SWING_SOURCE_STEPS:sources[id(raw)]=dict(step=step,center_ts=b.ts,native_level=p,distance=raw[0],confirmed_ms=b.ts+step*(depth+1))
             alt_receipts.pivot(c,raw,step,p,b.ts+step*(depth+1),around+r[i+depth+1:]+(r[-15:] if step==300000 else []))
     for zone in smc_zones:
         # Target the proximal edge of an opposing live supply/demand zone.

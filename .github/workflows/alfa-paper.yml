@@ -156,6 +156,10 @@ jobs:
           ALFA_CAT_A_RELATIVE_OPPOSED: 'false'
           ALFA_CAT_A_MIN_NET_RR: 'disabled'
           ALFA_PRIMARY_DEPTH_LAST: 'true'
+          # Activate the independently verified native retests on ordinary persisted PAPER cycles.
+          ALFA_MARKET_BREAK_RETEST_ENABLED: ${{ !inputs.reset_session_v2 && !inputs.candidate_only_v2 && !inputs.bootstrap && inputs.persist && github.ref_protected && github.run_attempt == 1 && inputs.dna_v2_successor_permit == '' && inputs.shared_off_permit == '' && steps.auto_permit.outputs.eligible != 'true' && steps.staged_permit.outputs.eligible != 'true' && steps.shadow_prepare.outcome != 'success' && vars.ALFA_MARKET_BREAK_RETEST_ENABLED != 'false' }}
+          ALFA_LIMIT_CONTINUATION_NATIVE_RETEST_ENABLED: ${{ !inputs.reset_session_v2 && !inputs.candidate_only_v2 && !inputs.bootstrap && inputs.persist && github.ref_protected && github.run_attempt == 1 && inputs.dna_v2_successor_permit == '' && inputs.shared_off_permit == '' && steps.auto_permit.outputs.eligible != 'true' && steps.staged_permit.outputs.eligible != 'true' && steps.shadow_prepare.outcome != 'success' && vars.ALFA_LIMIT_CONTINUATION_NATIVE_RETEST_ENABLED != 'false' }}
+          ALFA_PRIMARY_H4_BASE_PROOF: ${{ vars.ALFA_PRIMARY_H4_BASE_PROOF != 'false' }}
           ALFA_NATIVE_DNA_V2_SUCCESSOR_REQUESTED: ${{ inputs.dna_v2_successor_permit != '' }}
           ALFA_NATIVE_DNA_V2_REQUESTED: ${{ inputs.dna_v2_prospective_permit != '' }}
           ALFA_NATIVE_DNA_AB_SOURCE_CAPTURE: ${{ !inputs.reset_session_v2 && !inputs.candidate_only_v2 && inputs.persist && inputs.bootstrap == false && github.run_attempt == 1 && github.ref_protected && github.ref == 'refs/heads/main' }}

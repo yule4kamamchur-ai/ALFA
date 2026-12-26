@@ -159,12 +159,13 @@ class CycleAudit:
         candidate_v2.target(candidate,self.now,raw_id)
 
     @_safe
-    def finish(self, diag, pool, available, after_gate, after_pressure, selected, *, after_pilot=None, pilot_reasons=None, final_rejections=None, native_active=()):
+    def finish(self, diag, pool, available, after_gate, after_pressure, selected, *, after_pilot=None, pilot_reasons=None, final_rejections=None, native_active=(), unavailable_reasons=None):
         if after_pilot is None:after_pilot=after_pressure
         pilot_reasons=pilot_reasons or {}
         pools = [set(map(id, x)) for x in (pool,available,after_gate,after_pressure,after_pilot,selected)]
         route_counts, outcomes, detail = Counter(), Counter(), []
         origin_reasons=[]
+        unavailable_counts = {}
         for d in diag.values():
             route_counts.update(str(v or 'UNKNOWN') for v in (d.get('entry_routes') or {}).values())
         for i,(raw,c,o) in enumerate(self.targets,1):
@@ -177,6 +178,11 @@ class CycleAudit:
             elif ident in pools[0]: reason='ADMISSION_UNAVAILABLE'
             else: reason=str(o.get('reason') or 'NOT_ELIGIBLE')
             outcomes[reason] += 1
+            if (reason == 'ADMISSION_UNAVAILABLE' and o.get('money_ok') is True
+                    and unavailable_reasons and ident in unavailable_reasons):
+                order = c.get('order_type')
+                if order in ('MARKET', 'LIMIT'):
+                    unavailable_counts.setdefault(order, Counter())[unavailable_reasons[ident]] += 1
             if self.native_ab_cycle is not None:self.native_ab_cycle.record(c,o,reason,pools,final_rejections,native_active)
             if self.base_context_cycle is not None:self.base_context_cycle.outcome(c,reason)
             if self.market_cycle is not None:self._market('target',raw,c,o,reason,pools,final_rejections,native_active)
@@ -218,6 +224,8 @@ class CycleAudit:
         if self.target_origins is not None and result.get('alt_origin_audit',{}).get('status')=='OBSERVED':
             result['alt_origin_audit']['base_source_missing_provenance']=horizon_diag.source_missing_report(
                 self.targets,self.target_origins,self.target_horizons,origin_reasons,self.now)
+        if unavailable_counts:
+            result['funded_admission_unavailable'] = {order: dict(counts) for order, counts in unavailable_counts.items()}
         if self.market_diagnostics_requested:
             report=self._market('report')
             if report is None:report={'version':market_diag.CYCLE_VERSION,'status':'INCOMPLETE'}

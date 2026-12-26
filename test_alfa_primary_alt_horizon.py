@@ -201,6 +201,99 @@ class PricePath(unittest.TestCase):
         self.assertFalse(h.historical_verified(c,now+1))
 
 
+class H4SwingPricePath(unittest.TestCase):
+    H4 = 14400000
+    M1 = 60000
+
+    def fixture(self, side=1, order='MARKET'):
+        from types import SimpleNamespace
+
+        candidate, m15, h1, _ = PricePath().fixture()
+        m15[40][2] = m15[40][4] + .3  # Only H4 owns the exact alternative price.
+        signal = candidate['signal_known_ts']
+        now = signal + 2 * self.M1 + 22000
+        minute = signal // self.M1 * self.M1
+        hour4 = signal // self.H4 * self.H4
+        m1 = [[t, 100., 100.3, 99.8, 100.] for t in range(minute, minute + 2 * self.M1, self.M1)]
+        h4 = [[hour4 - (16-i)*self.H4, 100., 102. if i == 6 else 100.4, 99.6, 100.] for i in range(16)]
+
+        def bars(rows):
+            if side == -1:
+                rows = [[t, 200-o, 200-lo, 200-hi, 200-cl] for t,o,hi,lo,cl in rows]
+            return [SimpleNamespace(ts=t, open=o, high=hi, low=lo, close=cl) for t,o,hi,lo,cl in rows]
+
+        native = {**candidate, 'side':side, 'stop':100.-side, 'tp':100.+2.25*side, 'risk':1.,
+                  'target_kind':'NATIVE_TEST', 'order_type':order, 'quote_valid':True, 'quote_ts':now-10,
+                  'bid':100.+.1*side, 'ask':100.+.1*side+.01}
+        for key in (h.SOURCE, h.READY, 'primary_target_frozen', 'primary_target_origin'):
+            native.pop(key)
+        return native, (bars(m1), [], bars(m15), bars(h1), bars(h4)), now
+
+    def alternative(self, c, series, now):
+        from mexc_profit_v168 import potential_targets
+
+        price = 100. + 2. * c['side']
+        return next(x for x in potential_targets(c,series,now) if x['tp'] == price)
+
+    def test_exact_native_h4_producer_live_and_historical_both_sides(self):
+        for side in (1,-1):
+            for order in ('MARKET','LIMIT'):
+                with self.subTest(side=side, order=order):
+                    c,series,now = self.fixture(side,order)
+                    with h.cycle(now,[{'symbol':c['symbol'],h.READY:now-30}],True):
+                        alt = self.alternative(c,series,now)
+                        self.assertEqual(alt['primary_target_origin'],'ALTERNATIVE_BASE')
+                        self.assertTrue(h.live_verified(alt))
+                        self.assertEqual(alt[h.PROOF]['source']['step'],self.H4)
+                        self.assertEqual(alt['primary_target_frozen'],[alt[k] for k in h.FIELDS])
+                        self.assertTrue(any(path[-1] == 'TP' for path in alt[h.PROOF]['paths']))
+                        self.assertFalse(h.live_verified({**alt,'quote_ts':alt['quote_ts']-1}))
+                    persisted = {k:v for k,v in alt.items() if k not in ('quote_ts','quote_valid')}
+                    self.assertTrue(h.historical_verified(persisted,now))
+                    self.assertFalse(h.historical_verified({**persisted,'ask':alt['ask']+.01},now))
+
+    def test_h4_requires_causal_neighbor_and_observed_untouched_path(self):
+        for edit, expected in (('gap','H4_LIVENESS_UNKNOWN'),('touch','H4_TARGET_ALREADY_TOUCHED'),
+                               ('quote','H4_LIVENESS_UNKNOWN'),('future','SOURCE_CLOCK_UNKNOWN')):
+            with self.subTest(edit=edit):
+                c,series,now = self.fixture()
+                m1, m5, m15, h1, h4 = series
+                if edit == 'gap':m1 = m1[1:]
+                elif edit == 'touch':m1[0].high = 102.
+                elif edit == 'quote':c['quote_ts'] = c['signal_known_ts'] - 1
+                else:
+                    h4[6].high, h4[-2].high = h4[-2].high, h4[6].high
+                    # The pivot's right neighbor is closed on decision time only.
+                    c['signal_known_ts'] = h4[-1].ts + self.H4
+                with h.cycle(now,[{'symbol':c['symbol'],h.READY:now-30}],True):
+                    alt = self.alternative(c,(m1,m5,m15,h1,h4),now)
+                    self.assertFalse(h.live_verified(alt))
+                    self.assertEqual(h.diagnostic_status(alt,now),expected)
+
+    def test_switch_blocks_new_h4_issuance_and_preserves_historical_witnesses(self):
+        import os
+        from unittest.mock import patch
+
+        c,series,now = self.fixture()
+        rows = [{'symbol':c['symbol'],h.READY:now-30}]
+        with h.cycle(now,rows,True):
+            placed = self.alternative(c,series,now)
+            self.assertTrue(h.live_verified(placed))
+        legacy,m15,h1,legacy_now = PricePath().fixture()
+        with patch.dict(os.environ,{'ALFA_PRIMARY_H4_BASE_PROOF':'false'}):
+            with h.cycle(now,rows,True):
+                disabled = self.alternative(c,series,now)
+                self.assertNotIn(h.PROOF,disabled)
+                self.assertEqual(h.diagnostic_status(disabled,now),'NOT_ATTEMPTED_H4_DISABLED')
+                self.assertTrue(h.diagnostic_complete(now))
+            self.assertTrue(h.historical_verified(placed,now))
+            with h.cycle(legacy_now,[{'symbol':legacy['symbol'],h.READY:legacy[h.READY]}],True):
+                preissue = h.verify_alt_horizon(legacy,m15,h1,legacy_now)
+                h.issue(legacy,m15,h1,legacy_now,legacy[h.SOURCE])
+                self.assertEqual(preissue,legacy[h.PROOF])
+                self.assertTrue(h.live_verified(legacy))
+
+
 class MissingSourceProvenance(unittest.TestCase):
     NOW=3600000*500000
 

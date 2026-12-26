@@ -1210,7 +1210,8 @@ def potential_targets(c,series,now,smc_zones=()):
             source=x.pop(alt_horizon.SOURCE,None)
             x.pop(alt_horizon.PROOF,None);x.pop(alt_horizon.DIGEST,None)
             if x[PRIMARY_TARGET_ORIGIN]=='ALTERNATIVE_BASE' and source is not None and isinstance(series,(tuple,list)) and len(series)>=4:
-                alt_horizon.issue(x,series[2],series[3],now,source)
+                alt_horizon.issue(x,series[2],series[3],now,source,
+                    closed_h4=series[4] if len(series)>=5 else (),closed_m1=series[0])
             elif x[PRIMARY_TARGET_ORIGIN]=='ALTERNATIVE_BASE':
                 alt_horizon.note_diagnostic(x,now,'NOT_ATTEMPTED_INPUT_CLOCK' if not alt_horizon.active() else
                     'NOT_ATTEMPTED_SOURCE_MISSING' if source is None else 'NOT_ATTEMPTED_FRAME_MISSING')
@@ -1781,7 +1782,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         stc=st.select(sc,base,[],book['consumed_signals'],now,'ST_M15_CONTROL',m1=m1,m15=m15,h1=h1,contract=base['contract_spec'],spec=specs[sym]);d['st_reason']=stc.get('st166',{}).get('reason')
         new,route_reasons=entries.select(sc,base,book['consumed_signals'],now,m1=m1,m5=m5,m15=m15,h1=h1,spec=specs[sym],defer_target=True)
         smc_zones=smc.structure_map(series,now,float(base['tick']),symbol=sym)
-        early_new,early_reasons,local=early.select(sc,base,book['consumed_signals'],now,m1=m1,m5=m5,m15=m15,h1=h1,spec=specs[sym])
+        early_new,early_reasons,local=early.select(sc,base,book['consumed_signals'],now,m1=m1,m5=m5,m15=m15,h1=h1,spec=specs[sym],market_break_retest=(_primary_budget_enabled() and dna.enabled() and dna.asset_class(sym)=='ALT' and cat_a.guards_enabled() and early.market_break_retest_enabled() and replaceable is None and not book.get(slot(sym)+'_active')))
         smc_new,smc_reasons=smc.select(sc,base,series,specs[sym],now,book['consumed_signals'],smc_zones,local=local)
         if private_policy is None and cat_a.guards_enabled():
             # Native wave() returns 0 for insufficient/gapped/stale bars or zero scale.
@@ -1808,7 +1809,9 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         seen=set()
         htf_ctx = st.context(m15, h1, now) if confluence.enabled() or dna.enabled() or paired.enabled() else None
         if audit.base_context_cycle is not None:audit.base_context(sym,htf_ctx,local,series,state.get('btc_macro'))
-        raw_dir_pool = [{'side': r.get('side'), 'v167_route': route(r)} for r in candidates + alternatives + new + smc_new + early_new + rebuilt if route(r) and route(r) not in RESEARCH_ROUTES and r.get('side') in (1, -1) and r.get('status') in ('READY', 'WATCH')]
+        # New MARKET nomination must not act as legacy confluence evidence.
+        # Its own native DNA admission does not consult the confluence map.
+        raw_dir_pool = [{'side': r.get('side'), 'v167_route': route(r)} for r in candidates + alternatives + new + smc_new + early_new + rebuilt if not early.is_break_retest_candidate(r) and route(r) and route(r) not in RESEARCH_ROUTES and r.get('side') in (1, -1) and r.get('status') in ('READY', 'WATCH')]
         agree_map, oppose_map = confluence.direction_map(raw_dir_pool) if confluence.enabled() else ({1: set(), -1: set()}, {1: set(), -1: set()})
         for rawc in candidates+alternatives+new+smc_new+early_new+rebuilt:
             name=route(rawc)
@@ -1830,6 +1833,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
             if route_diag.get(name) not in ('SHADOW','ELIGIBLE'):route_diag[name]='GEOMETRY_OK'
             c["v178_origin"]=paired.origin(c)
             c["v178_context"]=paired.context(htf_ctx,local,base.get("relative_alpha"),base.get("v178_relative"),c["side"],state.get("btc_macro"))
+            if early.is_break_retest_candidate(c):c['v178_context']['entry_model']=early.BREAK_RETEST
             try:
                 c["v178_context"]["alt_trend_v1"]=alt_trend.trend_verdict(alt_trend_frames.get(sym),c["side"],c["v178_context"],now)
             except Exception:
@@ -1845,6 +1849,35 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                         funded_pre_cap.record_funding(dna_source_ref['raw_id'],c,book,candidate_book,cap,replaceable,now,prepared_candidate_sha256=dna_source_ref['prepared_candidate_sha256'])
                 entry_variants,why=dna.displaced(c,series,smc_zones,now)
                 market,mkt_why=dna.market_variant_reason(c,series,now)
+                # This native BOS submodel has only a confirmed MARKET
+                # intent; do not send displaced LIMIT variants to targets.
+                # Keep the protected native DNA pre-cap seam byte-identical.
+                if name==early.BOS:
+                    is_retest=early.is_break_retest_candidate(c)
+                    if is_retest:entry_variants,why=[],mkt_why
+                    if market is not None:
+                        # Native H1 sizing may collapse distinct raw stops
+                        # onto an identical MARKET geometry for one BOS.
+                        # Preserve the earlier native original, not a clone.
+                        mk=('BOS_MARKET_GEOMETRY',market.get('signal_event_key'),market['side'],
+                            market['entry'],market['stop'],market['tp'],market.get('target_kind'))
+                        if is_retest and mk in seen:market=None;mkt_why=why='SAME_EVENT_NATIVE_MARKET_GEOMETRY'
+                        else:seen.add(mk)
+                # Native detector-owned LIMIT alternative only. The frozen
+                # generic pre-cap seam above is unchanged; never replace its
+                # baseline, reuse the private B scope, or bypass final gates.
+                if (name==early.CONTINUATION and c.get('order_type')=='LIMIT'
+                        and any(rawc is r for r in early_new)
+                        and _primary_budget_enabled() and cat_a.guards_enabled()
+                        and dna.detector_continuation_retest_enabled()
+                        and replaceable is None and not book.get(slot(sym)+'_active')):
+                    proposal=dna.detector_continuation_retest_proposal(sc,c,series,smc_zones,now,
+                        base=base,consumed=book['consumed_signals'],spec=specs[sym])
+                    if (proposal['status']=='NATIVE_ORIGIN_CANDIDATE_ONLY'
+                            and proposal['baseline']==entry_variants and proposal['baseline_reason']==why):
+                        entry_variants=entry_variants+[{**x,'v178_context':{
+                            **(x.get('v178_context') or {}),'entry_model':dna.CONTINUATION_RETEST_MODEL}}
+                            for x in proposal['additional']]
                 if audit.market_cycle is not None:audit.dna_variant(audit_id,entry_variants,market,mkt_why)
                 if market is not None:entry_variants.append(market)
                 if not entry_variants:
@@ -1991,6 +2024,21 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
             if _sym in diag:
                 _rj=diag[_sym].setdefault('rejections',[])
                 if 'QUIET_HOURS_00_07' not in _rj:_rj.append('QUIET_HOURS_00_07')
+    unavailable={}
+    if pool and private_policy is None and _primary_budget_enabled():
+        available_ids={id(c) for c in eligible}
+        for c in pool:
+            if id(c) in available_ids:
+                continue
+            if not allow_new:
+                reason='NEW_ENTRIES_DISABLED'
+            elif quiet_hours:
+                reason='QUIET_HOURS'
+            elif c.get('symbol') not in universe.ACTIVE_SYMBOLS:
+                reason='SYMBOL_NOT_ACTIVE'
+            else:
+                reason='NO_FREE_RISK_SLOT_OR_REPLACEMENT'
+            unavailable[id(c)]=reason
     audit_available=list(eligible);audit_after_gate=list(eligible)
     # v17.6: signal freshness + order-flow veto, main account only. Shadow probes keep the unfiltered candidates.
     if eligible:
@@ -2044,11 +2092,17 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     for sym,record in limit_cancellations.items():
         diag.setdefault(sym,{})['limit_cancelled']={k:record[k] for k in ('reason','ts','entry','replacement_symbol','distance_r','distance_atr') if k in record}
 
+    # Only the verified new-market model is excluded from fresh legacy
+    # hypothetical enrollment. Keep actual native orders/history and the
+    # ordinary legacy probe/pair policy unchanged; filter before quota rank.
+    def legacy_enrollment(c):
+        return (c.get('v178_context') or {}).get('entry_model') not in (early.BREAK_RETEST,dna.CONTINUATION_RETEST_MODEL)
+    legacy_watch_pool=[c for c in watch_pool if legacy_enrollment(c)]
     # Fair bounded probe allocation: one per policy per symbol and no duplicate episode.
-    for c in quota.fair_candidates(watch_pool,RESEARCH_ROUTES):
+    for c in quota.fair_candidates(legacy_watch_pool,RESEARCH_ROUTES):
         if all(c is not pick for pick in selected):probe_start(book,c,now)
     if allow_new and not quiet_hours and paired.enabled():
-        paired.register_candidates(book,selected,quota.fair_candidates(watch_pool,RESEARCH_ROUTES),now)
+        paired.register_candidates(book,[c for c in selected if legacy_enrollment(c)],quota.fair_candidates(legacy_watch_pool,RESEARCH_ROUTES),now)
     book['last_run_ts']=now;book['cycles']=book.get('cycles',0)+1
     cancelled=book.get('v1712_restore_cancelled',[])
     if len(cancelled)>240:
@@ -2093,7 +2147,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         from alfa_primary_depth_gate import report as final_depth_report
         summary['primary_depth_final_gate']=final_depth_report(eligible,selected)
     summary['weak_route_paper_filter']=weak_report
-    summary['decision_audit']=audit.finish(diag,pool,audit_available,audit_after_gate,audit_after_pressure,selected,after_pilot=eligible,pilot_reasons=pilot_reasons,final_rejections=final_rejections,native_active=active) or {'version':'ALFA_DECISION_COVERAGE_1','status':'INCOMPLETE'}
+    summary['decision_audit']=audit.finish(diag,pool,audit_available,audit_after_gate,audit_after_pressure,selected,after_pilot=eligible,pilot_reasons=pilot_reasons,final_rejections=final_rejections,native_active=active,unavailable_reasons=unavailable) or {'version':'ALFA_DECISION_COVERAGE_1','status':'INCOMPLETE'}
     # Continue measuring the unfiltered research challengers alongside the explicit PAPER pilot.
     try:
         summary['relative_research']=relative_research.summarize(relative_prepared,selected,active,{sym:row[0] for sym,row in data.items()},now)
