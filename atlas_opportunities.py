@@ -1,17 +1,25 @@
 """Bounded Actions radar. Research only. Never writes orders or overrides marks."""
 import math
-import re
 from mexc_direction import contiguous, scale
 from mexc_geometry import directional_round
 from mexc_opportunity import rates
 
 M = 60000
+# A USDT suffix also covers equities, indices and commodities. Only known
+# crypto underlyings may enter this research roster. Never grant trade rights.
+CRYPTO = frozenset(asset+'_USDT' for asset in """
+BTC ETH SOL XRP BNB DOGE ADA LINK LTC NEAR AVAX APT SUI ORDI ZEC TAO PEPE
+SKYAI MOVE HYPE STRK ENA WLD AAVE BCH DOT TRX ETC XLM TON XMR ARB OP FIL
+INJ ICP RENDER UNI SHIB BONK WIF BOME SEI POL FET ONDO PENDLE JUP TIA PYTH
+HBAR CRV AERO ALGO STX FARTCOIN TRUMP PENGU LDO AR AXS DASH EOS DYDX SAND
+IMX VET EIGEN ZK ZRO MEGA ASTER BERA IO JTO JASMY GALA GRASS KAITO PUMP
+""".split())
 
 
 def shortlist(tickers, specs, now):
     rows = []
     for symbol, r in tickers.items():
-        if symbol not in specs or not re.fullmatch('[A-Z0-9]{1,24}_USDT',symbol):
+        if symbol not in specs or symbol not in CRYPTO:
             continue
         try:
             bid, ask, amount = (float(r[k]) for k in ('bid1','ask1','amount24'))

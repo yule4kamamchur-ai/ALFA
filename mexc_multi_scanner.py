@@ -2123,15 +2123,19 @@ def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_js
         migrate_metal_slot(mem)
         retirement=universe.retire(mem,int(time.time()*1000))
         # v15.5 uses rolling same-schema PAPER labels only; calibration artifacts are research-only.
+        from mexc_parallel_v164 import KEY as parallel_key, enabled as parallel_enabled, update as parallel_update
+        # The scan only reads prior accounts. Prepare their isolated transaction
+        # before acquiring expiring quotes, without publishing anything early.
+        prepared_book = (deepcopy(mem.get(parallel_key,{}))
+                         if jit_depth is True and allow_new and not manual_requests else None)
         state=run_scan(fetcher=fetcher,deposit=deposit,risk_pct=risk,max_leverage=lev,memory=mem,apply_locks=False,primary_profit=True,
                        **({'trade_flow_diagnostics':True} if trade_flow_diagnostics is True and jit_depth is True and not manual_requests else {}))
         # Isolated challenger accounts use pre-lock market rows, never primary history or slots.
-        from mexc_parallel_v164 import KEY as parallel_key, enabled as parallel_enabled, update as parallel_update
         inputs=state.pop('_v164_inputs',{}); micro=state.pop('_v164_flow',{})
         # Primary V168 runs independently of optional research toggles.
         paper_started=time.monotonic()
         try:
-            book=deepcopy(mem.get(parallel_key,{}))
+            book=prepared_book if prepared_book is not None else deepcopy(mem.get(parallel_key,{}))
             allow_entries = allow_new and os.getenv("BZU_ALLOW_NEW_ENTRIES", "true").lower() in ("true", "1", "yes")
             result=parallel_update(sys.modules[__name__],book,state,inputs,micro,allow_new=parallel_enabled() and allow_entries,primary_profit=True,legacy_ledger=mem.get("opportunity_ledger",{}).get("resolved",[]),allow_new_primary=allow_entries,**({"manual_requests":manual_requests} if manual_requests else {}),
                 **({"jit_depth_fetcher":fetcher} if jit_depth is True and not manual_requests else {}),
