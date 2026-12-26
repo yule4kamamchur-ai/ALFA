@@ -22,7 +22,7 @@ def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None):
     Reject targets passed after the current signal, not all earlier crossings.
     """
     e,s,tick,d=float(c['entry']),int(c['side']),float(c['tick']),float(c['risk'])
-    levels=[];sources={}
+    levels=[];sources={};zone_sources={}
     for step,bars in zip(STEPS[1:],series[1:]):
         r=complete(bars,step,now)[-145:];a=scale(r)
         depth=2 if step==300000 else 1
@@ -47,18 +47,23 @@ def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None):
             raw=(s*(p-e),zone["step"],not zone["touches"]);levels.append(raw)
             horizon_diag.source_raw(_source_trace,raw,"OPPOSING_ZONE",zone["step"])
             alt_receipts.zone_level(c,raw,zone)
+            if (capture_alt and c.get('v167_route')!='MEMORY_RETEST' and
+                    horizon_diag.opposing_zone_enabled() and zone['step'] in horizon_diag.SWING_SOURCE_STEPS):
+                zone_sources[id(raw)]=dict(source_type=horizon_diag.ZONE_SOURCE,zone=dict(zone))
     tol=max(2*tick,.12*d);out=[]
     for raw in sorted(levels):
         distance,step,untouched=raw
         if out and distance-out[-1]['distance']<=tol:
             out[-1]['strength']=max(out[-1]['strength'],step);out[-1]['touches']+=1;out[-1]['untouched']=out[-1]['untouched'] or untouched
-            if capture_alt and '_primary_alt_source' not in out[-1] and id(raw) in sources and distance==out[-1]['distance']:
+            if capture_alt and id(raw) in sources and distance==out[-1]['distance'] and (
+                    '_primary_alt_source' not in out[-1] or out[-1]['_primary_alt_source'].get('source_type')==horizon_diag.ZONE_SOURCE):
                 out[-1]['_primary_alt_source']=sources[id(raw)]
             horizon_diag.source_merge(_source_trace,out[-1],raw,new=False,exact=distance==out[-1]['distance'])
         else:
             out.append(dict(distance=distance,strength=step,touches=1,untouched=untouched))
             alt_receipts.representative(out[-1],raw)
             if capture_alt and id(raw) in sources:out[-1]['_primary_alt_source']=sources[id(raw)]
+            elif id(raw) in zone_sources:out[-1]['_primary_alt_source']=zone_sources[id(raw)]
             horizon_diag.source_merge(_source_trace,out[-1],raw,new=True,exact=True)
     return out
 

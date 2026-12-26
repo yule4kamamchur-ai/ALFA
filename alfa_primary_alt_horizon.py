@@ -12,6 +12,9 @@ import os
 from statistics import mean
 
 VERSION='ALFA_PRIMARY_ALT_BASE_PRICE_PATH_V1'
+ZONE_VERSION='ALFA_PRIMARY_ALT_BASE_OPPOSING_ZONE_V1'
+ZONE_SOURCE='OPPOSING_ZONE'
+ZONE_FIELDS=('kind','side','low','high','known','step','touches','atr')
 FIELDS=('symbol','signal_event_key','signal_id','side','entry','stop','tp','order_type')
 PROOF='primary_alt_horizon_proof'
 DIGEST='primary_alt_horizon_sha256'
@@ -29,7 +32,8 @@ BASE_STATUS=('VERIFIED_CONDITIONAL_PRICE_PATH','NOT_ATTEMPTED_INPUT_CLOCK','NOT_
              'NOT_ATTEMPTED_H4_DISABLED',
              'TARGET_POLICY_UNKNOWN','TARGET_IDENTITY_UNKNOWN','TARGET_CLOCK_UNKNOWN','TARGET_GEOMETRY_UNKNOWN','SOURCE_UNKNOWN',
              'FRAME_UNKNOWN','SOURCE_PIVOT_UNKNOWN','SOURCE_CLOCK_UNKNOWN','SOURCE_GEOMETRY_UNKNOWN','ATR_HISTORY_UNKNOWN',
-             'H4_LIVENESS_UNKNOWN','H4_TARGET_ALREADY_TOUCHED','NO_COMPATIBLE_WINDOWS','NO_TP_FIRST','EVALUATION_ERROR','ISSUE_ERROR')
+             'H4_LIVENESS_UNKNOWN','H4_TARGET_ALREADY_TOUCHED','OPPOSING_ZONE_REPLAY_UNKNOWN',
+             'OPPOSING_ZONE_LIVENESS_UNKNOWN','OPPOSING_ZONE_TARGET_ALREADY_TOUCHED','NO_COMPATIBLE_WINDOWS','NO_TP_FIRST','EVALUATION_ERROR','ISSUE_ERROR')
 M1=60000
 M15=900000
 H1=3600000
@@ -43,12 +47,12 @@ def _time(x):return type(x) is int and x>0
 def _digest(x):return hashlib.sha256(json.dumps(x,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 
 @contextmanager
-def cycle(now,rows,enabled):
+def cycle(now,rows,enabled,*,opposing_zone=False):
     ready={}
     for r in rows:
         if isinstance(r,dict) and isinstance(r.get('symbol'),str):
             sym=r['symbol'];ready[sym]=None if sym in ready else r.get(READY)
-    token=_SCOPE.set((now,ready,{}) if enabled and any(_time(v) and v<now for v in ready.values()) else None)
+    token=_SCOPE.set((now,ready,{},opposing_zone is True) if enabled and any(_time(v) and v<now for v in ready.values()) else None)
     diagnostic=_DIAGNOSTIC.set({'now':now,'rows':{},'observed':set(),'failed':False,'source_rows':{},'source_failed':False} if enabled else None)
     try:yield
     finally:
@@ -56,6 +60,11 @@ def cycle(now,rows,enabled):
         _SCOPE.reset(token)
 
 def active():return _SCOPE.get() is not None
+
+def opposing_zone_enabled():
+    scope=_SCOPE.get()
+    return scope is not None and scope[3]
+
 
 def _diagnostic_key(c):
     # Same frozen target identity across native tag/TTL copies; no exported ID.
@@ -115,7 +124,8 @@ def source_raw(trace,raw,kind,step):
         producer=f'{kind}_{_SOURCE_DIAG_TF.get(step,"UNKNOWN")}'
         if producer not in SOURCE_DIAG_PRODUCERS:producer='UNKNOWN'
         # Independent producer classification, not inferred from presence of SOURCE.
-        trace['raw'][id(raw)]=(producer,kind=='SWING' and step in SWING_SOURCE_STEPS)
+        trace['raw'][id(raw)]=(producer,step in SWING_SOURCE_STEPS and (kind=='SWING' or
+            (kind==ZONE_SOURCE and opposing_zone_enabled())))
     except Exception:trace['failed']=True
 
 def source_merge(trace,merged,raw,*,new,exact):
@@ -262,7 +272,65 @@ def _round(p,tick,side):
     p,t=Decimal(str(p)),Decimal(str(tick))
     return float((p/t).to_integral_value(rounding=ROUND_FLOOR if side==1 else ROUND_CEILING)*t)
 
-def verify_alt_horizon(c,closed_m15,closed_h1,now_ms,*,closed_h4=(),closed_m1=(),_diagnostic=None):
+def _opposing_zone_frame(rows, step, now):
+    frame=[]
+    for row in rows:
+        bar=_ohlc(row)
+        if len(bar)!=5 or not _time(bar[0]) or bar[0]%step:
+            return None
+        if bar[0]+step>now:
+            continue
+        if not _valid_prices(bar):
+            return None
+        frame.append(bar)
+    frame=frame[-180:]
+    if (len(frame)<17 or frame[-1][0]+step!=now//step*step
+            or any(b[0]-a[0]!=step for a,b in zip(frame,frame[1:]))):
+        return None
+    return frame
+
+
+def _verify_opposing_zone(c, source, frames, cutoff, now):
+    # Import lazily: the native producer imports the target module.
+    from types import SimpleNamespace
+    from mexc_smc_v1686 import structure_map
+
+    if set(source)!={'source_type','zone'}:
+        return None
+    zone=source['zone'];side=c['side'];step=zone['step'];known=zone['known']
+    if (type(zone) is not dict or set(zone)!=set(ZONE_FIELDS) or
+            zone['kind'] not in ('ORDER_BLOCK','ACCUMULATION','FVG','SWEEP_MSS') or
+            type(step) is not int or step not in frames or type(zone['side']) is not int or zone['side']!=-side or
+            not _time(known) or known%step or known>=cutoff or
+            type(zone['touches']) is not int or zone['touches']<0 or
+            not all(_num(zone[k]) and zone[k]>0 for k in ('low','high','atr')) or zone['low']>=zone['high']):
+        return None
+    level=zone['low'] if side==1 else zone['high']
+    distance=side*(level-c['entry'])
+    if distance<=c['tick'] or _round(c['entry']+side*distance,c['tick'],side)!=c['tp']:
+        return None
+    frame=_opposing_zone_frame(frames[step],step,now)
+    if frame is None:
+        return None
+    series_index=SWING_SOURCE_STEPS.index(step)+2
+
+    def replay(rows, at):
+        series=[() for _ in range(5)]
+        # structure_map and scale use OHLC only.
+        series[series_index]=[SimpleNamespace(ts=t,open=o,high=hi,low=lo,close=cl) for t,o,hi,lo,cl in rows]
+        return structure_map(series,at,c['tick'])
+
+    if sum(z==zone for z in replay(frame, now))!=1:
+        return None
+    prefix=[bar for bar in frame if bar[0]+step<cutoff]
+    matches=[z for z in replay(prefix, cutoff)
+             if all(z[k]==zone[k] for k in ZONE_FIELDS if k!='touches')]
+    if len(matches)!=1:
+        return None
+    return frame, matches[0]['touches']
+
+
+def verify_alt_horizon(c,closed_m15,closed_h1,now_ms,*,closed_h4=(),closed_m1=(),opposing_zone=False,_diagnostic=None):
     """Return a deterministic, replayable price-path receipt or None (UNKNOWN).
     The caller's ordinary scope supplies actual input readiness and representative.
     Bars received in this scan are decision-known; no historical receive time is invented.
@@ -285,29 +353,40 @@ def verify_alt_horizon(c,closed_m15,closed_h1,now_ms,*,closed_h4=(),closed_m1=()
         risk=side*(entry-sl);gain=side*(tp-entry)
         if risk<=0 or gain<=0 or not 1.8-1e-8<=gain/risk<=2.5+1e-8:return unknown('TARGET_GEOMETRY_UNKNOWN')
         source=c.get(SOURCE)
-        if type(source) is not dict or set(source)!={'step','center_ts','native_level','distance','confirmed_ms'} or type(source['step']) is not int or source['step'] not in SWING_SOURCE_STEPS or not _time(source['center_ts']) or not all(_num(source[k]) for k in ('native_level','distance')):return unknown('SOURCE_UNKNOWN')
-        step=source['step'];center_ts=source['center_ts']
-        if step==H4 and center_ts+2*H4>=cutoff:return unknown('SOURCE_CLOCK_UNKNOWN')
-        m=_frame(closed_m15,M15,cutoff);h=_frame(closed_h1,H1,cutoff)
-        if not m or not h:return unknown('FRAME_UNKNOWN')
-        if step==H4:
-            pivot=_exact_interval(closed_h4,H4,center_ts-H4,center_ts+2*H4)
-            if not pivot:return unknown('SOURCE_PIVOT_UNKNOWN')
-        else:
-            src=m if step==M15 else h
-            hits=[i for i,b in enumerate(src) if b[0]==center_ts]
-            if len(hits)!=1:return unknown('SOURCE_PIVOT_UNKNOWN')
-            ix=hits[0]
-            if ix<=0 or ix>=len(src)-1:return unknown('SOURCE_PIVOT_UNKNOWN')
-            pivot=src[ix-1:ix+2]
-        before,center,after=pivot;p=center[2 if side==1 else 3]
-        if not _time(source['confirmed_ms']) or source['confirmed_ms']!=after[0]+source['step'] or source['confirmed_ms']>=cutoff:return unknown('SOURCE_CLOCK_UNKNOWN')
-        if source['native_level']!=p or source['distance']!=side*(p-entry) or source['distance']<=tick:return unknown('SOURCE_GEOMETRY_UNKNOWN')
-        if not all(side*(p-x[2 if side==1 else 3])>=tick*.5 for x in (before,after)):return unknown('SOURCE_GEOMETRY_UNKNOWN')
-        if _round(entry+side*source['distance'],tick,side)!=tp:return unknown('SOURCE_GEOMETRY_UNKNOWN')
-        if step==H4:
+        is_zone=type(source) is dict and source.get('source_type')==ZONE_SOURCE
+        if is_zone:
+            if opposing_zone is not True or c['v167_route']=='MEMORY_RETEST':return unknown('SOURCE_UNKNOWN')
+            m=_frame(closed_m15,M15,cutoff);h=_frame(closed_h1,H1,cutoff)
+            if not m or not h:return unknown('FRAME_UNKNOWN')
+            zone_proof=_verify_opposing_zone(c,source,
+                {M15:closed_m15,H1:closed_h1,H4:closed_h4},cutoff,now_ms)
+            if zone_proof is None:return unknown('OPPOSING_ZONE_REPLAY_UNKNOWN')
             minutes,quote,reason=_h4_liveness(c,closed_m1,signal,now_ms)
-            if reason:return unknown(reason)
+            if reason:return unknown(reason.replace('H4_','OPPOSING_ZONE_',1))
+        else:
+            if type(source) is not dict or set(source)!={'step','center_ts','native_level','distance','confirmed_ms'} or type(source['step']) is not int or source['step'] not in SWING_SOURCE_STEPS or not _time(source['center_ts']) or not all(_num(source[k]) for k in ('native_level','distance')):return unknown('SOURCE_UNKNOWN')
+            step=source['step'];center_ts=source['center_ts']
+            if step==H4 and center_ts+2*H4>=cutoff:return unknown('SOURCE_CLOCK_UNKNOWN')
+            m=_frame(closed_m15,M15,cutoff);h=_frame(closed_h1,H1,cutoff)
+            if not m or not h:return unknown('FRAME_UNKNOWN')
+            if step==H4:
+                pivot=_exact_interval(closed_h4,H4,center_ts-H4,center_ts+2*H4)
+                if not pivot:return unknown('SOURCE_PIVOT_UNKNOWN')
+            else:
+                src=m if step==M15 else h
+                hits=[i for i,b in enumerate(src) if b[0]==center_ts]
+                if len(hits)!=1:return unknown('SOURCE_PIVOT_UNKNOWN')
+                ix=hits[0]
+                if ix<=0 or ix>=len(src)-1:return unknown('SOURCE_PIVOT_UNKNOWN')
+                pivot=src[ix-1:ix+2]
+            before,center,after=pivot;p=center[2 if side==1 else 3]
+            if not _time(source['confirmed_ms']) or source['confirmed_ms']!=after[0]+source['step'] or source['confirmed_ms']>=cutoff:return unknown('SOURCE_CLOCK_UNKNOWN')
+            if source['native_level']!=p or source['distance']!=side*(p-entry) or source['distance']<=tick:return unknown('SOURCE_GEOMETRY_UNKNOWN')
+            if not all(side*(p-x[2 if side==1 else 3])>=tick*.5 for x in (before,after)):return unknown('SOURCE_GEOMETRY_UNKNOWN')
+            if _round(entry+side*source['distance'],tick,side)!=tp:return unknown('SOURCE_GEOMETRY_UNKNOWN')
+            if step==H4:
+                minutes,quote,reason=_h4_liveness(c,closed_m1,signal,now_ms)
+                if reason:return unknown(reason)
         a,ah=_atr(m),_atr(h)
         if not all(_num(x) and x>0 for x in (a,ah)) or len(m)<N+16:return unknown('ATR_HISTORY_UNKNOWN')
         # The existing fixed 240m M15 model: contiguous disjoint historical
@@ -328,11 +407,15 @@ def verify_alt_horizon(c,closed_m15,closed_h1,now_ms,*,closed_h4=(),closed_m1=()
                 if fav>=target_units:outcome='TP';event=b[0]+M15;break
             paths.append([pre[-1][0]+M15,future[-1][0]+M15,event,outcome])
         if not any(x[3]=='TP' for x in paths):return unknown('NO_TP_FIRST' if paths else 'NO_COMPATIBLE_WINDOWS')
-        proof=dict(version=VERSION,status='OBSERVED_CONDITIONAL_PRICE_PATH',frozen=frozen,route=c['v167_route'],
+        proof=dict(version=ZONE_VERSION if is_zone else VERSION,status='OBSERVED_CONDITIONAL_PRICE_PATH',frozen=frozen,route=c['v167_route'],
             origin=c['primary_target_origin'],source=dict(source),signal_known_ts=signal,input_ready_ms=ready,asof_ms=now_ms,
             cutoff_ms=cutoff,tick=tick,atr_m15=a,atr_h1=ah,target_atr_m15=target_units,target_atr_h1=gain/ah,
             stop_atr_m15=stop_units,horizon_min=240,paths=paths,closed_m15=m,closed_h1=h)
-        if step==H4:proof.update(closed_h4=pivot,closed_m1=minutes,h4_quote=quote)
+        if is_zone:
+            frame,touches=zone_proof
+            proof.update(source_type=ZONE_SOURCE,zone_frame=frame,touches_at_cutoff=touches,
+                closed_m1=minutes,decision_quote=quote)
+        elif step==H4:proof.update(closed_h4=pivot,closed_m1=minutes,h4_quote=quote)
         return proof
     except (KeyError,TypeError,ValueError,OverflowError,ArithmeticError,AttributeError):return unknown('EVALUATION_ERROR')
 
@@ -344,12 +427,16 @@ def issue(c,m15,h1,now,source,*,closed_h4=(),closed_m1=()):
     try:
         # Roll back new H4 admissions without invalidating already placed
         # orders whose leverage witnesses replay this source format.
+        is_zone=source.get('source_type')==ZONE_SOURCE
+        if is_zone and not s[3]:
+            note_diagnostic(c,now,'NOT_ATTEMPTED_SOURCE_MISSING')
+            return
         if source.get('step')==H4 and os.getenv('ALFA_PRIMARY_H4_BASE_PROOF','true').strip().lower()!='true':
             note_diagnostic(c,now,'NOT_ATTEMPTED_H4_DISABLED')
             return
         ready=s[1].get(c.get('symbol'))
         d={**c,SOURCE:source,READY:ready}
-        proof=verify_alt_horizon(d,m15,h1,now,closed_h4=closed_h4,closed_m1=closed_m1,
+        proof=verify_alt_horizon(d,m15,h1,now,closed_h4=closed_h4,closed_m1=closed_m1,opposing_zone=s[3],
             _diagnostic=lambda reason:note_diagnostic(c,now,reason))
         if proof is None:return
         digest=_digest(proof);s[2][digest]=deepcopy(proof)
@@ -368,7 +455,9 @@ def live_verified(c):
             p['route']==c.get('v167_route') and p['signal_known_ts']==c.get('signal_known_ts') and
             p['tick']==c.get('tick') and c.get('primary_target_origin')=='ALTERNATIVE_BASE' and
             c.get('v168_tp_band')=='BASE' and c.get('target_kind')=='V1684_CONFIRMED_ZONE' and
-            (p['source']['step']!=H4 or (c.get('quote_valid') is True and p['h4_quote']==_h4_quote(c))))
+            (p.get('version')!=ZONE_VERSION or s[3]) and
+            (p.get('version')!=ZONE_VERSION and p['source'].get('step')!=H4 or
+                (c.get('quote_valid') is True and p['decision_quote' if p.get('version')==ZONE_VERSION else 'h4_quote']==_h4_quote(c))))
     except (KeyError,TypeError,ValueError,OverflowError):return False
 
 def historical_verified(c,now):
@@ -376,10 +465,14 @@ def historical_verified(c,now):
         p=c[PROOF];d=c[DIGEST]
         if p['asof_ms']!=now or d!=_digest(p):return False
         base={**c,SOURCE:p['source'],READY:p['input_ready_ms']}
-        if p['source']['step']==H4:
-            qt=p['h4_quote'][0]
+        is_zone=p.get('version')==ZONE_VERSION
+        if is_zone or p['source'].get('step')==H4:
+            qt=p['decision_quote' if is_zone else 'h4_quote'][0]
             if c.get('quote_ts',qt)!=qt or c.get('quote_valid',True) is not True:return False
             base.update(quote_ts=qt,quote_valid=True)
-        return _digest(verify_alt_horizon(base,p['closed_m15'],p['closed_h1'],now,
-            closed_h4=p.get('closed_h4',()),closed_m1=p.get('closed_m1',())))==d
-    except (KeyError,TypeError,ValueError,OverflowError):return False
+        frames={M15:p['closed_m15'],H1:p['closed_h1'],H4:p.get('closed_h4',())}
+        if is_zone:
+            frames[p['source']['zone']['step']]=p['zone_frame']
+        return _digest(verify_alt_horizon(base,frames[M15],frames[H1],now,
+            closed_h4=frames[H4],closed_m1=p.get('closed_m1',()),opposing_zone=is_zone))==d
+    except (KeyError,TypeError,ValueError,OverflowError,IndexError,AttributeError):return False

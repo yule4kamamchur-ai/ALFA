@@ -861,4 +861,111 @@ class M15OpposingZoneDetachedExtension(unittest.TestCase):
         self.assertEqual(len(matches),1)
         self.assertEqual(adapter._pair(c,matches[0],([],[],m2,hr2,[]),c[h.READY],now),'CONDITIONAL_H1_ZONE_PRICE_PATH_ONLY')
 
+
+
+class OpposingZoneNativeProof(unittest.TestCase):
+    def formation(self, kind, side, step, order='MARKET'):
+        from types import SimpleNamespace
+        import mexc_smc_v1686 as smc
+
+        fixture=M15OpposingZoneDetachedExtension()
+        original=fixture.series(kind,-side)
+        end=fixture.NOW//step*step
+        signal=end+1;now=end+125000
+        def convert(b,t,shift=0):
+            return SimpleNamespace(ts=t,open=b.open+shift,high=b.high+shift,
+                low=b.low+shift,close=b.close+shift, volume=100.)
+        source=[convert(b,end-(len(original[2])-i)*step) for i,b in enumerate(original[2])]
+        m15=[convert(b,end-(len(original[2])-i)*h.M15,-side*.05) for i,b in enumerate(original[2])]
+        h1=[convert(b,end//h.H1*h.H1-(len(original[3])-i)*h.H1) for i,b in enumerate(original[3])]
+        frames=[[],[],m15,h1,[]]
+        index=h.SWING_SOURCE_STEPS.index(step)+2;frames[index]=source
+        zones=smc.structure_map(frames,now,fixture.TICK)
+        zone=next(z for z in zones if z['kind']==kind and z['step']==step and z['side']==-side)
+        tp=zone['low'] if side==1 else zone['high']
+        entry=round(tp-side*.02,4);stop=round(entry-side*.0095,4)
+        frames[0]=[SimpleNamespace(ts=t,open=entry,high=entry+.0005,low=entry-.0005,close=entry)
+                   for t in (end,end+h.M1)]
+        raw=dict(symbol='SUI_USDT',signal_event_key=f'SUI_USDT:{side}:EVENT:9001',signal_id=f'{side}:{step}:{kind}',
+            side=side,entry=entry,stop=stop,risk=round(side*(entry-stop),6),tp=round(entry+side*.019,4),
+            tick=fixture.TICK,order_type=order,v167_route='ST_M1_SHORT_PULLBACK',signal_known_ts=signal,
+            target_kind='DETECTOR',bid=entry-.0001,ask=entry+.0001,quote_ts=now-10,quote_valid=True)
+        return raw,frames,zones,zone,now,tp
+
+    def issued(self, raw, series, zones, now, tp, *, enabled):
+        import mexc_profit_v168 as profit
+
+        ready=[{'symbol':raw['symbol'],h.READY:now-30}]
+        with h.cycle(now,ready,True,opposing_zone=enabled):
+            witnesses=profit.potential_targets(raw,series,now,zones)
+            c=next(x for x in witnesses if x['tp']==tp and x['primary_target_origin']=='ALTERNATIVE_BASE')
+            observed=h.live_verified(c)
+        return c,observed
+
+    def test_native_all_timeframes_kinds_directions_and_order_types(self):
+        for step in h.SWING_SOURCE_STEPS:
+            for kind in ('ORDER_BLOCK','ACCUMULATION','FVG','SWEEP_MSS'):
+                for side in (1,-1):
+                    for order in ('MARKET','LIMIT'):
+                        with self.subTest(step=step,kind=kind,side=side,order=order):
+                            raw,series,zones,z,now,tp=self.formation(kind,side,step,order)
+                            ctrl,off=self.issued(raw,series,zones,now,tp,enabled=False)
+                            self.assertFalse(off);self.assertNotIn(h.PROOF,ctrl)
+                            c,on=self.issued(raw,series,zones,now,tp,enabled=True)
+                            self.assertTrue(on)
+                            self.assertEqual(c[h.PROOF]['version'],h.ZONE_VERSION)
+                            self.assertEqual(c[h.PROOF]['source']['zone'],z)
+                            self.assertEqual({k:v for k,v in c.items() if k not in (h.PROOF,h.DIGEST)},ctrl)
+                            self.assertTrue(h.historical_verified(c,now))
+                            with h.cycle(now,[{'symbol':raw['symbol'],h.READY:now-30}],True):
+                                self.assertFalse(h.live_verified(c))
+                                self.assertTrue(h.historical_verified(c,now))
+                            from types import SimpleNamespace
+                            more=[list(frame) for frame in series]
+                            more[h.SWING_SOURCE_STEPS.index(step)+2].append(
+                                SimpleNamespace(ts=now//step*step+step,open=1.,high=1.5,low=.5,close=1.))
+                            candidate,_=self.issued(raw,more,zones,now,tp,enabled=True)
+                            self.assertEqual(candidate[h.DIGEST],c[h.DIGEST])
+
+    def test_rejects_forged_sources_and_noncausal_frames(self):
+        from types import SimpleNamespace
+
+        raw,series,zones,z,now,tp=self.formation('ORDER_BLOCK',1,h.H4)
+        candidate,_=self.issued(raw,series,zones,now,tp,enabled=True)
+        receipt=candidate[h.PROOF]
+        row={**candidate,h.READY:now-30,h.SOURCE:receipt['source']}
+
+        def verify(c,frames=series):
+            reasons=[]
+            result=h.verify_alt_horizon(c,frames[2],frames[3],now,
+                closed_h4=frames[4],closed_m1=frames[0],opposing_zone=True,_diagnostic=reasons.append)
+            return result,reasons
+
+        self.assertEqual(verify(row),(receipt,[]))
+        for name,value in (('touches',z['touches']+1),('high',z['high']+.001),
+                           ('low',z['low']-.001),('atr',z['atr']*1.01),
+                           ('known',now+h.H4),('known',z['known']+1),('side',1)):
+            with self.subTest(field=name,value=value):
+                bad={**row,h.SOURCE:{'source_type':h.ZONE_SOURCE,'zone':{**z,name:value}}}
+                self.assertEqual(verify(bad),(None,['OPPOSING_ZONE_REPLAY_UNKNOWN']))
+        breach=[list(s) for s in series]
+        stamp=breach[4][-2].ts
+        breach[4][-2]=SimpleNamespace(ts=stamp,open=z['high'],high=z['high']+.003,
+            low=z['low']-.003,close=z['high'])
+        self.assertEqual(verify(row,breach),(None,['OPPOSING_ZONE_REPLAY_UNKNOWN']))
+        gap=[list(s) for s in series];gap[4].pop(-2)
+        self.assertEqual(verify(row,gap),(None,['OPPOSING_ZONE_REPLAY_UNKNOWN']))
+        touched=[list(s) for s in series]
+        touched[0][0]=SimpleNamespace(ts=touched[0][0].ts,open=raw['entry'],high=tp,
+            low=raw['entry']-.0001,close=raw['entry'])
+        self.assertEqual(verify(row,touched),(None,['OPPOSING_ZONE_TARGET_ALREADY_TOUCHED']))
+        self.assertEqual(verify({**row,'primary_target_origin':'ALTERNATIVE_EXT'}),(None,['TARGET_POLICY_UNKNOWN']))
+        self.assertEqual(verify({**row,'v167_route':'MEMORY_RETEST'}),(None,['SOURCE_UNKNOWN']))
+        mixed={**row,h.SOURCE:{**row[h.SOURCE],'center_ts':z['known']-h.H4,'step':h.H4}}
+        self.assertEqual(verify(mixed),(None,['OPPOSING_ZONE_REPLAY_UNKNOWN']))
+        forged=deepcopy(candidate)
+        forged[h.PROOF]['source_type']='SWING'
+        forged[h.DIGEST]=h._digest(forged[h.PROOF])
+        self.assertFalse(h.historical_verified(forged,now))
+
 if __name__=='__main__':unittest.main()

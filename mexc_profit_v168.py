@@ -1631,8 +1631,8 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
     return selected
 
 
-def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None):
-    with alt_horizon.cycle(state['updated_ts'],state['instruments'],_primary_budget_enabled()):
+def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None,*,opposing_zone=False):
+    with alt_horizon.cycle(state['updated_ts'],state['instruments'],_primary_budget_enabled(),opposing_zone=opposing_zone):
         return _update(sc,book,state,inputs,transfers,allow_new,manual_requests,flow)
 
 def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None):
