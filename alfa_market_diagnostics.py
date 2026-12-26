@@ -194,6 +194,35 @@ def _guard(fn):
     return guarded
 
 
+def _native_creation_time(c,a,nominal):
+    """Confirm a later native creation only from its exact typed final proof."""
+    cr=c.get('primary_depth_admission')
+    ar=a.get('primary_depth_admission')
+    jit=any(isinstance(r,dict) and r.get('source_kind')=='REST_SYSTEM_JIT' for r in (cr,ar))
+    if not jit:return nominal
+    try:
+        from alfa_jit_depth_refresh import VERSION,SOURCE
+        from alfa_primary_depth_gate import variant_id,MAX_AGE_MS
+        if (type(cr) is not dict or cr!=ar or cr.get('version')!=VERSION or cr.get('source_kind')!=SOURCE
+                or cr.get('status')!='PASS' or cr.get('reason') is not None
+                or cr.get('variant_sha256')!=variant_id(c) or cr.get('variant_sha256')!=variant_id(a)
+                or cr.get('variant_sha256') is None or cr.get('nominal_ms')!=nominal):
+            return None
+        source,received,decision,checked,age=(cr.get(k) for k in ('source_ts','receive_ts','jit_decision_ms','checked_ms','age_ms'))
+        digest=cr.get('snapshot_sha256')
+        if (not all(type(v) is int for v in (source,received,nominal,decision,checked,age))
+                or not 0<source<=received<=decision<=checked or not nominal<=received
+                or not nominal<decision or decision//60000!=nominal//60000 or checked//60000!=decision//60000
+                or age!=checked-source or not 0<=age<=MAX_AGE_MS
+                or type(digest) is not str or len(digest)!=64 or any(ch not in '0123456789abcdef' for ch in digest)
+                or a.get('placed_ts')!=decision or a.get('processed_until_ts')!=decision
+                or a.get('sizing',{}).get('primary_leverage_witness',{}).get('verified_ts')!=decision):
+            return None
+        return decision
+    except (KeyError,ValueError,TypeError,AttributeError,OverflowError):
+        return None
+
+
 class MarketCycle:
     def __init__(self, now):
         self.now=now
@@ -299,8 +328,9 @@ class MarketCycle:
             receipt='UNKNOWN'
             if len(records)==1:
                 a=records[0]
-                if order=='MARKET' and a.get('phase')=='OPEN' and type(a.get('opened_ts')) is int and a.get('opened_ts')==self.now:receipt='MARKET_OPEN_CONFIRMED'
-                elif order=='LIMIT' and a.get('phase')=='PENDING_LIMIT' and type(a.get('placed_ts')) is int and a.get('placed_ts')==self.now:receipt='LIMIT_PLACED_CONFIRMED'
+                created=_native_creation_time(c,a,self.now)
+                if order=='MARKET' and a.get('phase')=='OPEN' and type(a.get('opened_ts')) is int and a.get('opened_ts')==created:receipt='MARKET_OPEN_CONFIRMED'
+                elif order=='LIMIT' and a.get('phase')=='PENDING_LIMIT' and type(a.get('placed_ts')) is int and a.get('placed_ts')==created:receipt='LIMIT_PLACED_CONFIRMED'
             g['native_selected_receipt'][receipt]+=1
             if is_retest:self.break_retest['native_selected_receipts'][receipt]+=1
 
