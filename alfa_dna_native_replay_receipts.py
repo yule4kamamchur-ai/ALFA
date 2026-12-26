@@ -523,9 +523,16 @@ def _check_path(path):
                 if tuple(path[:i+1])!=_MARKET_COUNT_PATH:raise _PrivacyShape('RAW_CONTAINER_PATH',path[:i+1])
 
 
+class _ValueCap(ValueError):
+    def __init__(self,encoded_bytes):
+        super().__init__('DELTA_VALUE_CAP')
+        self.encoded_bytes=encoded_bytes
+
+
 def _check_value(value,path=()):
-    if len(_json_bytes(value))>DELTA_MAX_VALUE_BYTES:
-        raise ValueError('DELTA_VALUE_CAP')
+    encoded_bytes=len(_json_bytes(value))
+    if encoded_bytes>DELTA_MAX_VALUE_BYTES:
+        raise _ValueCap(encoded_bytes)
     def walk(v,depth,where):
         if depth>DELTA_MAX_DEPTH:raise ValueError('DELTA_VALUE_DEPTH')
         if where and _normalized_key(where[-1]) in ('trades','deals','depth','book','tape','volumelevels','pricelevels','market') and type(v) in (dict,list):
@@ -590,13 +597,18 @@ def _valid_cache_proof(proof):
         and type(proof['summary_sha256']) is str and len(proof['summary_sha256'])==64
         and all(x in '0123456789abcdef' for x in proof['summary_sha256']))
 
-def make_model_book_delta(baseline_after,model_after,build_sha,anchor_runtime_sha,*,source_frame_sha256,nominal_asof,operation_measure=None,cache_contract=None):
+def make_model_book_delta(baseline_after,model_after,build_sha,anchor_runtime_sha,*,source_frame_sha256,nominal_asof,operation_measure=None,cache_contract=None,value_measure=None):
     """Bounded deterministic continuation; never a standalone order model.
 
     Call after both actual native detached updates on the same sealed source.
     Store the result only outside the primary book. No frame/book dump,
     truncated operation list, root replacement, or assumed next-state hash.
     """
+    # Explicit detached caller only. Do not alter ordinary delta or persist a
+    # receipt automatically; a missing failed source cannot be reconstructed.
+    if value_measure is not None:
+        if type(value_measure) is not dict or value_measure:raise ValueError('DELTA_VALUE_MEASUREMENT_SCOPE')
+        value_measure['status']='NOT_EVALUATED'
     projected=cache_contract==PROJECTED_CACHE_CONTRACT
     unknown=dict(version=PROJECTED_DELTA_VERSION if projected else DELTA_VERSION,status=UNKNOWN,reason='DELTA_SOURCE_IDENTITY_UNKNOWN')
     if cache_contract is not None and not projected:return {**unknown,'reason':'DELTA_CACHE_CONTRACT_UNKNOWN'}
@@ -636,7 +648,15 @@ def make_model_book_delta(baseline_after,model_after,build_sha,anchor_runtime_sh
                 cap_class=cls;count_deadline=time.perf_counter_ns()+100_000_000
                 return
 
-            for k,v in fields.items():_check_value(v,path if k=='value' else ())
+            for k,v in fields.items():
+                try:_check_value(v,path if k=='value' else ())
+                except _ValueCap as exc:
+                    if (type(value_measure) is dict and cls in _OP_CLASSES
+                        and (op,k) in {('set','value'),('splice','values'),('dict_order','keys')}):
+                        value_measure.update(status='OBSERVED_SANITIZED_VALUE_CAP',operation=op,field=k,
+                            path_class=cls,value_type={str:'STRING',list:'LIST',dict:'OBJECT',bool:'BOOLEAN',int:'INTEGER',float:'NUMBER',type(None):'NULL'}.get(type(v),'UNKNOWN'),
+                            encoded_bytes=exc.encoded_bytes,limit_bytes=DELTA_MAX_VALUE_BYTES)
+                    raise
             if op=='dict_order':
                 for k in fields['keys']:
                     _check_key(k)
