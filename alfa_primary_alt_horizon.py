@@ -13,6 +13,10 @@ from statistics import mean
 
 VERSION='ALFA_PRIMARY_ALT_BASE_PRICE_PATH_V1'
 ZONE_VERSION='ALFA_PRIMARY_ALT_BASE_OPPOSING_ZONE_V1'
+# Deliberately not a native proof version. This opt-in offline edge
+# comparison cannot enter issue(), live_verified(), or existing replay.
+EARLIEST_EDGE_RESEARCH_VERSION='ALFA_ALT_BASE_EARLIEST_WINDOW_RESEARCH_V1'
+ZONE_EARLIEST_EDGE_RESEARCH_VERSION='ALFA_ALT_ZONE_EARLIEST_WINDOW_RESEARCH_V1'
 ZONE_SOURCE='OPPOSING_ZONE'
 ZONE_FIELDS=('kind','side','low','high','known','step','touches','atr')
 FIELDS=('symbol','signal_event_key','signal_id','side','entry','stop','tp','order_type')
@@ -385,7 +389,7 @@ def _merge_zone_receipt_rows(a,b):
     return [merged[t] for t in sorted(merged)]
 
 
-def verify_alt_horizon(c,closed_m15,closed_h1,now_ms,*,closed_h4=(),closed_m1=(),opposing_zone=False,_diagnostic=None):
+def verify_alt_horizon(c,closed_m15,closed_h1,now_ms,*,closed_h4=(),closed_m1=(),opposing_zone=False,research_earliest_complete=False,_diagnostic=None):
     """Return a deterministic, replayable price-path receipt or None (UNKNOWN).
     The caller's ordinary scope supplies actual input readiness and representative.
     Bars received in this scan are decision-known; no historical receive time is invented.
@@ -446,13 +450,17 @@ def verify_alt_horizon(c,closed_m15,closed_h1,now_ms,*,closed_h4=(),closed_m1=()
                 minutes,quote,reason=_h4_liveness(c,closed_m1,signal,now_ms)
                 if reason:return unknown(reason)
         a,ah=_atr(m),_atr(h)
-        if not all(_num(x) and x>0 for x in (a,ah)) or len(m)<N+16:return unknown('ATR_HISTORY_UNKNOWN')
+        # Original proof/replay remains byte-identical. The separate detached
+        # research arm tests the omitted boundary of 15 pre-bars ending at
+        # index14 plus a full 16-bar future; no extra/overlapping label window.
+        edge=research_earliest_complete is True
+        if not all(_num(x) and x>0 for x in (a,ah)) or len(m)<N+(15 if edge else 16):return unknown('ATR_HISTORY_UNKNOWN')
         # The existing fixed 240m M15 model: contiguous disjoint historical
         # windows, ATR ratio .4..2.5, ER difference<=.25, direction agreement,
         # STOP wins same-bar ambiguity. Only a demonstrated price path, no fill.
         current=m[-1][4]-m[-9][4];er=_er(m)
         target_units=gain/a;stop_units=risk/a;paths=[]
-        for i in range(len(m)-N-1,14,-N):
+        for i in range(len(m)-N-1,13 if edge else 14,-N):
             pre=m[i-14:i+1];future=m[i+1:i+N+1];v=_atr(pre)
             if not v or not .4<=v/a<=2.5 or abs(er-_er(pre))>.25:continue
             trend=m[i][4]-m[i-8][4]
@@ -474,6 +482,9 @@ def verify_alt_horizon(c,closed_m15,closed_h1,now_ms,*,closed_h4=(),closed_m1=()
             proof.update(source_type=ZONE_SOURCE,zone_frame=frame,touches_at_cutoff=touches,
                 distal_liveness=distal_witness,closed_m1=minutes,decision_quote=quote)
         elif step==H4:proof.update(closed_h4=pivot,closed_m1=minutes,h4_quote=quote)
+        if edge:
+            proof.update(version=ZONE_EARLIEST_EDGE_RESEARCH_VERSION if is_zone else EARLIEST_EDGE_RESEARCH_VERSION,
+                         status='RESEARCH_EDGE_PRICE_PATH_ONLY')
         return proof
     except (KeyError,TypeError,ValueError,OverflowError,ArithmeticError,AttributeError):return unknown('EVALUATION_ERROR')
 
