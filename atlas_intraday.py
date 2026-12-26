@@ -40,6 +40,9 @@ def run(update, ordinary, sc, book, state, *args, **kwargs):
         if enabled:
             now = state['updated_ts']
             end = session_end(now)
+            request = close_135(book,now)
+            if request and not kwargs.get('manual_requests'):
+                kwargs.update(manual_requests=(request,),allow_new=False)
             if end-now <= 30*MINUTE:
                 kwargs['allow_new'] = False
             previous = {(a.get('symbol'),a.get('placed_ts')) for a in engine.positions(book)}
@@ -206,3 +209,15 @@ def reversal(c,verdict,now):
     return (verified(c,now) and verdict.get('status')=='OBSERVED'
             and verdict.get('h1_side')==-side and verdict.get('relative_conflict') is False
             and (c['order_type']=='LIMIT' or verdict.get('m15_side') in (0,side)))
+
+
+def close_135(book,now):
+    """Exact owner command #135. Never apply to another position or stale quote."""
+    from mexc_manual_v17165 import TTL, same_trade
+    req = dict(issue=135,symbol='SUI_USDT',opened_ts=1798290180000,
+               trade_id='SUI_USDT:-1:R24_FRESH_BASE_CONTINUATION:H1:1798290000000:DNA:0.5701',
+               requested_ts=1798293680000,actor='yule4kamamchur-ai')
+    a = book.get('v168_sui_usdt_active') or {}
+    if (0 <= now-req['requested_ts'] <= TTL and '135' not in book.get('v17165_manual_results',{})
+            and a.get('phase')=='OPEN' and a.get('side')==-1 and same_trade(a,req)):
+        return req

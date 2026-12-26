@@ -165,3 +165,16 @@ class Pilot(unittest.TestCase):
         with self.assertRaises(ValueError):
             pilot.run(broken,False,sc,{},dict(updated_ts=NOW))
         self.assertIsNone(pilot._SCOPE.get())
+
+    def test_specific_manual_close(self):
+        from mexc_manual_v17165 import manual_result
+        a=dict(symbol='SUI_USDT',side=-1,phase='OPEN',opened_ts=1798290180000,
+               trade_id='SUI_USDT:-1:R24_FRESH_BASE_CONTINUATION:H1:1798290000000:DNA:0.5701')
+        b={'v168_sui_usdt_active':a}
+        now=1798293681000
+        r=pilot.close_135(b,now)
+        q=dict(quote_valid=True,quote_ts=now,bid=.56,ask=.5601)
+        self.assertEqual(manual_result(a,q,now,r)['exit'],.5601)
+        self.assertIsNone(pilot.close_135(b,now+900000))
+        a['opened_ts']+=1
+        self.assertIsNone(pilot.close_135(b,now))
