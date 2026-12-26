@@ -114,6 +114,11 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
     deals=(kwargs.pop('jit_deals_refresh',False) is True and coexist and
            kwargs.get('allow_new') is True and not kwargs.get('manual_requests'))
     if deals:kwargs['jit_deals_refresh']=True
+    if enabled and kwargs.get('allow_new') is True and not kwargs.get('manual_requests'):
+        from alfa_public_market_session import MarketSession
+        from atlas_requote import Capture
+        if type(kwargs.get('jit_depth_fetcher')) is MarketSession:
+            kwargs['jit_depth_fetcher']=Capture(kwargs['jit_depth_fetcher'])
     from atlas_roster import ranked
     scope = {'book':book, 'radar':ranked(state), 'issued':{}, 'counts':{'MARKET':0,'LIMIT':0,'errors':0},
              'coexistence':coexist,'exclusive':not coexist,'nominal_ms':now,
@@ -308,6 +313,7 @@ def nominate(base,series,now,consumed,spec):
             c=detected[0]
             _observe_candidate('NOMINATION','COOLDOWN',base,now,c)
         for c in rows:
+            scope.setdefault('sources',{})[c['signal_id']] = (base,series,consumed,spec)
             scope['issued'][c['signal_id']] = (now,identity(c))
             scope['counts'][c['order_type']] += 1
             _observe_candidate('NOMINATION','NOMINATED',base,now,c)

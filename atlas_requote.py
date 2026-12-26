@@ -1,0 +1,185 @@
+"""One bounded quote recheck for protected PAPER finalists with moved JIT BBO."""
+from copy import deepcopy
+from decimal import Decimal
+import math
+import time
+
+import alfa_jit_depth_refresh as jit
+import alfa_primary_liquidation as liquidation
+from mexc_geometry import directional_round
+from mexc_opportunity import cost_r
+
+TICKERS = 'https://api.mexc.com/api/v1/contract/ticker'
+
+
+class Capture:
+    """Keep exact responses of this cycle's existing JIT calls. Never persist raw data."""
+    def __init__(self, session):
+        self.session = session
+        self.raw = {}
+
+    def can_request(self):
+        return self.session.can_request()
+
+    def _record(self, method, url, **options):
+        start = time.monotonic()
+        data = method(url, **options)
+        self.raw[url] = start, data
+        return data
+
+    def fetch_jit(self, url, **options):
+        return self._record(self.session.fetch_jit, url, **options)
+
+    def fetch_jit_scoped(self, url, **options):
+        return self._record(self.session.fetch_jit_scoped, url, **options)
+
+
+def _require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def _geometry(c, snap, ticker, decision):
+    import mexc_profit_v168 as engine
+    from mexc_multi_scanner import _validate_live_ticker
+    _require(not engine._primary_target_origin_reason(c,required=True),'ORIGIN')
+    q = _validate_live_ticker(ticker,decision)
+    mark = liquidation.capture_mark(ticker,decision)
+    _require(mark and mark['symbol']==c['symbol'] and q==mark['exchange_ts']
+             and 0<=decision-q<=2000 and q>=c['quote_ts'],'MARK')
+    bid,ask,tick,side = mark['bid'],mark['ask'],c['tick'],c['side']
+    _require((bid,ask)==(snap['best_bid'],snap['best_ask']) and 0<bid<ask
+             and all(Decimal(str(x))%Decimal(str(tick))==0 for x in (bid,ask)),'BBO')
+    market = c['order_type']=='MARKET'
+    price = ask if side==1 else bid
+    entry = directional_round(price,tick,side) if market else c['entry']
+    if not market:
+        _require(c['order_type']=='LIMIT' and c.get('alpha_limit_strict') is True
+                 and c.get('limit_ttl_min')==15 and not c.get('v177_two_step_limit')
+                 and Decimal(str(entry))%Decimal(str(tick))==0
+                 and side*(Decimal(str(price))-Decimal(str(entry)))>=Decimal(str(tick)),'PASSIVE_TICK')
+    risk = side*(entry-c['stop'])
+    _require(risk>0 and side*(c['tp']-price)>0 and side*(price-c['stop'])>0
+             and not engine._primary_final_gross_reason(entry,c['stop'],c['tp'],side),'GROSS_RR')
+    rr = side*(c['tp']-entry)/risk
+    _require(not c.get('v168_tp_band') or engine.tp_band(rr)==c['v168_tp_band'],'TARGET_BAND')
+    # Never improve costs using a narrower new quote. Charge any spread increase.
+    spread = float(c['spread_cost_rate'])+max(0.,(ask-bid)/(2*entry)-(c['ask']-c['bid'])/(2*c['entry']))
+    _require(math.isfinite(spread) and spread>=0,'COST')
+    fresh = deepcopy(c)
+    # A new funding observation may increase the cost stress, never reduce it.
+    if 'fundingRate' in ticker:
+        funding=float(ticker['fundingRate'])
+        if side*funding>side*float(c.get('funding_rate') or 0):
+            fresh.update(funding_rate=funding,funding_pct=100*funding)
+    fresh.update(bid=bid,ask=ask,entry=entry,price=float(ticker['lastPrice']),reference=price,
+                 quote_ts=q,liquidation_mark=mark,risk=risk,rr=rr,spread_cost_rate=spread)
+    fresh['net_rr']=fresh['net_rr_estimate']=rr-cost_r(fresh,c['tp'],partial=False)
+    _require(jit._fresh_quote(fresh,snap,decision),'QUOTE')
+    # Only native SL and TP may be carried to a new entry. ALT proofs bind
+    # their original quote and cannot be transferred to another price.
+    _require(c['primary_target_origin'] in ('NATIVE_BASE','NATIVE_DETECTOR'),'BOUND_ALT')
+    fresh[engine.PRIMARY_TARGET_FROZEN]=[fresh[k] for k in engine.PRIMARY_TARGET_ID_FIELDS]
+    return fresh
+
+
+def _fund(fresh,book,budget,now):
+    import mexc_profit_v168 as p
+    trial = dict(book,_v168_asof=now)
+    for key in ('cat_a_counts','cat_a_cycle','cat_a_rejections'):
+        if key in trial:
+            trial[key]=deepcopy(trial[key])
+    fresh.pop('sizing',None)
+    z=p.size(fresh,trial,budget,primary_final=True)
+    _require(p._primary_funded_preview_money_ok(fresh,z),'SIZING')
+    reserve=z['portfolio_reserved_risk_usd']
+    _require(p.reservations(trial,now)[0]+reserve<=15 and 0<reserve<=7.5 and z['v168_net_tp_usd']>=10 and z['v168_net_rr_usd']<=5
+             and 1<=z['v168_leverage']<=10 and not p.is_quiet_hours(now),'MONEY')
+    fresh['sizing']=z
+    _require(p._cat_a_admit_check(trial,fresh,now)[0],'CATEGORY_A')
+    meta=fresh.setdefault('v167_expected',{})
+    meta.update(net_tp_usd=z['v168_net_tp_usd'],planned_loss_usd=reserve)
+    if not fresh.get('v171_runner') and all(type(meta.get(k)) in (float,int) for k in ('p_fill','expected_r')):
+        meta['expected_usd']=meta['p_fill']*z['risk_usd']*meta['expected_r']
+    return z
+
+
+def recover(cycle, result, pick, book, old, budget):
+    """Only an original native JIT refusal on changed BBO can enter."""
+    import atlas_intraday as pilot
+    scope=pilot._SCOPE.get()
+    wire=cycle.fetcher
+    if (not isinstance(wire,Capture) or not scope or scope.get('book') is not book
+            or result is None or result.ready or result.row.get('reason')!='JIT_BBO_OR_MARK_CHANGED'
+            or not cycle.confirmed(pick) or pick.get('primary_target_origin') not in ('NATIVE_DETECTOR','NATIVE_BASE')):
+        return result
+    nominal=result.nominal_ms
+    symbol=pick['symbol']
+    row=result.row
+    def allowed():
+        now=cycle.clock()
+        if not (nominal<=result.decision_ms<=now and nominal//60000==now//60000
+                and 0<=now-pick['signal_known_ts']<jit.trigger_age_limit(pick.get('trigger_tf'))
+                and scope.get('nominal_ms')==nominal and wire.can_request()):
+            return False
+        if pilot.coexistence_active():
+            return pilot.final_coexistence_model(pick,nominal,now,now) is not None
+        return pilot.verified(pick,nominal) and pilot.session_end(now)-now>30*pilot.MINUTE
+    try:
+        start,depth=wire.raw[jit.URL+symbol+'?limit=10']
+        _require(jit._successful_response(depth),'DEPTH')
+        received=result.decision_ms-row['after']['receive_to_target_ms']
+        snap=jit.micro.parse_depth(depth,received)
+        snap['symbol']=symbol
+        _require((snap['best_bid'],snap['best_ask'])!=(pick['bid'],pick['ask']),'UNCHANGED')
+        note=row.get('trade_refresh')
+        capture=None
+        if note:
+            start,deals=wire.raw[jit.DEALS_URL+symbol+'?limit=100']
+            tape=jit._parse_jit_tape(deals,note['receive_ts'],{})
+            capture=jit._trade_capture(symbol,tape,note['request_ms'])
+            _require(capture[-1]==note['snapshot_sha256'],'TAPE')
+            capture=(*capture,jit._depth_snapshot_hash(symbol,snap))
+        else:
+            tape=old
+        snap.update({k:tape.get(k) for k in jit.TRADE_FIELDS})
+        deadline=start+jit.TIMEOUT_SECONDS
+        remaining=deadline-time.monotonic()
+        _require(remaining>0 and allowed() and cycle._valid_trade(snap,cycle.clock()),'EXPIRED')
+        payload=wire.session.fetch_jit_scoped(TICKERS,timeout=remaining,deadline=deadline,authorize=allowed)
+        decision=cycle.clock()
+        _require(jit._successful_response(payload) and type(payload.get('data')) is list,'TICKER')
+        rows=[x for x in payload['data'] if type(x) is dict and x.get('symbol')==symbol]
+        _require(len(rows)==1 and result.decision_ms<=decision and allowed()
+                 and 0<=decision-snap['depth_ts']<=2000 and cycle._valid_trade(snap,decision),'CLOCK')
+        candidate=_geometry(pick,snap,rows[0],decision)
+        adaptive=pilot.marked(pick)
+        if adaptive:
+            # Require the same completed-bar signal to regenerate on the new spread.
+            base,series,consumed,spec=scope['sources'][pick['signal_id']]
+            updated={**base,**{k:candidate[k] for k in ('bid','ask','quote_ts','price','liquidation_mark')}}
+            generated=pilot.detect(updated,series,decision,consumed,spec)
+            # Keep the original stop beyond the invalidation level. A changed
+            # floor may not silently tighten it or move the target.
+            _require(candidate['risk']<=candidate['entry']*min(.016,spec['max_stop_pct'])
+                     and any(candidate['risk']>=x['risk'] and
+                             pilot.identity(x)==pilot.identity(dict(candidate,stop=x['stop'],risk=x['risk']))
+                             for x in generated),'SIGNAL_CHANGED')
+        verdict=jit.gate.check(candidate,snap,book,decision)
+        _require(verdict['ok'],'FLOW')
+        z=_fund(candidate,book,budget,decision)
+        vid=jit.ordinary.variant_id(candidate)
+        _require(vid and allowed() and time.monotonic()<=deadline,'DEADLINE')
+        receipt=dict(original_variant=result.variant,original_entry=pick['entry'],
+                     original_quote_ms=pick['quote_ts'],decision_ms=decision,entry=candidate['entry'])
+        if adaptive:
+            scope['issued'][pick['signal_id']]=(nominal,pilot.identity(candidate))
+        pick.update(candidate)
+        row.update(requote=receipt,variant_sha256=vid,status='READY',reason=None)
+        if note:
+            note.pop('outcome',None)
+            note.update(status='VALID_AT_T1',decision_ms=decision)
+        return jit.Result(snap,nominal,decision,vid,row,z,verdict,capture)
+    except Exception as exc:
+        row['requote_reject']=str(exc) if type(exc) is ValueError and str(exc).isidentifier() and str(exc).isupper() else type(exc).__name__
+        return result
