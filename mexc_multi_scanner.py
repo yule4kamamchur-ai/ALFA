@@ -1207,6 +1207,9 @@ def _advance_single_slot(
             if primary_depth_required and primary_depth_refresh is not None and primary_depth_resizer is not None:
                 jit_result=primary_depth_refresh.try_refresh(pick,memory,primary_depth_snapshot,now_ms,
                                                             size_for_time=primary_depth_resizer)
+                if jit_result is not None and not jit_result.ready and jit_result.row.get('reason')=='JIT_BBO_OR_MARK_CHANGED':
+                    from atlas_requote import recover
+                    jit_result=recover(primary_depth_refresh,jit_result,pick,memory,primary_depth_snapshot,budget)
                 if jit_result is not None and jit_result.ready:
                     admission_now=jit_result.decision_ms
                     pick["sizing"]=jit_result.sizing

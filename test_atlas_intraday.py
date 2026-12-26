@@ -46,7 +46,7 @@ class Pilot(unittest.TestCase):
         self.assertEqual(res['reason'],'TAKE_PROFIT')
         self.assertFalse(a.get('tp1_hit'))
 
-    def test_native_paper(self,*,targeted=False):
+    def test_native_paper(self,*,targeted=False,moved=False):
         import os
         import alfa_runtime as runtime
         import test_alfa_runtime as stock
@@ -103,6 +103,21 @@ class Pilot(unittest.TestCase):
                         return {'data':[dict(t=NOW+50,T=1,M=2,p=base['ask'],v=1.)]}
                     return {'data':{'timestamp':NOW+50,'asks':[[round(base['ask']+i*.01,2),10,5] for i in range(10)],
                         'bids':[[round(base['bid']-i*.01,2),10,5] for i in range(10)]}}
+                if moved:
+                    import atlas_requote as rq
+                    class Session:
+                        def can_request(self):return True
+                        def fetch_jit(self,url,**options):
+                            calls.append(url)
+                            b=round(base['bid']+.01,2)
+                            a=round(base['ask']+.01,2)
+                            if 'ticker' in url:
+                                return {'success':True,'data':[dict(symbol=sym,timestamp=NOW+60,
+                                    bid1=b,ask1=a,fairPrice=a,lastPrice=b,fundingRate=0.)]}
+                            return {'data':{'timestamp':NOW+50,'asks':[[round(a+i*.01,2),10,5] for i in range(10)],
+                                'bids':[[round(b-i*.01,2),10,5] for i in range(10)]}}
+                        fetch_jit_scoped=fetch_jit
+                    fetch=rq.Capture(Session())
                 if refresh:
                     import mexc_parallel_v164 as parallel
                     root={}
@@ -121,6 +136,9 @@ class Pilot(unittest.TestCase):
                     self.assertEqual(out['primary_depth_final_gate']['jit_skip_counts'].get('TRADE_FLOW_INVALID'),1)
                     self.assertIsNone(pilot._SCOPE.get())
                     continue
+                if moved:
+                    self.assertTrue(engine.positions(book),out['primary_depth_final_gate'].get('jit_records'))
+                    self.assertEqual(len(calls),2)
                 self.assertTrue(engine.positions(book),out['decision_audit'])
                 a=engine.positions(book)[0]
                 self.assertTrue(pilot.marked(a))
@@ -131,6 +149,9 @@ class Pilot(unittest.TestCase):
                 self.assertGreaterEqual(a['sizing']['v168_net_tp_usd'],10)
                 self.assertLessEqual(a['sizing']['v168_leverage'],10)
                 self.assertIsNone(pilot._SCOPE.get())
+
+    def test_adaptive_requote(self):
+        self.test_native_paper(moved=True)
 
     def test_adaptive_missing_tape_does_not_inherit_legacy_refresh(self):
         self.test_native_paper(targeted=True)
@@ -321,3 +342,6 @@ class Comparison(unittest.TestCase):
                 self.assertEqual(summary['strategy_comparison']['paired_cycles'],i+1)
                 self.assertEqual((state,inputs,flow),old)
                 self.assertEqual(book,{'balance':93})
+
+# Exercise the moved BBO path in the existing protected offline suite.
+from test_atlas_requote import Requote
