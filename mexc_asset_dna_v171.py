@@ -5,6 +5,7 @@ OHLC zones are proxies, not observations of resting client stops.
 from __future__ import annotations
 import math, os
 from statistics import mean
+from contextvars import ContextVar
 from mexc_direction import contiguous, scale
 from mexc_geometry import directional_round
 from mexc_potential_v1684 import complete
@@ -64,6 +65,7 @@ class EvidenceCache:
         self.groups={}
         self.by_route={}
         self.cache={}
+        self.route_cache={}
         for row in history:
             if row.get('symbol'):
                 key=(asset_class(row['symbol']),row.get('side'),row.get('v167_route'))
@@ -77,6 +79,11 @@ class EvidenceCache:
             group=(asset_class(c['symbol']),c['side'],c['v167_route'])
             self.cache[key]=evidence(c,self.groups.get(group,()),self.now)
         return dict(self.cache[key])
+
+    def route_health(self, route):
+        if route not in self.route_cache:
+            self.route_cache[route] = _route_health(route, self.by_route.get(route, ()), self.now)
+        return self.route_cache[route]
 
 
 def _pivots(rows,side,step,depth=2):
@@ -129,11 +136,93 @@ def ttl_reach_budget(five, side, atr_m5, now, ttl_seconds):
     return dict(status='CONDITIONAL_HISTORICAL_SCREEN',budget=budget,windows=len(excursions),window_seconds=horizon*300)
 
 
-def displaced(c,series,zones,now,*,reachability_research=None):
+_CONTINUATION_RETEST_SCOPE=ContextVar('CONTINUATION_RETEST_SCOPE',default=None)
+CONTINUATION_RETEST_MODEL='LOCAL_M5_CONTINUATION_NATIVE_RETEST'
+
+
+def detector_continuation_retest_enabled():
+    """Explicit native primary opt-in; ordinary PAPER defaults OFF."""
+    return os.getenv('ALFA_LIMIT_CONTINUATION_NATIVE_RETEST_ENABLED','false').strip().lower() in ('1','true','yes')
+
+
+def _confirmed_continuation_retest(c,raw):
+    """Bind only the existing native LOCAL_M5_CONTINUATION LIMIT level."""
+    keys=('symbol','side','signal_id','signal_event_key','signal_known_ts','trigger_tf',
+          'trigger_ts','retest_level','structural_stop','reference','entry','tick','quote_ts','bid','ask','v1688_trigger')
+    route='LOCAL_M5_CONTINUATION'
+    if (type(raw) is not dict or c.get('v167_route')!=route or c.get('setup')!=route or raw.get('setup')!=route or
+            c.get('v1686_zone') is not None or any(k not in raw or k not in c or raw[k]!=c[k] for k in keys)):
+        return None
+    for row in (raw,c):
+        if (row.get('order_type')!='LIMIT' or row.get('status')!='READY' or row.get('valid') is not True or
+                row.get('alpha_limit_strict') is not True or row.get('maker_pullback') is not True or row.get('rejection_codes')):
+            return None
+    side=raw['side']; tick=raw['tick']; known=raw['signal_known_ts']; level=raw['retest_level']; proof=raw['v1688_trigger']
+    if (type(side) is not int or side not in (-1,1) or raw['trigger_tf']!='M5' or
+            type(known) is not int or type(raw['trigger_ts']) is not int or known!=raw['trigger_ts']+300000 or
+            type(proof) is not dict or proof.get('tf')!='M5' or proof.get('level')!=level or proof.get('known')!=known or
+            not all(type(v) in (int,float) and math.isfinite(v) and v>0 for v in (level,tick,raw['structural_stop'],raw['reference'],proof.get('atr'))) or
+            directional_round(level,tick,-side)!=raw['entry']):
+        return None
+    return level,known
+
+
+def detector_continuation_retest_proposal(sc,c,series,zones,now,*,base,consumed,spec):
+    """Opt-in source-owned continuation arm, same frozen detector inputs.
+
+    Baseline displaced candidates remain intact. Replay the native closed-M5
+    breakout and its native LIMIT/retest validation; preserve its own level
+    only. The same H1 anchor/structural stop checks and native placeholder TP
+    policy apply. Caller must re-run target generation and every downstream
+    gate; no market fetch or execution in this helper.
+    """
+    if len(series)<5:
+        return dict(baseline=[],baseline_reason='HOLD_NATIVE_SOURCE_UNKNOWN',additional=[],status='HOLD_NATIVE_SOURCE_UNKNOWN')
+    baseline,why=displaced(c,series,zones,now)
+    out=dict(baseline=baseline,baseline_reason=why,additional=[],status='NOT_APPLICABLE')
+    if c.get('v167_route')!='LOCAL_M5_CONTINUATION':return out
+    hour=complete(series[3],3600000,now)
+    if not contiguous(hour,3600000,12) or not 0<=now-hour[-1].ts-3600000<3600000:
+        out['status']='HOLD_NATIVE_H1_UNKNOWN';return out
+    import mexc_early_v1687 as early
+    try:
+        rows,reasons,_=early.select(sc,base,consumed,now,m1=series[0],m5=series[1],m15=series[2],h1=series[3],spec=spec)
+        matches=[r for r in rows if r.get('setup')==early.CONTINUATION and r.get('order_type')=='LIMIT'
+                 and r.get('signal_id')==c.get('signal_id') and r.get('signal_event_key')==c.get('signal_event_key')]
+        if len(matches)!=1 or _confirmed_continuation_retest(c,matches[0]) is None:
+            out.update(status='HOLD_NATIVE_DETECTOR_NOT_CONFIRMED',detector_reason=reasons.get(early.CONTINUATION));return out
+    except (KeyError,TypeError,ValueError,OverflowError,IndexError,AttributeError):
+        out['status']='HOLD_NATIVE_SOURCE_UNKNOWN';return out
+    # Model-selection prerequisite only; never modify an existing trading
+    # gate or the baseline. Both decision and trigger must have known
+    # same-side H1/M15 TREND context, and current native M5 wave aligned.
+    side=c['side']; known=c['signal_known_ts']
+    at_trigger=st.context(series[2],series[3],known)
+    at_decision=st.context(series[2],series[3],now)
+    local=early.local_context(series[1],series[2],series[3],now)
+    if (not at_trigger or not at_decision or
+            any(x.get('state')!='TREND' or x.get('side')!=side or x.get('h1_side')!=side for x in (at_trigger,at_decision)) or
+            local.get('state')!='TREND' or local.get('side')!=side):
+        out['status']='HOLD_TREND_CONTEXT_NOT_ALIGNED';return out
+    token=object(); scope=_CONTINUATION_RETEST_SCOPE.set((token,c,now,matches[0]))
+    try:
+        extra,reason=displaced(c,series,zones,now,_confirmed_continuation_retest_token=token)
+    finally:
+        _CONTINUATION_RETEST_SCOPE.reset(scope)
+    seen={(a['entry'],a['stop']) for a in baseline}
+    out.update(additional=[a for a in extra if (a['entry'],a['stop']) not in seen],
+               proposal_reason=reason,detector_reason=reasons.get(early.CONTINUATION),status='NATIVE_ORIGIN_CANDIDATE_ONLY')
+    if not out['additional']:out['status']='NO_DISTINCT_VALID_NATIVE_GEOMETRY'
+    return out
+
+
+def displaced(c,series,zones,now,*,reachability_research=None,_confirmed_continuation_retest_token=None):
     """Rest behind confirmed M5 liquidity or a live OB distal edge. H1 stop
     must be beyond a confirmed, unbroken swing in the requested 1.2--3.0% band.
     No invented H1 anchor or widening just to meet a dollar risk target.
     """
+    if _confirmed_continuation_retest_token is not None and reachability_research is not None:
+        raise ValueError('Separate continuation proposal; do not alter reachability B epoch')
     if reachability_research is not None:
         if not isinstance(reachability_research,dict):raise TypeError('research receipt required')
         reachability_research.update(status='NOT_EVALUATED',budget=None,windows=0,window_seconds=None,screened=0,native_valid_examined=0)
@@ -146,7 +235,15 @@ def displaced(c,series,zones,now,*,reachability_research=None):
     # A named SMC route must retain its own detector zone. An unrelated
     # liquidity level is not evidence for this episode.
     source=c.get('v1686_zone')
-    if source:
+    if _confirmed_continuation_retest_token is not None:
+        proof=_CONTINUATION_RETEST_SCOPE.get()
+        if proof is None or proof[0] is not _confirmed_continuation_retest_token or proof[1] is not c or proof[2]!=now:
+            return [],'V171_CONTINUATION_RETEST_PROOF_UNKNOWN'
+        detector_level=_confirmed_continuation_retest(c,proof[3])
+        if source or detector_level is None:return [],'V171_CONTINUATION_RETEST_PROOF_UNKNOWN'
+        level,known=detector_level
+        levels=[(level,level,known,'ORIGIN_RETEST')]
+    elif source:
         lo,hi,known=source.get('low'),source.get('high'),source.get('known')
         if not all(isinstance(v,(int,float)) and math.isfinite(v) for v in (lo,hi,known)) or lo<=0 or hi<lo or known>now or source.get('side')!=s:
             return [],'V178_INVALID_ORIGIN_ZONE'
@@ -372,10 +469,8 @@ def _independent_shadow_recovery(recovery,history,route,now):
     return True
 
 
-def admission(c,z,history,now,htf=None,local=None,*,evidence_cache=None,btc_pressure=None,rel_alpha=None,btc_macro=None,validated_challenger=False):
-    ev=evidence_cache.get(c) if evidence_cache is not None else evidence(c,history,now);cls=asset_class(c['symbol']);preferred=c['v167_route'] in PREF[cls]
-    # Adaptive Route Health: aggregate deduplicated outcomes (including Shadow probes) chronologically.
-    ra_rows=evidence_cache.by_route.get(c['v167_route'],()) if evidence_cache is not None else [h for h in history if h.get('v167_route')==c['v167_route']]
+def _route_health(route, ra_rows, now):
+    """Deduplicate and score settled route history once per frozen scan."""
     ra={};sh={};sh_mkt={}
     for h in ra_rows:
         end=h.get('closed_ts');start=h.get('placed_ts') or h.get('opened_ts');v=h.get('net_r');key=h.get('signal_event_key') or h.get('trade_id')
@@ -389,15 +484,28 @@ def admission(c,z,history,now,htf=None,local=None,*,evidence_cache=None,btc_pres
                 if k not in sh_mkt or o<sh_mkt[k][0]:sh_mkt[k]=row
     ra_sorted=sorted(ra.values(),key=lambda x:x[3])
     ra_w=sum(x[2] for x in ra_sorted);ra_s=sum(x[1]*x[2] for x in ra_sorted);ra_wins=sum(1 for x in ra_sorted if x[1]>0)
-    sh_w=sum(x[2] for x in sh.values());sh_s=sum(x[1]*x[2] for x in sh.values())
-    sh_market=[x for x in sh_mkt.values() if x[4].get('side')==c['side'] and asset_class(x[4]['symbol'])==cls]
-    nonpref_market_proven=(ev['route_exact_effective_n']>=3 and (ev['route_exact_mean_r'] or 0)>0) or (sum(x[2] for x in sh_market)>=10 and sum(x[1]*x[2] for x in sh_market)>0)
     last_live_ts=ra_sorted[-1][3] if ra_sorted else 0
-    calib_pre=_route_calibration(c['v167_route'],[x[4] for x in ra_sorted])
-    sh_after=[x for x in sorted(sh.values(),key=lambda x:x[3]) if x[3]>last_live_ts and _shadow_matches_calibration(x[4],calib_pre)]
-    last3=[x[1] for x in sh_after[-3:]]
+    calibration=_route_calibration(route,[x[4] for x in ra_sorted])
+    recovery=[x for x in sorted(sh.values(),key=lambda x:x[3]) if x[3]>last_live_ts and _shadow_matches_calibration(x[4],calibration)][-3:]
+    last3=[x[1] for x in recovery]
     rehabilitated=(len(last3)==3 and sum(last3)/3>=.15 and last3[-1]>0 and sum(v>0 for v in last3)>=2)
     drawdown_streak=(len(ra_sorted)>=2 and all(x[1]<0 for x in ra_sorted[-2:]))
+    negative=(ra_w>=3 and ra_s/ra_w<=-.35) or (ra_w>=2 and ra_wins==0 and ra_s<=-2.4)
+    probation=rehabilitated or (ra_w>=3 and -.35<ra_s/ra_w<=-.15) or drawdown_streak
+    return negative, probation, rehabilitated, calibration, tuple(sh_mkt.values()), recovery
+
+
+def admission(c,z,history,now,htf=None,local=None,*,evidence_cache=None,btc_pressure=None,rel_alpha=None,btc_macro=None,validated_challenger=False):
+    ev=evidence_cache.get(c) if evidence_cache is not None else evidence(c,history,now);cls=asset_class(c['symbol']);preferred=c['v167_route'] in PREF[cls]
+    route=c['v167_route']
+    if evidence_cache is None:
+        health_rows=(h for h in history if h.get('v167_route')==route)
+        route_health=_route_health(route,health_rows,now)
+    else:
+        route_health=evidence_cache.route_health(route)
+    route_negative,probation,rehabilitated,calibration,shadow_market_rows,recovery=route_health
+    sh_market=[x for x in shadow_market_rows if x[4].get('side')==c['side'] and asset_class(x[4]['symbol'])==cls]
+    nonpref_market_proven=(ev['route_exact_effective_n']>=3 and (ev['route_exact_mean_r'] or 0)>0) or (sum(x[2] for x in sh_market)>=10 and sum(x[1]*x[2] for x in sh_market)>0)
     # Rank structural plausibility and asset-conditioned evidence; never call a
     # hand-authored score a win probability or extrapolate old stop outcomes.
     f=c.get('v1685_features') or {};units=float(f.get('target_atr') or 100*abs(c['tp']-c['entry'])/c['entry'])
@@ -405,16 +513,14 @@ def admission(c,z,history,now,htf=None,local=None,*,evidence_cache=None,btc_pres
     # Prior and exact observations remain distinct; weak routes can be researched in Shadow.
     score=(2.5 if preferred else 0.)+3*ev['prior_r']+4*ev['exact_r']-.18*units-.22*barriers
     # Confirm fresh local directional expansion, not a mandatory M15 alignment.
-    local=local or {};htf=htf or {};side=int(c['side']);route=c['v167_route']
+    local=local or {};htf=htf or {};side=int(c['side'])
     expansion=(local.get('side')==side and float(local.get('er') or 0)>=.55 and float(local.get('move_atr') or 0)>=1.)
     is_sweep=route in SWEEP_ROUTES
     regime=htf.get('state','UNKNOWN')
-    route_negative=(ra_w>=3 and ra_s/ra_w<=-.35) or (ra_w>=2 and ra_wins==0 and ra_s<=-2.4)
     exact_positive=ev['route_exact_effective_n']>=2 and ev['route_exact_mean_r']>0
     route_quarantined=route_negative and not rehabilitated and not exact_positive
-    probation=rehabilitated or (ra_w>=3 and -.35<ra_s/ra_w<=-.15) or drawdown_streak
     health='SHADOW_QUARANTINE' if route_quarantined else ('PROBATION_REHABILITATED' if rehabilitated else ('PROBATION_STRICT' if probation else 'ACTIVE'))
-    calib=_route_calibration(route,[h for _,_,_,_,h in ra.values()]) if health in ('SHADOW_QUARANTINE','PROBATION_REHABILITATED') else {'limit_only':False,'require_htf_trend':False,'strict_expansion':False,'label_ua':''}
+    calib=calibration if health in ('SHADOW_QUARANTINE','PROBATION_REHABILITATED') else {'limit_only':False,'require_htf_trend':False,'strict_expansion':False,'label_ua':''}
     strict_exp=(local.get('side')==side and float(local.get('er') or 0)>=.65 and float(local.get('move_atr') or 0)>=1.3)
     # An isolated M1 ignition is not enough: require a directional M5 leg.
     # Range sweeps retain independent entry logic, and new BOS can exit a flat.
@@ -474,7 +580,7 @@ def admission(c,z,history,now,htf=None,local=None,*,evidence_cache=None,btc_pres
         reason='V171_NONPREF_MARKET_NEEDS_PROOF'
     if (reason is None and not validated_challenger and route_negative and rehabilitated and not exact_positive
             and not (route=='MEMORY_RETEST' and htf.get('side')==side and (regime=='TREND' or expansion))
-            and not _independent_shadow_recovery(sh_after[-3:],history,route,now)):
+            and not _independent_shadow_recovery(recovery,history,route,now)):
         reason='V171_RECOVERY_IDENTITY_UNCONFIRMED'
     if expansion:score+=1.
     if probation:score-=(.75 if rehabilitated else 1.0)

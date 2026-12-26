@@ -8,6 +8,7 @@ from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 import hashlib
 import json
 import math
+import os
 from statistics import mean
 
 VERSION='ALFA_PRIMARY_ALT_BASE_PRICE_PATH_V1'
@@ -25,11 +26,15 @@ SOURCE_DIAG_REASONS=('UNSUPPORTED_PRODUCER','MERGED_ALLOWED_DIFFERENT_PRICE','EX
 SOURCE_DIAG_HANDOFF=('MISSING_AT_MERGE','MISSING_AT_FORWARD','MISSING_BEFORE_ISSUE','NOT_APPLICABLE','UNKNOWN')
 _SOURCE_DIAG_TF={60000:'M1',300000:'M5',900000:'M15',3600000:'H1',14400000:'H4'}
 BASE_STATUS=('VERIFIED_CONDITIONAL_PRICE_PATH','NOT_ATTEMPTED_INPUT_CLOCK','NOT_ATTEMPTED_SOURCE_MISSING','NOT_ATTEMPTED_FRAME_MISSING',
+             'NOT_ATTEMPTED_H4_DISABLED',
              'TARGET_POLICY_UNKNOWN','TARGET_IDENTITY_UNKNOWN','TARGET_CLOCK_UNKNOWN','TARGET_GEOMETRY_UNKNOWN','SOURCE_UNKNOWN',
              'FRAME_UNKNOWN','SOURCE_PIVOT_UNKNOWN','SOURCE_CLOCK_UNKNOWN','SOURCE_GEOMETRY_UNKNOWN','ATR_HISTORY_UNKNOWN',
-             'NO_COMPATIBLE_WINDOWS','NO_TP_FIRST','EVALUATION_ERROR','ISSUE_ERROR')
+             'H4_LIVENESS_UNKNOWN','H4_TARGET_ALREADY_TOUCHED','NO_COMPATIBLE_WINDOWS','NO_TP_FIRST','EVALUATION_ERROR','ISSUE_ERROR')
+M1=60000
 M15=900000
 H1=3600000
+H4=14400000
+SWING_SOURCE_STEPS=(M15,H1,H4)
 N=16  # existing fixed 240m M15 first-passage window
 MAX_BARS=145
 
@@ -110,7 +115,7 @@ def source_raw(trace,raw,kind,step):
         producer=f'{kind}_{_SOURCE_DIAG_TF.get(step,"UNKNOWN")}'
         if producer not in SOURCE_DIAG_PRODUCERS:producer='UNKNOWN'
         # Independent producer classification, not inferred from presence of SOURCE.
-        trace['raw'][id(raw)]=(producer,kind=='SWING' and step in (M15,H1))
+        trace['raw'][id(raw)]=(producer,kind=='SWING' and step in SWING_SOURCE_STEPS)
     except Exception:trace['failed']=True
 
 def source_merge(trace,merged,raw,*,new,exact):
@@ -189,19 +194,61 @@ def source_missing_report(targets,snapshots,history_statuses,outcomes,now):
                     unique_variants_by_reason=by_unique)
     except Exception:return unavailable
 
+def _ohlc(row):
+    return list(row) if isinstance(row,(list,tuple)) else [row.ts,row.open,row.high,row.low,row.close]
+
+def _valid_prices(bar):
+    return (all(_num(x) and x>0 for x in bar[1:]) and
+            bar[3]<=min(bar[1],bar[4])<=max(bar[1],bar[4])<=bar[2])
+
 def _frame(rows,step,cutoff):
     out=[]
     for b in rows:
-        v=list(b) if isinstance(b,(list,tuple)) else [b.ts,b.open,b.high,b.low,b.close]
+        v=_ohlc(b)
         if len(v)!=5 or not _time(v[0]) or v[0]%step:return None
         if v[0]+step>=cutoff:continue  # strictly prior to event/decision
-        if not all(_num(x) and x>0 for x in v[1:]):return None
-        if not v[3]<=min(v[1],v[4])<=max(v[1],v[4])<=v[2]:return None
+        if not _valid_prices(v):return None
         out.append(v)
     out=out[-MAX_BARS:]
     if len(out)<15 or not all(b[0]-a[0]==step for a,b in zip(out,out[1:])):return None
     if not 0<cutoff-(out[-1][0]+step)<=step:return None
     return out
+
+def _exact_interval(rows,step,first,end):
+    """Return exactly the expected closed rows, rejecting gaps and duplicates."""
+    by_time={}
+    for row in rows:
+        bar=_ohlc(row)
+        if len(bar)!=5 or not _time(bar[0]):return None
+        ts=bar[0]
+        if not first<=ts<end:continue
+        if ts%step or ts in by_time or not _valid_prices(bar):return None
+        by_time[ts]=bar
+    times=range(first,end,step)
+    if any(t not in by_time for t in times):return None
+    return [by_time[t] for t in times]
+
+def _h4_quote(c):
+    return [c.get('quote_ts'),c.get('bid'),c.get('ask')]
+
+def _h4_liveness(c,closed_m1,signal,now):
+    # Cover every closed minute overlapping the signal, including a partial
+    # first minute conservatively. The observed BBO anchors the open minute.
+    # This is closed-bar/quote evidence, not continuous intraminute tick data.
+    end=now//M1*M1
+    first=min(signal//M1*M1,end-M1)
+    quote=_h4_quote(c)
+    ts,bid,ask=quote
+    if (c.get('quote_valid') is not True or not _time(ts) or not max(signal,end)<=ts<=now or
+            not all(_num(x) for x in (bid,ask)) or not 0<bid<=ask or end-first>11*M1):
+        return None,None,'H4_LIVENESS_UNKNOWN'
+    bars=_exact_interval(closed_m1,M1,first,end)
+    if not bars:return None,None,'H4_LIVENESS_UNKNOWN'
+    side=c['side'];tp=c['tp']
+    if (side*((ask if side==1 else bid)-tp)>=0 or
+            any(side*(bar[2 if side==1 else 3]-tp)>=0 for bar in bars)):
+        return None,None,'H4_TARGET_ALREADY_TOUCHED'
+    return bars,quote,None
 
 def _atr(rows):
     r=rows[-15:]
@@ -215,7 +262,7 @@ def _round(p,tick,side):
     p,t=Decimal(str(p)),Decimal(str(tick))
     return float((p/t).to_integral_value(rounding=ROUND_FLOOR if side==1 else ROUND_CEILING)*t)
 
-def verify_alt_horizon(c,closed_m15,closed_h1,now_ms,*,_diagnostic=None):
+def verify_alt_horizon(c,closed_m15,closed_h1,now_ms,*,closed_h4=(),closed_m1=(),_diagnostic=None):
     """Return a deterministic, replayable price-path receipt or None (UNKNOWN).
     The caller's ordinary scope supplies actual input readiness and representative.
     Bars received in this scan are decision-known; no historical receive time is invented.
@@ -238,19 +285,29 @@ def verify_alt_horizon(c,closed_m15,closed_h1,now_ms,*,_diagnostic=None):
         risk=side*(entry-sl);gain=side*(tp-entry)
         if risk<=0 or gain<=0 or not 1.8-1e-8<=gain/risk<=2.5+1e-8:return unknown('TARGET_GEOMETRY_UNKNOWN')
         source=c.get(SOURCE)
-        if type(source) is not dict or set(source)!={'step','center_ts','native_level','distance','confirmed_ms'} or type(source['step']) is not int or source['step'] not in (M15,H1) or not _time(source['center_ts']) or not all(_num(source[k]) for k in ('native_level','distance')):return unknown('SOURCE_UNKNOWN')
+        if type(source) is not dict or set(source)!={'step','center_ts','native_level','distance','confirmed_ms'} or type(source['step']) is not int or source['step'] not in SWING_SOURCE_STEPS or not _time(source['center_ts']) or not all(_num(source[k]) for k in ('native_level','distance')):return unknown('SOURCE_UNKNOWN')
+        step=source['step'];center_ts=source['center_ts']
+        if step==H4 and center_ts+2*H4>=cutoff:return unknown('SOURCE_CLOCK_UNKNOWN')
         m=_frame(closed_m15,M15,cutoff);h=_frame(closed_h1,H1,cutoff)
         if not m or not h:return unknown('FRAME_UNKNOWN')
-        src=m if source['step']==M15 else h
-        hits=[i for i,b in enumerate(src) if b[0]==source['center_ts']]
-        if len(hits)!=1:return unknown('SOURCE_PIVOT_UNKNOWN')
-        ix=hits[0]
-        if ix<=0 or ix>=len(src)-1:return unknown('SOURCE_PIVOT_UNKNOWN')
-        before,center,after=src[ix-1:ix+2];p=center[2 if side==1 else 3]
+        if step==H4:
+            pivot=_exact_interval(closed_h4,H4,center_ts-H4,center_ts+2*H4)
+            if not pivot:return unknown('SOURCE_PIVOT_UNKNOWN')
+        else:
+            src=m if step==M15 else h
+            hits=[i for i,b in enumerate(src) if b[0]==center_ts]
+            if len(hits)!=1:return unknown('SOURCE_PIVOT_UNKNOWN')
+            ix=hits[0]
+            if ix<=0 or ix>=len(src)-1:return unknown('SOURCE_PIVOT_UNKNOWN')
+            pivot=src[ix-1:ix+2]
+        before,center,after=pivot;p=center[2 if side==1 else 3]
         if not _time(source['confirmed_ms']) or source['confirmed_ms']!=after[0]+source['step'] or source['confirmed_ms']>=cutoff:return unknown('SOURCE_CLOCK_UNKNOWN')
         if source['native_level']!=p or source['distance']!=side*(p-entry) or source['distance']<=tick:return unknown('SOURCE_GEOMETRY_UNKNOWN')
         if not all(side*(p-x[2 if side==1 else 3])>=tick*.5 for x in (before,after)):return unknown('SOURCE_GEOMETRY_UNKNOWN')
         if _round(entry+side*source['distance'],tick,side)!=tp:return unknown('SOURCE_GEOMETRY_UNKNOWN')
+        if step==H4:
+            minutes,quote,reason=_h4_liveness(c,closed_m1,signal,now_ms)
+            if reason:return unknown(reason)
         a,ah=_atr(m),_atr(h)
         if not all(_num(x) and x>0 for x in (a,ah)) or len(m)<N+16:return unknown('ATR_HISTORY_UNKNOWN')
         # The existing fixed 240m M15 model: contiguous disjoint historical
@@ -271,21 +328,29 @@ def verify_alt_horizon(c,closed_m15,closed_h1,now_ms,*,_diagnostic=None):
                 if fav>=target_units:outcome='TP';event=b[0]+M15;break
             paths.append([pre[-1][0]+M15,future[-1][0]+M15,event,outcome])
         if not any(x[3]=='TP' for x in paths):return unknown('NO_TP_FIRST' if paths else 'NO_COMPATIBLE_WINDOWS')
-        return dict(version=VERSION,status='OBSERVED_CONDITIONAL_PRICE_PATH',frozen=frozen,route=c['v167_route'],
+        proof=dict(version=VERSION,status='OBSERVED_CONDITIONAL_PRICE_PATH',frozen=frozen,route=c['v167_route'],
             origin=c['primary_target_origin'],source=dict(source),signal_known_ts=signal,input_ready_ms=ready,asof_ms=now_ms,
             cutoff_ms=cutoff,tick=tick,atr_m15=a,atr_h1=ah,target_atr_m15=target_units,target_atr_h1=gain/ah,
             stop_atr_m15=stop_units,horizon_min=240,paths=paths,closed_m15=m,closed_h1=h)
+        if step==H4:proof.update(closed_h4=pivot,closed_m1=minutes,h4_quote=quote)
+        return proof
     except (KeyError,TypeError,ValueError,OverflowError,ArithmeticError,AttributeError):return unknown('EVALUATION_ERROR')
 
-def issue(c,m15,h1,now,source):
+def issue(c,m15,h1,now,source,*,closed_h4=(),closed_m1=()):
     s=_SCOPE.get()
     if not s or s[0]!=now or not source:
         note_diagnostic(c,now,'NOT_ATTEMPTED_INPUT_CLOCK' if not s or s[0]!=now else 'NOT_ATTEMPTED_SOURCE_MISSING')
         return
     try:
+        # Roll back new H4 admissions without invalidating already placed
+        # orders whose leverage witnesses replay this source format.
+        if source.get('step')==H4 and os.getenv('ALFA_PRIMARY_H4_BASE_PROOF','true').strip().lower()!='true':
+            note_diagnostic(c,now,'NOT_ATTEMPTED_H4_DISABLED')
+            return
         ready=s[1].get(c.get('symbol'))
         d={**c,SOURCE:source,READY:ready}
-        proof=verify_alt_horizon(d,m15,h1,now,_diagnostic=lambda reason:note_diagnostic(c,now,reason))
+        proof=verify_alt_horizon(d,m15,h1,now,closed_h4=closed_h4,closed_m1=closed_m1,
+            _diagnostic=lambda reason:note_diagnostic(c,now,reason))
         if proof is None:return
         digest=_digest(proof);s[2][digest]=deepcopy(proof)
         c[PROOF]=proof;c[DIGEST]=digest
@@ -302,7 +367,8 @@ def live_verified(c):
             _digest(p['frozen'])==_digest([c.get(k) for k in FIELDS])==_digest(c.get('primary_target_frozen')) and
             p['route']==c.get('v167_route') and p['signal_known_ts']==c.get('signal_known_ts') and
             p['tick']==c.get('tick') and c.get('primary_target_origin')=='ALTERNATIVE_BASE' and
-            c.get('v168_tp_band')=='BASE' and c.get('target_kind')=='V1684_CONFIRMED_ZONE')
+            c.get('v168_tp_band')=='BASE' and c.get('target_kind')=='V1684_CONFIRMED_ZONE' and
+            (p['source']['step']!=H4 or (c.get('quote_valid') is True and p['h4_quote']==_h4_quote(c))))
     except (KeyError,TypeError,ValueError,OverflowError):return False
 
 def historical_verified(c,now):
@@ -310,5 +376,10 @@ def historical_verified(c,now):
         p=c[PROOF];d=c[DIGEST]
         if p['asof_ms']!=now or d!=_digest(p):return False
         base={**c,SOURCE:p['source'],READY:p['input_ready_ms']}
-        return _digest(verify_alt_horizon(base,p['closed_m15'],p['closed_h1'],now))==d
+        if p['source']['step']==H4:
+            qt=p['h4_quote'][0]
+            if c.get('quote_ts',qt)!=qt or c.get('quote_valid',True) is not True:return False
+            base.update(quote_ts=qt,quote_valid=True)
+        return _digest(verify_alt_horizon(base,p['closed_m15'],p['closed_h1'],now,
+            closed_h4=p.get('closed_h4',()),closed_m1=p.get('closed_m1',())))==d
     except (KeyError,TypeError,ValueError,OverflowError):return False

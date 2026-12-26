@@ -55,6 +55,26 @@ class SourceGateAudit(unittest.TestCase):
             btc_pressure=p,rel_alpha=r,btc_macro=b,original_meta=a,receipt=receipt,
             expected_receipt_sha256=check._hash(receipt),verified_source_frame_sha256=FRAME)
 
+    def test_route_health_is_reused_without_changing_verdicts(self):
+        market = candidate()
+        limit = {**market, 'order_type': 'LIMIT'}
+        other_side = {**market, 'side': -1}
+        history = [shadow(market, i) for i in range(10)]
+        history.extend((shadow(market, 0, gain=-6., duplicate=True),
+                        shadow(market, 40, end=NOW, gain=-6.)))
+        z = {'v168_net_tp_usd': 12., 'portfolio_reserved_risk_usd': 7.5}
+        htf = {'side': 1, 'state': 'TREND'}
+        local = {'side': 1, 'er': .7, 'move_atr': 1.5}
+        rows = (market, limit, other_side, market)
+        baseline = [dna.admission(c, z, history, NOW, htf, local) for c in rows]
+        with patch.object(dna, '_route_health', wraps=dna._route_health) as route_health:
+            cache = dna.EvidenceCache(history, NOW)
+            observed = [dna.admission(c, z, history, NOW, htf, local, evidence_cache=cache) for c in rows]
+            self.assertEqual(route_health.call_count, 1)
+            self.assertEqual(observed, baseline)
+            self.assertTrue(observed[0]['eligible'])
+            self.assertEqual(observed[2]['status'], 'V171_PROBATION_NEEDS_EXPANSION')
+
     def test_off_native_match_and_no_mutation(self):
         self.assertFalse(check.enabled())
         args,kwargs=self.fixture()

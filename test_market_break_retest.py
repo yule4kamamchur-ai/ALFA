@@ -1,0 +1,188 @@
+import unittest
+from dataclasses import replace
+import mexc_early_v1687 as early
+import mexc_multi_scanner as sc
+from mexc_direction import signal_event_key
+
+T=1800000000000
+def b(ts,o,h,l,c,v=100.):return sc.Bar(ts,o,h,l,c,v)
+def mirror(rows):return [b(x.ts,200-x.open,200-x.low,200-x.high,200-x.close,x.volume) for x in rows]
+
+def fixture(side=1):
+    f=[b(T-(25-i)*300000,99.8,100.,99.6,99.8) for i in range(25)]
+    f[-1]=b(T-300000,99.85,100.55,99.8,100.3,200.)
+    m=[b(T-(25-i)*60000,99.9,100.05,99.75,99.9) for i in range(25)]
+    m[-1]=b(T-60000,100.,100.55,99.9,100.3,200.)
+    m += [b(T,100.25,100.30,99.99,100.05),b(T+60000,100.05,100.35,100.0,100.25)]
+    h=[b(T-(80-i)*3600000,90+i*.1,90.2+i*.1,89.8+i*.1,90.1+i*.1) for i in range(80)]
+    m15=[b(T-(80-i)*900000,96+i*.05,96.1+i*.05,95.9+i*.05,96.05+i*.05) for i in range(80)]
+    now=T+120000+500
+    if side==-1:f,m,m15,h=map(mirror,(f,m,m15,h))
+    q=100.25 if side==1 else 99.75
+    base=dict(symbol='SUI_USDT',tick=.01,bid=q-.01 if side==1 else q,ask=q if side==1 else q+.01,
+              quote_valid=True,analysis_fresh=True,trend_tick_valid=True,contract_spec={'fixture':True},quote_ts=now)
+    return base,m,f,m15,h,now
+
+class MarketBreakRetest(unittest.TestCase):
+    def test_first_closed_causal_retest_and_future_prefix(self):
+        for side in (1,-1):
+            with self.subTest(side=side):
+                base,m,f,m15,h,now=fixture(side)
+                out,why=early.break_retest_market(sc,base,{},now,m=m,f=f,fifteen=m15,hour=h,spec={'min_stop_pct':.003,'max_stop_pct':.03},existing=[])
+                self.assertEqual(why,'READY')
+                c=out[0]; self.assertEqual(c['order_type'],'MARKET');self.assertEqual(c['setup'],early.BOS);self.assertEqual(c['v168_market_break_retest']['model'],early.BREAK_RETEST)
+                self.assertEqual(c['signal_known_ts'],T+120000)
+                self.assertEqual(c['signal_event_key'],signal_event_key(base['symbol'],side,T))
+                self.assertEqual(c['v168_market_break_retest']['break_known_ts'],T)
+                self.assertEqual(c['target_kind'],'SMC_PLACEHOLDER')
+                self.assertGreater(side*(c['entry']-c['structural_stop']),0)
+                future=m+[b(now//60000*60000,1.,1000.,.01,999.)]
+                again,_=early.break_retest_market(sc,base,{},now,m=future,f=f,fifteen=m15,hour=h,spec={'min_stop_pct':.003,'max_stop_pct':.03},existing=[])
+                self.assertEqual(again,out)
+    def test_no_chase_gap_consumed_and_duplicate(self):
+        base,m,f,m15,h,now=fixture()
+        kw=dict(m=m,f=f,fifteen=m15,hour=h,spec={'min_stop_pct':.003,'max_stop_pct':.03},existing=[])
+        out,_=early.break_retest_market(sc,base,{},now,**kw)
+        self.assertEqual(len(out),1)
+        for changed_base,consumed,changed_kw in (
+            ({**base,'ask':101.,'bid':100.99},{},{}),
+            (base,{out[0]['signal_event_key']:T},{}),
+            (base,{}, {'existing':[{**out[0]}]}),
+            (base,{}, {'m':m[:-2]+m[-1:]}),
+            (base,{}, {'m':m[:-1]}),
+            (base,{}, {'m':m[:-2]+[replace(m[-2],low=99.),m[-1]]}),
+            (base,{}, {'hour':mirror(h)}),
+        ):
+            with self.subTest(changed_base=changed_base!=base,consumed=bool(consumed),changed=list(changed_kw)):
+                self.assertEqual(early.break_retest_market(sc,changed_base,consumed,now,**{**kw,**changed_kw})[0],[])
+        # Previously rejected raw nomination and a distinct LIMIT don't suppress actual later retest.
+        for existing in ([{'signal_event_key':out[0]['signal_event_key'],'order_type':'MARKET','status':'WATCH'}],
+                         [{'signal_event_key':out[0]['signal_event_key'],'order_type':'LIMIT','status':'READY'}],
+                         [{**out[0],'stop':out[0]['stop']-.1}]):
+            self.assertEqual(len(early.break_retest_market(sc,base,{},now,**{**kw,'existing':existing})[0]),1)
+
+    def test_native_primary_funnel_new_retest_does_not_bypass_nonpref_or_funding(self):
+        import os,copy
+        from unittest.mock import patch
+        import alfa_runtime as rt
+        import mexc_profit_v168 as p
+        from test_alfa_runtime import fixture as stock,TwoRiskSlotsTests
+        base,m,f,m15,h,now=fixture()
+        # Exact generated M5 BOS remains valid but quote has retraced too
+        # far from original breakout reference. A new natural closed M1
+        # reclaim is present. This is synthetic source, not market evidence.
+        f[-1]=b(T-300000,99.85,100.55,99.8,100.39,200.)
+        m[-3]=b(T-60000,100.1,100.55,99.9,100.39,200.)
+        m[-2]=b(T,100.39,100.4,99.99,100.02)
+        m[-1]=b(T+60000,100.02,100.16,100.,100.12)
+        for i in range(65,80):
+            x=h[i];level=97.5+(i-65)*.13
+            h[i]=b(x.ts,level,level+.20,level-.1,level+.1)
+        h[-7]=b(h[-7].ts,98.5,98.8,97.9,98.55)
+        m15[45]=b(m15[45].ts,m15[45].open,105.1,m15[45].low,m15[45].close,100)
+        def bars(r):return [dict(t=x.ts//1000,o=x.open,h=x.high,l=x.low,c=x.close,v=x.volume) for x in r]
+        with patch.dict(os.environ),patch('time.time',return_value=now/1000),patch('time.time_ns',return_value=now*1000000):
+            rt._paper_environment()
+            os.environ.update(ALFA_PAPER_CAT_A_GUARDS='true',ALFA_MARKET_BREAK_RETEST_ENABLED='true',BZU_V171_ASSET_DNA='true')
+            state=sc.run_scan(fetcher=stock,now_ms=now,memory={},apply_locks=False,primary_profit=True)
+            row=next(x for x in state['instruments'] if x['symbol']=='SUI_USDT')
+            inputs=state.pop('_v164_inputs');flow=state.pop('_v164_flow')
+            row.update(quote_valid=True,analysis_fresh=True,trend_tick_valid=True,quote_ts=now,bid=100.09,ask=100.1,price=100.1,tick=.01)
+            for k,rs in zip(('Min1','Min5','Min15','Min60'),(m,f,m15,h)):
+                row.setdefault('_potential_series',{})[k]=bars(rs)
+            src=inputs['SUI_USDT'];src.update(tick=.01,price=100.1);src['_alpha_candidates']=[]
+            fx=TwoRiskSlotsTests(methodName='runTest');fx.NOW=now;fx.setUp()
+            liq=fx.candidate('SUI_USDT');liq.update(entry=100.1);fx.liquidation_fixture(liq);fx.doCleanups()
+            liq['liquidation_mark'].update(bid=100.09,ask=100.1)
+            row.update({k:liq[k] for k in ('contract_spec','liquidation_metadata','liquidation_mark')})
+            state['instruments']=[row]
+            state['health']['source']='GITHUB_ACTIONS';state['health']['microstructure_schedule']='DEPTH_LAST'
+            def run(enabled,missing=False,moderate=False,stale=False,duplicate=False):
+                if enabled is None:os.environ.pop('ALFA_MARKET_BREAK_RETEST_ENABLED',None)
+                else:os.environ['ALFA_MARKET_BREAK_RETEST_ENABLED']='true' if enabled else 'false'
+                x=copy.deepcopy(state);book={}
+                if missing:x['instruments'][0].pop('liquidation_mark')
+                if moderate:
+                    x['btc_macro']={'state':'BULLISH','pressure':{'level':1,'pressure_side':1,'z_15m':1.2,'asof_ts':now}}
+                    x['instruments'][0]['relative_alpha']={'available':True,'label':'LEADER'}
+                    x['instruments'][0]['v178_relative']={'asof':now//900000*900000,'z30':.2,'z60':.3,'z240':.4,'turn':.1}
+
+
+                local_flow=copy.deepcopy(flow)
+                if stale:local_flow['SUI_USDT']['depth_ts']=now-2001
+                if duplicate:
+                    # Distinct raw M1/M5 stops converge to the same genuine
+                    # native H1 MARKET stop; no cloned target.
+                    x['instruments'][0].update(bid=100.24,ask=100.25,price=100.25)
+                    x['instruments'][0]['liquidation_mark'].update(bid=100.24,ask=100.25,fair_price=100.25)
+                    ff=list(f);mm=list(m)
+                    ff[-1]=b(T-300000,99.85,100.55,99.8,100.3,200.)
+                    mm[-3]=b(T-60000,100.,100.55,99.9,100.3,200.)
+                    mm[-2]=b(T,100.25,100.30,99.99,100.05)
+                    mm[-1]=b(T+60000,100.05,100.35,100.0,100.25)
+                    x['instruments'][0]['_potential_series'].update(Min1=bars(mm),Min5=bars(ff))
+                # Observe actual enrollment inputs without replacing the native
+                # writers; the fixture must exercise a genuine selected MARKET.
+                enrollment={'probes':[],'pair_selected':[],'pair_candidates':[]}
+                def ident(c):
+                    return (c.get('signal_id'),c.get('order_type'),c.get('entry'),
+                            c.get('stop'),c.get('tp'),(c.get('v178_context') or {}).get('entry_model'))
+                start=p.probe_start;register=p.paired.register_candidates
+                def probe_spy(b,c,t):
+                    enrollment['probes'].append(ident(c))
+                    return start(b,c,t)
+                def pair_spy(b,selected,candidates,t):
+                    candidates=list(candidates)
+                    enrollment['pair_selected'].extend(map(ident,selected))
+                    enrollment['pair_candidates'].extend(map(ident,candidates))
+                    return register(b,selected,iter(candidates),t)
+                with patch.object(p,'probe_start',side_effect=probe_spy),patch.object(p.paired,'register_candidates',side_effect=pair_spy):
+                    result=p.update(sc,book,x,copy.deepcopy(inputs),allow_new=True,flow=local_flow)
+                return result,book,enrollment
+            on,book,on_enroll=run(True)
+            off,old,off_enroll=run(False)
+            default,default_book,default_enroll=run(None)
+            bad,badbook,bad_enroll=run(True,True)
+            moderate,moderate_book,moderate_enroll=run(True,False,True)
+            moderate_off,moderate_old,moderate_off_enroll=run(False,False,True)
+            stale,stale_book,stale_enroll=run(True,False,True,True)
+            dup,dup_book,dup_enroll=run(True,False,False,False,True)
+        audit=lambda r:r['decision_audit']['market_limit_funnel']['native_market_break_retest']
+        self.assertEqual(audit(off)['raw'],0)
+        self.assertEqual(default,off)
+        self.assertEqual(default_book,old)
+        self.assertEqual(default_enroll,off_enroll)
+        # Neither rejected nor admitted new model may consume legacy
+        # hypothetical quota or be registered as a paired old-policy cohort.
+        self.assertTrue(off_enroll['probes'] or off_enroll['pair_candidates'])
+        self.assertEqual(on_enroll,off_enroll)
+        self.assertEqual(moderate_enroll,moderate_off_enroll)
+        for observed in (on_enroll,bad_enroll,moderate_enroll,stale_enroll,dup_enroll):
+            for rows in observed.values():
+                self.assertFalse(any(row[-1]==early.BREAK_RETEST for row in rows),observed)
+        self.assertEqual((audit(on)['raw'],audit(on)['targets']),(1,1))
+        self.assertEqual(audit(on)['funded_preview'],{'FUNDED_PREVIEW_PASS':1})
+        self.assertEqual(audit(on)['outcomes'],{'V171_NONPREF_MARKET_NEEDS_PROOF':1})
+        self.assertEqual(audit(on)['native_selected_receipts'],{})
+        self.assertEqual(audit(bad)['outcomes'],{'ALFA_PRIMARY_LIQUIDATION_DATA_UNKNOWN':1})
+        self.assertEqual(p.positions(book),p.positions(old));self.assertEqual(p.positions(badbook),[])
+        self.assertEqual(on['admissions'],off['admissions'])
+
+        self.assertEqual(audit(moderate)['native_selected_receipts'],{'MARKET_OPEN_CONFIRMED':1})
+        active=p.positions(moderate_book)
+        self.assertEqual(len(active),1)
+        a=active[0];z=a['sizing']
+        self.assertEqual((a['entry'],a['initial_stop'],a['tp']),(100.1,97.86,105.1))
+        self.assertEqual(a['signal_event_key'],signal_event_key('SUI_USDT',1,T))
+        self.assertEqual(a['v178_context']['entry_model'],early.BREAK_RETEST)
+        self.assertEqual(a['primary_depth_admission']['status'],'PASS')
+        self.assertGreaterEqual((a['tp']-a['entry'])/(a['entry']-a['initial_stop']),2.)
+        self.assertGreaterEqual(z['v168_net_tp_usd'],10.)
+        self.assertLessEqual(z['v168_net_rr_usd'],5.)
+        self.assertLessEqual(z['portfolio_reserved_risk_usd'],7.5)
+        self.assertLessEqual(z['v168_leverage'],10)
+        self.assertEqual(p.risk_slots(moderate_book,now)['free_slots'],1)
+        self.assertEqual(audit(stale)['outcomes'],{'ALFA_PRIMARY_DEPTH_STALE_2000':1})
+        self.assertEqual(p.positions(stale_book),[])
+        self.assertEqual(audit(dup)['dna_market_absence'],{'SAME_EVENT_NATIVE_MARKET_GEOMETRY':1})
+        self.assertEqual(audit(dup)['targets'],0)
