@@ -233,7 +233,7 @@ def _market_session():
 
 
 def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_public_market,
-            keep_alive=False, jit_depth=False, opposing_zone=False) -> dict:
+            keep_alive=False, jit_depth=False, opposing_zone=False, trade_flow_diagnostics=False) -> dict:
     # Strict Python boolean opt-in, no new environment switch or workflow
     # activation. Custom/initial bootstrap runs never select the experimental path.
     experimental = keep_alive is True or jit_depth is True or opposing_zone is True
@@ -243,6 +243,12 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
         raise ValueError('ALFA JIT requires the same cycle shared market transport/cooldown')
     if keep_alive is True and fetcher is not fetch_public_market:
         raise ValueError('ALFA keep-alive requires the native public market fetcher')
+    if trade_flow_diagnostics is True:
+        # This owner's passive observer is coupled only to the approved
+        # ordinary combined release, never to a generic/detached JIT run.
+        if not (keep_alive is True and jit_depth is True and opposing_zone is True):
+            raise ValueError('ALFA trade flow diagnostics require the ordinary combined PAPER release')
+        _ordinary_atlas_cli(root,bootstrap)
     if root.is_symlink() or root.name != '.alfa-state':
         raise ValueError('Use only an independent .alfa-state directory')
     root.mkdir(mode=0o700, exist_ok=True)
@@ -299,6 +305,7 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
                 from mexc_multi_scanner import run_cycle as run
             extra = {'jit_depth': True} if jit_depth is True else {}
             if opposing_zone is True:extra['opposing_zone']=True
+            if trade_flow_diagnostics is True:extra['trade_flow_diagnostics']=True
             if keep_alive is True:
                 with _market_session() as session:
                     try:
@@ -397,7 +404,7 @@ def _ordinary_atlas_cli(root, bootstrap, *, shadow=False):
                 'ALFA_STAGED_CAPTURE','ALFA_STAGED_MARKET_RECEIPTS_CAPTURE','ALFA_STAGED_DEPTH_RECEIPTS_CAPTURE',
                 'ALFA_NATIVE_DNA_V2_REQUESTED','ALFA_NATIVE_DNA_V2_SUCCESSOR_REQUESTED'))):
         raise ValueError('Atlas native release requires ordinary protected persisted PAPER')
-    return {'keep_alive':True,'jit_depth':True,'opposing_zone':True}
+    return {'keep_alive':True,'jit_depth':True,'opposing_zone':True,'trade_flow_diagnostics':True}
 
 
 def main() -> int:
