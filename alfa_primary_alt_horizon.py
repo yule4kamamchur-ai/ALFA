@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import os
+import alfa_alt_first_passage_diag as first_passage
 from statistics import mean
 
 VERSION='ALFA_PRIMARY_ALT_BASE_PRICE_PATH_V1'
@@ -55,7 +56,10 @@ def cycle(now,rows,enabled,*,opposing_zone=False):
         if isinstance(r,dict) and isinstance(r.get('symbol'),str):
             sym=r['symbol'];ready[sym]=None if sym in ready else r.get(READY)
     token=_SCOPE.set((now,ready,{},opposing_zone is True) if enabled and any(_time(v) and v<now for v in ready.values()) else None)
-    diagnostic=_DIAGNOSTIC.set({'now':now,'rows':{},'observed':set(),'failed':False,'source_rows':{},'source_failed':False,'source_offers':{},'offer_failed':False} if enabled else None)
+    # A nested JIT t1 historical reissue is NOT a second observed t0
+    # candidate. Only the explicitly requested outer native scope observes.
+    observer=first_passage.Observer(now) if enabled is True and first_passage.requested() and _DIAGNOSTIC.get() is None else None
+    diagnostic=_DIAGNOSTIC.set({'now':now,'rows':{},'observed':set(),'failed':False,'source_rows':{},'source_failed':False,'source_offers':{},'offer_failed':False,'first_passage':observer} if enabled else None)
     try:yield
     finally:
         _DIAGNOSTIC.reset(diagnostic)
@@ -85,6 +89,8 @@ def note_diagnostic(c,now,status):
         if d['now']!=now or c.get('primary_target_origin')!='ALTERNATIVE_BASE' or status not in base_statuses():
             d['failed']=True;return
         key=_diagnostic_key(c);rows=d['rows']
+        observer=d.get('first_passage')
+        if observer is not None:observer.status(key,status)
         if key in rows:
             if rows[key]!=status:d['failed']=True
         elif len(rows)>=MAX_DIAGNOSTIC_ROWS:d['failed']=True
@@ -385,7 +391,7 @@ def _merge_zone_receipt_rows(a,b):
     return [merged[t] for t in sorted(merged)]
 
 
-def verify_alt_horizon(c,closed_m15,closed_h1,now_ms,*,closed_h4=(),closed_m1=(),opposing_zone=False,_diagnostic=None):
+def verify_alt_horizon(c,closed_m15,closed_h1,now_ms,*,closed_h4=(),closed_m1=(),opposing_zone=False,_diagnostic=None,_path_observation=None):
     """Return a deterministic, replayable price-path receipt or None (UNKNOWN).
     The caller's ordinary scope supplies actual input readiness and representative.
     Bars received in this scan are decision-known; no historical receive time is invented.
@@ -464,6 +470,9 @@ def verify_alt_horizon(c,closed_m15,closed_h1,now_ms,*,closed_h4=(),closed_m1=()
                 if adv>=stop_units:outcome='STOP';event=b[0]+M15;break
                 if fav>=target_units:outcome='TP';event=b[0]+M15;break
             paths.append([pre[-1][0]+M15,future[-1][0]+M15,event,outcome])
+        if _path_observation is not None:
+            try:_path_observation(len(m),len(h),cutoff,tuple(tuple(p) for p in paths))
+            except Exception:pass  # observation is never an additional gate
         if not any(x[3]=='TP' for x in paths):return unknown('NO_TP_FIRST' if paths else 'NO_COMPATIBLE_WINDOWS')
         proof=dict(version=ZONE_VERSION if is_zone else VERSION,status='OBSERVED_CONDITIONAL_PRICE_PATH',frozen=frozen,route=c['v167_route'],
             origin=c['primary_target_origin'],source=dict(source),signal_known_ts=signal,input_ready_ms=ready,asof_ms=now_ms,
@@ -479,6 +488,15 @@ def verify_alt_horizon(c,closed_m15,closed_h1,now_ms,*,closed_h4=(),closed_m1=()
 
 def issue(c,m15,h1,now,source,*,closed_h4=(),closed_m1=()):
     s=_SCOPE.get()
+    d=_DIAGNOSTIC.get()
+    observer=d.get('first_passage') if d is not None and d['now']==now else None
+    path_observation=None
+    if observer is not None:
+        try:
+            key=_diagnostic_key(c)
+            observer.offer(key,source)
+            path_observation=lambda n_m,n_h,cutoff,paths:observer.paths(key,n_m,n_h,cutoff,paths)
+        except Exception:observer.errors+=1
     if not s or s[0]!=now or not source:
         note_diagnostic(c,now,'NOT_ATTEMPTED_INPUT_CLOCK' if not s or s[0]!=now else 'NOT_ATTEMPTED_SOURCE_MISSING')
         return
@@ -508,7 +526,7 @@ def issue(c,m15,h1,now,source,*,closed_h4=(),closed_m1=()):
         ready=s[1].get(c.get('symbol'))
         d={**c,SOURCE:source,READY:ready}
         proof=verify_alt_horizon(d,m15,h1,now,closed_h4=closed_h4,closed_m1=closed_m1,opposing_zone=s[3],
-            _diagnostic=lambda reason:note_diagnostic(c,now,reason))
+            _diagnostic=lambda reason:note_diagnostic(c,now,reason),_path_observation=path_observation)
         if proof is None:return
         digest=_digest(proof);s[2][digest]=deepcopy(proof)
         c[PROOF]=proof;c[DIGEST]=digest
@@ -693,3 +711,15 @@ def jit_depth_receipt_digest(witness):
     # The native ranked loop assigns an observation ordinal after creation;
     # it is not part of the authority or economic/lifecycle witness.
     return _digest({k:v for k,v in witness.items() if k!='attempt_ordinal'})
+
+
+def first_passage_report(targets,snapshots,statuses,now,parent_observed):
+    d=_DIAGNOSTIC.get()
+    observer=d.get('first_passage') if d is not None and d['now']==now else None
+    if observer is None:return None
+    try:
+        if not parent_observed:
+            return {'version':first_passage.VERSION,'status':'INCOMPLETE','reason':'NATIVE_ORIGIN_AUDIT_UNKNOWN'}
+        return observer.report(targets,snapshots,statuses,_diagnostic_key)
+    except Exception:
+        return {'version':first_passage.VERSION,'status':'INCOMPLETE','reason':'OBSERVATION_UNKNOWN'}
