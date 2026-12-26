@@ -61,7 +61,7 @@ def update_latency(root,state):
     return {'expected_sec':expected,'last_interval_sec':interval,'samples':n,'median_sec':rows[n//2] if n else None,
             'p95_sec':rows[max(0,math.ceil(.95*n)-1)] if n else None,'over_180_sec':sum(x>180 for x in rows),'last_scan_sec':d.get('last_scan_sec')}
 
-def update(sc,root,state,inputs,flow,allow_new=True,legacy_ledger=(),primary_profit=False,manual_requests=(),allow_new_primary=None,*,jit_depth_fetcher=None,opposing_zone=False):
+def update(sc,root,state,inputs,flow,allow_new=True,legacy_ledger=(),primary_profit=False,manual_requests=(),allow_new_primary=None,*,jit_depth_fetcher=None,opposing_zone=False,jit_deals_refresh=False):
     """root is a transactional copy owned by caller. No writes to main slots."""
     now=int(state['updated_ts']);books=root.setdefault('books',{});latency=update_latency(root,state);result={};observations={}
     # Use a fixed hypothetical $100 per account. Parent sizing defaults may be
@@ -200,6 +200,7 @@ def update(sc,root,state,inputs,flow,allow_new=True,legacy_ledger=(),primary_pro
             summary=v168.update(sc,book,state,inputs,transfers,allow_new=v168_on,flow=flow,
                 **({"manual_requests":manual_requests} if primary_profit and manual_requests else {}),
                 **({"jit_depth_fetcher":jit_depth_fetcher} if primary_profit and v168_on and ab_source is None and not manual_requests and jit_depth_fetcher is not None else {}),
+                **({"jit_deals_refresh":True} if primary_profit and v168_on and ab_source is None and not manual_requests and jit_depth_fetcher is not None and jit_deals_refresh is True else {}),
                 **({"opposing_zone":True} if primary_profit and v168_on and ab_source is None and not manual_requests and opposing_zone is True else {}))
             if ab_source is not None:
                 try:ab_source_finish(ab_source,prior_primary,summary)

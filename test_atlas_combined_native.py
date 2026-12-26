@@ -98,6 +98,83 @@ class Combined(unittest.TestCase):
                         bad=deepcopy(active);bad['primary_depth_admission']['alt_snapshot'][3]-=c['tick']
                         self.assertFalse(p._valid_primary_leverage_record(bad,bad['sizing']))
 
+    def test_refreshed_tape_binds_native_alt_t0_t1_and_retained_receipt(self):
+        from test_atlas_jit_depth_off import NativeUpdateTests
+        for source,step in [('zone',h.H4),('swing',h.H4)]:
+            for side in (-1,1):
+                for order in ('MARKET','LIMIT'):
+                    with self.subTest(source=source,side=side,order=order):
+                        fx,c,series,zones,now,tp=self.fixture(source,side,order,step)
+                        calls=[]
+                        def fetch(url,*,timeout):
+                            calls.append(url)
+                            if '/deals/' in url:
+                                return {'data':[dict(t=now+150,T=1 if side==1 else 2,M=2,p=c['entry'],v=1.)]}
+                            return {"data":{"timestamp":now+250,
+                                "asks":[[round(c["ask"]+i*c["tick"],8),10,5] for i in range(10)],
+                                "bids":[[round(c["bid"]-i*c["tick"],8),10,5] for i in range(10)]}}
+                        old=NativeUpdateTests.old(now,c['bid'],c['ask'])
+                        for k in list(old):
+                            if k.startswith('trade_'):old.pop(k)
+                        book=deepcopy(fx.book)
+                        flags={'ALFA_PAPER_CAT_A_GUARDS':'true','ALFA_CAT_A_MIN_NET_RR':'disabled',
+                               'ALFA_CAT_A_RELATIVE_OPPOSED':'false','BZU_QUIET_HOURS_ENABLED':'false',
+                               'ALFA_PRIMARY_H4_BASE_PROOF':'true'}
+                        with patch.dict(os.environ,flags),h.cycle(now,[{'symbol':c['symbol'],h.READY:now-30}],True,opposing_zone=source=='zone'):
+                            alt=next(x for x in p.potential_targets(c,series,now,zones) if x['tp']==tp and x['primary_target_origin']=='ALTERNATIVE_BASE')
+                            alt['model_schema']=p.potential_schema(alt['v167_route'],'BASE')
+                            proof0=deepcopy(alt[h.PROOF]);hash0=alt[h.DIGEST]
+                            self.assertTrue(p._primary_funded_preview_money_ok(alt,p.size(alt,book)))
+                            stamps=iter([now+100,now+110,now+200,now+300,now+350])
+                            cycle=jit.Cycle(fetch,now,clock=lambda:next(stamps),jit_deals_refresh=True)
+                            cycle.preview_pass(alt)
+                            with patch.object(sc.time,'time_ns',return_value=(now+400)*1000000):
+                                selected=p.admit_ranked(sc,book,[alt],now,{alt['symbol']:{'entry_routes':{}}},{},None,{},
+                                    primary_depth_required=True,primary_depth_snapshots={alt['symbol']:old},primary_depth_refresh=cycle)
+                            self.assertEqual(selected,[alt],cycle.report())
+                            self.assertEqual(len(calls),2);self.assertIn('/deals/',calls[0])
+                            active=book[p.slot(alt['symbol'])+'_active'];w=active['primary_depth_admission']
+                            self.assertEqual(w['alt_t0_sha256'],hash0)
+                            self.assertEqual(w['alt_t1_sha256'],active[h.DIGEST])
+                            self.assertEqual(alt[h.PROOF],proof0)
+                            self.assertEqual(active['placed_ts'],now+350)
+                            self.assertEqual(w['trade_refresh']['source_ts'],now+150)
+                            self.assertEqual(w['trade_refresh']['receive_ts'],now+200)
+                            self.assertTrue(p._valid_primary_leverage_record(active,active['sizing']))
+                        self.assertTrue(p._valid_primary_leverage_record(active,active['sizing']))
+                        bad=deepcopy(active);bad['primary_depth_admission']['trade_refresh']['source_ts']+=1
+                        self.assertFalse(p._valid_primary_leverage_record(bad,bad['sizing']))
+
+    def test_alt_tape_expiry_after_bound_marker_hash_rejects_before_consume(self):
+        from test_atlas_jit_depth_off import NativeUpdateTests
+        fx,c,series,zones,now,tp=self.fixture('zone',1,'LIMIT')
+        def fetch(url,*,timeout):
+            if '/deals/' in url:return {'data':[dict(t=now-29599,T=1,M=2,p=c['entry'],v=1.)]}
+            return {"data":{"timestamp":now+250,
+                "asks":[[round(c["ask"]+i*c["tick"],8),10,5] for i in range(10)],
+                "bids":[[round(c["bid"]-i*c["tick"],8),10,5] for i in range(10)]}}
+        old=NativeUpdateTests.old(now,c['bid'],c['ask'])
+        for k in list(old):
+            if k.startswith('trade_'):old.pop(k)
+        book=deepcopy(fx.book)
+        flags={'ALFA_PAPER_CAT_A_GUARDS':'true','ALFA_CAT_A_MIN_NET_RR':'disabled',
+               'ALFA_CAT_A_RELATIVE_OPPOSED':'false','BZU_QUIET_HOURS_ENABLED':'false','ALFA_PRIMARY_H4_BASE_PROOF':'true'}
+        with patch.dict(os.environ,flags),h.cycle(now,[{'symbol':c['symbol'],h.READY:now-30}],True,opposing_zone=True):
+            alt=next(x for x in p.potential_targets(c,series,now,zones) if x['tp']==tp and x['primary_target_origin']=='ALTERNATIVE_BASE')
+            alt['model_schema']=p.potential_schema(alt['v167_route'],'BASE')
+            self.assertTrue(p._primary_funded_preview_money_ok(alt,p.size(alt,book)))
+            stamps=iter([now+100,now+110,now+200,now+300,now+350])
+            cycle=jit.Cycle(fetch,now,clock=lambda:next(stamps),jit_deals_refresh=True)
+            cycle.preview_pass(alt)
+            walls=iter([now+400,now+400,now+402])
+            with patch.object(sc.time,'time_ns',side_effect=lambda:next(walls,now+402)*1000000):
+                selected=p.admit_ranked(sc,book,[alt],now,{alt['symbol']:{'entry_routes':{}}},{},None,{},
+                    primary_depth_required=True,primary_depth_snapshots={alt['symbol']:old},primary_depth_refresh=cycle)
+            self.assertFalse(selected);self.assertFalse(p.positions(book));self.assertFalse(book.get('consumed_signals'))
+            self.assertEqual(cycle.report()['jit_records'][0]['reason'],'JIT_TRADE_FLOW_STALE')
+            self.assertEqual(cycle.report()['jit_records'][0]['trade_refresh']['creation_checked_ms'],now+402)
+            self.assertEqual(cycle.report()['jit_deals_final_pass'],0)
+
     def test_original_scope_and_clock_not_relabelled(self):
         fx,c,series,zones,now,tp=self.fixture('zone',1,'LIMIT')
         with h.cycle(now,[{'symbol':c['symbol'],h.READY:now-30}],True,opposing_zone=True):
@@ -162,6 +239,55 @@ class Combined(unittest.TestCase):
                     runtime.run_one(root,keep_alive=True,jit_depth=True,opposing_zone=True,
                                     trade_flow_diagnostics=True)
                 self.assertFalse(root.exists())
+                with self.assertRaises(ValueError):
+                    runtime.run_one(root,keep_alive=True,jit_depth=True,opposing_zone=True,
+                                    trade_flow_diagnostics=True,jit_deals_refresh=True)
+                self.assertFalse(root.exists())
+
+    def test_default_off_and_explicit_targeted_deals_scope_persisted_no_finalists(self):
+        import json,shutil
+        from threading import Lock
+        from alfa_public_market_session import MarketSession
+        now=1800000000000
+        with TemporaryDirectory() as tmp,patch.dict(os.environ,{},clear=True):
+            roots=[Path(tmp)/tag/'alfa-private'/'.alfa-state' for tag in ('base','targeted')]
+            for root in roots:root.parent.mkdir(parents=True)
+            first=now-120000
+            with patch('time.time',return_value=first/1000),patch('time.time_ns',return_value=first*1000000):
+                runtime.run_one(roots[0],bootstrap=True,fetcher=stock.fixture)
+            shutil.copytree(roots[0],roots[1],symlinks=True)
+            snapshots=[];rosters=[]
+            for i,root in enumerate(roots):
+                env={'RUNNER_TEMP':str(root.parent.parent),'ALFA_ATLAS_NATIVE_ALLOWED':'true','GITHUB_ACTIONS':'true',
+                     'GITHUB_REPOSITORY':'yule4kamamchur-ai/ALFA','GITHUB_REPOSITORY_ID':'1503999681',
+                     'GITHUB_REF':'refs/heads/main','GITHUB_REF_PROTECTED':'true','GITHUB_EVENT_NAME':'workflow_dispatch',
+                     'GITHUB_RUN_ATTEMPT':'1','ALFA_NEW_LEDGER':'false','ALFA_NATIVE_DNA_AB_SOURCE_CAPTURE':'false',
+                     'ALFA_RESET_PRIOR_RUNTIME_SHA':'a'*40,'ALFA_PRIMARY_DEPTH_LAST':'true'}
+                calls=[];lock=Lock()
+                def collect(session,url,timeout=7.):
+                    with lock:calls.append(url)
+                    return stock.fixture(url)
+                with patch.dict(os.environ,env,clear=True),patch('time.time',return_value=now/1000),patch('time.time_ns',return_value=now*1000000),patch('time.monotonic',return_value=1.),patch.object(MarketSession,'__call__',new=collect):
+                    options=runtime._ordinary_atlas_cli(root,False)
+                    self.assertNotIn('jit_deals_refresh',options)
+                    if i:options['jit_deals_refresh']=True
+                    state=runtime.run_one(root,**options)
+                report=state['main_summary']['primary_depth_final_gate']
+                if i:
+                    self.assertEqual(report['jit_deals_attempts'],0)
+                    self.assertEqual(report['jit_depth_fetch_calls'],0)
+                else:self.assertNotIn('jit_deals_attempts',report)
+                self.assertEqual(report['jit_attempts'],0)
+                rosters.append(sorted(calls))
+                mem=json.loads((root/'current'/runtime.MEMORY).read_text())
+                def clean(obj):
+                    if type(obj) is dict:
+                        return {k:clean(v) for k,v in obj.items() if k not in ('jit_deals_attempts','jit_deals_valid_at_t1','jit_deals_final_pass','jit_depth_fetch_calls')}
+                    if type(obj) is list:return [clean(v) for v in obj]
+                    return obj
+                snapshots.append(clean(mem))
+            self.assertEqual(rosters[0],rosters[1]);self.assertEqual(sum('/deals/' in u for u in rosters[0]),7)
+            self.assertEqual(snapshots[0],snapshots[1])
 
     def test_confirmed_cli_trade_flow_observer_persisted_native_parity(self):
         import json
