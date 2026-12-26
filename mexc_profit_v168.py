@@ -1684,7 +1684,10 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     if (jit_depth_fetcher is not None and private_policy is None and _primary_budget_enabled()
             and allow_new and not manual_requests and not candidate_v2.enabled()):
         from alfa_jit_depth_refresh import Cycle
-        jit_cycle=Cycle(jit_depth_fetcher,now)
+        tape_report=(state.get('health') or {}).get('trade_flow_diagnostics')
+        from mexc_microstructure_v164 import TRADE_FLOW_DIAGNOSTIC_VERSION
+        jit_cycle=Cycle(jit_depth_fetcher,now,**({'trade_flow_diagnostics':True}
+            if type(tape_report) is dict and tape_report.get('version')==TRADE_FLOW_DIAGNOSTIC_VERSION else {}))
     audit=CycleAudit(now,origin_diagnostics=_primary_budget_enabled(),market_diagnostics=_primary_budget_enabled(),base_context_diagnostics=_primary_budget_enabled(),
         native_ab_session=(book.get(paper_session.KEY) or {}).get('id') if private_policy is None and _primary_budget_enabled() else None,
         native_ab_build=os.getenv('GITHUB_SHA'))
