@@ -1202,4 +1202,232 @@ class OpposingZoneNativeProof(unittest.TestCase):
         forged[h.DIGEST]=h._digest(forged[h.PROOF])
         self.assertFalse(h.historical_verified(forged,now,opposing_zone=True))
 
+class FirstPassagePassiveDiagnostic(unittest.TestCase):
+    def fixture(self,mode,side=1):
+        from mexc_direction import signal_event_key
+        c,_,_,_=PricePath().fixture()
+        start=3600000*500000;n=145;level=101.5 if mode=='TIMEOUT' else 100.
+        m=[[start+i*h.M15,level,level+.2,level-.2,level] for i in range(n)]
+        m[20][2]=102.
+        if mode=='MIXED':m[20][3]=98.
+        if mode=='STOP':
+            for i in range(n-h.N-1,14,-h.N):m[i+4][3]=98.
+        signal=start+n*h.M15+1;now=signal+200;end=signal//h.H1*h.H1
+        hr=[[end-(16-i)*h.H1,100.,100.6,99.4,100.] for i in range(16)]
+        if side==-1:
+            mirror=lambda x:[x[0],200-x[1],200-x[3],200-x[2],200-x[4]]
+            m=list(map(mirror,m));hr=list(map(mirror,hr));c.update(side=-1,stop=101.,tp=98.)
+        c.update(signal_known_ts=signal,signal_event_key=signal_event_key(c['symbol'],side,signal),
+                 model_schema='TEST_NATIVE',**{h.SOURCE:dict(step=h.M15,center_ts=m[20][0],native_level=c['tp'],
+                    distance=2.,confirmed_ms=m[22][0]),h.READY:signal+100})
+        c['primary_target_frozen']=[c[k] for k in h.FIELDS]
+        return c,m,hr,now
+
+    def observe(self,c,m,hr,now,enabled,*,duplicate=False):
+        from alfa_decision_audit import CycleAudit
+        from alfa_alt_first_passage_diag import capture
+        with capture(enabled),h.cycle(now,[{'symbol':c['symbol'],h.READY:c[h.READY]}],True):
+            audit=CycleAudit(now,origin_diagnostics=True)
+            h.issue(c,m,hr,now,c[h.SOURCE])
+            status=h.diagnostic_status(c,now)
+            reason='NOT_ELIGIBLE' if status=='VERIFIED_CONDITIONAL_PRICE_PATH' else 'ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN'
+            audit.target(0,c,{'reason':reason})
+            if duplicate:
+                twin=deepcopy(c);h.issue(twin,m,hr,now,twin[h.SOURCE]);audit.target(0,twin,{'reason':reason})
+            out=audit.finish({},[],[],[],[],[])['alt_origin_audit']
+            return status,out
+
+    def test_stop_timeout_mixed_native_terminal_counts_no_double_count(self):
+        for mode,expected in [('STOP','STOP_ONLY'),('TIMEOUT','TIMEOUT_ONLY'),('MIXED','MIXED_STOP_TIMEOUT')]:
+            for side in (1,-1):
+                with self.subTest(mode=mode,side=side):
+                    c,m,hr,now=self.fixture(mode,side)
+                    status,out=self.observe(c,m,hr,now,True,duplicate=True)
+                    self.assertEqual(status,'NO_TP_FIRST')
+                    d=out['first_passage_diagnostics']
+                    self.assertEqual(d['status'],'OBSERVED')
+                    self.assertEqual(d['unique_variants'],1);self.assertEqual(d['observed_base_rows'],2)
+                    self.assertEqual(d['duplicate_observations'],1)
+                    row=d['records'][0]
+                    self.assertEqual(row['path_class'],expected,row)
+                    self.assertEqual(row['m15_frame_bars'],145)
+                    self.assertEqual(row['compatible_windows'],sum(row['window_outcomes'].values()))
+                    self.assertEqual(row['window_outcomes']['TP_FIRST'],0)
+                    self.assertEqual(d['by_source']['SWING_M15']['no_tp_first_variants'],1)
+                    self.assertEqual(d['by_source']['SWING_M15']['no_tp_first_windows'],row['window_outcomes'])
+                    self.assertNotIn(c['signal_event_key'],str(d));self.assertNotIn(str(m[0]),str(d))
+
+    def test_off_byte_parity_and_native_proof_unchanged(self):
+        c,m,hr,now=self.fixture('TP')
+        a,b=deepcopy(c),deepcopy(c)
+        _,off=self.observe(a,m,hr,now,False)
+        _,on=self.observe(b,m,hr,now,True)
+        self.assertNotIn('first_passage_diagnostics',off)
+        self.assertEqual(a,b)
+        d=on.pop('first_passage_diagnostics')
+        self.assertEqual(on,off)
+        self.assertEqual(d['status'],'OBSERVED')
+        self.assertIn(h.PROOF,b)
+        paths=b[h.PROOF]['paths'];row=d['records'][0]
+        self.assertEqual(row['compatible_windows'],len(paths))
+        self.assertEqual(row['window_outcomes']['TP_FIRST'],sum(p[-1]=='TP' for p in paths))
+        _,nonbool=self.observe(deepcopy(c),m,hr,now,1)
+        self.assertEqual(nonbool,off)
+
+    def test_gap_and_missing_path_are_unknown_not_zero(self):
+        c,m,hr,now=self.fixture('TIMEOUT')
+        status,out=self.observe(c,m[:80]+m[81:],hr,now,True)
+        self.assertEqual(status,'FRAME_UNKNOWN')
+        d=out['first_passage_diagnostics'];row=d['records'][0]
+        self.assertEqual(row['path_class'],'NOT_EVALUATED')
+        self.assertIsNone(row['compatible_windows']);self.assertIsNone(row['window_outcomes'])
+        self.assertEqual(d['by_source']['SWING_M15']['path_not_evaluated_variants'],1)
+
+
+    def test_exact_native_h4_swing_and_opposing_zone_no_tp_source_join(self):
+        from types import SimpleNamespace
+        from mexc_direction import signal_event_key
+        from mexc_profit_v168 import potential_targets
+        from alfa_decision_audit import CycleAudit
+        from alfa_alt_first_passage_diag import capture
+        for kind in ('SWING','OPPOSING_ZONE'):
+            for side in (1,-1):
+                with self.subTest(kind=kind,side=side):
+                    if kind=='SWING':
+                        raw,series,now=H4SwingPricePath().fixture(side,'MARKET');zones=[];tp=100.+2*side
+                        level=100.+.5*side;span=.2
+                    else:
+                        raw,series,zones,_,now,tp=OpposingZoneNativeProof().formation('FVG',side,h.H4,'MARKET')
+                        level=raw['entry']+.01*side;span=.0005
+                    raw['signal_event_key']=signal_event_key(raw['symbol'],side,raw['signal_known_ts'])
+                    series=list(series)
+                    # Preserve native H4 source and actual M1/H1 liveness;
+                    # replace ONLY generated M15 price path with flat analogues
+                    # that cannot reach this natural frozen target.
+                    series[2]=[SimpleNamespace(ts=x.ts,open=level,high=level+span,low=level-span,close=level,volume=100.) for x in series[2]]
+                    with capture(True),h.cycle(now,[{'symbol':raw['symbol'],h.READY:now-30}],True,opposing_zone=kind=='OPPOSING_ZONE'):
+                        vs=potential_targets(raw,series,now,zones)
+                        c=next(x for x in vs if x['tp']==tp and x['primary_target_origin']=='ALTERNATIVE_BASE')
+                        self.assertEqual(h.diagnostic_status(c,now),'NO_TP_FIRST')
+                        audit=CycleAudit(now,origin_diagnostics=True)
+                        for v in vs:
+                            reason='ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN' if v.get('primary_target_origin') in ('ALTERNATIVE_BASE','ALTERNATIVE_EXT') and not h.live_verified(v) else 'NOT_ELIGIBLE'
+                            audit.target(0,v,{'reason':reason})
+                        out=audit.finish({},[],[],[],[],[])['alt_origin_audit']['first_passage_diagnostics']
+                        self.assertEqual(out['status'],'OBSERVED',out)
+                        r=out['by_source'][kind+'_H4']
+                        self.assertGreaterEqual(r['no_tp_first_variants'],1)
+                        self.assertGreater(r['no_tp_first_windows']['TIMEOUT'],0)
+                        self.assertEqual(r['no_tp_first_windows']['TP_FIRST'],0)
+
+    def test_scope_and_observation_failure_are_passive_and_immutable(self):
+        from alfa_alt_first_passage_diag import capture,Observer
+        from alfa_decision_audit import CycleAudit
+        from unittest.mock import patch
+        c,m,hr,now=self.fixture('TP')
+        baseline=h.verify_alt_horizon(c,m,hr,now)
+        self.assertIsNotNone(baseline)
+        observed=h.verify_alt_horizon(c,m,hr,now,_path_observation=lambda *a:a[-1][0].__setitem__(3,'STOP'))
+        self.assertEqual(observed,baseline)  # immutable tuples, no proof change
+        with capture(True),h.cycle(now,[{'symbol':c['symbol'],h.READY:c[h.READY]}],True):
+            outer=h._DIAGNOSTIC.get()['first_passage'];self.assertIsNotNone(outer)
+            with h.cycle(now+10,[{'symbol':c['symbol'],h.READY:c[h.READY]}],True):
+                self.assertIsNone(h._DIAGNOSTIC.get()['first_passage'])
+            self.assertIs(h._DIAGNOSTIC.get()['first_passage'],outer)
+            with patch.object(Observer,'paths',side_effect=RuntimeError('observer fail')):
+                h.issue(c,m,hr,now,c[h.SOURCE])
+            self.assertEqual(c[h.PROOF],baseline);self.assertTrue(h.live_verified(c))
+            audit=CycleAudit(now,origin_diagnostics=True);audit.target(0,c,{'reason':'NOT_ELIGIBLE'})
+            report=audit.finish({},[],[],[],[],[])['alt_origin_audit']['first_passage_diagnostics']
+            self.assertEqual(report['status'],'INCOMPLETE')
+            self.assertIsNone(report['records'][0]['window_outcomes'])
+
+    def test_conflict_and_capture_cap_never_count_unknown_as_no_tp(self):
+        from alfa_alt_first_passage_diag import capture,Observer
+        from alfa_decision_audit import CycleAudit
+        from unittest.mock import patch
+        c,m,hr,now=self.fixture('TIMEOUT')
+        with capture(True),h.cycle(now,[{'symbol':c['symbol'],h.READY:c[h.READY]}],True):
+            with patch('alfa_alt_first_passage_diag.MAX_VARIANTS',0):
+                h.issue(c,m,hr,now,c[h.SOURCE])
+            audit=CycleAudit(now,origin_diagnostics=True);audit.target(0,c,{'reason':'ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN'})
+            report=audit.finish({},[],[],[],[],[])['alt_origin_audit']['first_passage_diagnostics']
+            self.assertEqual(report['status'],'INCOMPLETE') # capture cap prevented exact evidence
+        with capture(True),h.cycle(now,[{'symbol':c['symbol'],h.READY:c[h.READY]}],True):
+            h.issue(c,m,hr,now,c[h.SOURCE])
+            o=h._DIAGNOSTIC.get()['first_passage'];o.status(h._diagnostic_key(c),'NO_COMPATIBLE_WINDOWS')
+            audit=CycleAudit(now,origin_diagnostics=True);audit.target(0,c,{'reason':'ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN'})
+            report=audit.finish({},[],[],[],[],[])['alt_origin_audit']['first_passage_diagnostics']
+            self.assertEqual(report['status'],'INCOMPLETE')
+            self.assertIsNone(report['records'][0]['window_outcomes'])
+            self.assertEqual(report['by_source']['SWING_M15']['no_tp_first_variants'],0)
+
+
+    def test_full_native_update_hot_scope_exact_existing_jit_result(self):
+        from alfa_alt_first_passage_diag import capture
+        from test_atlas_combined_native import FullNativeUpdate
+        # Existing independently verified complete generated lifecycle, not
+        # a second implementation or bypassed financial gate. Observer is
+        # enabled OUTSIDE p.update; the inner actual JIT t1 scope stays OFF.
+        for zone in (False,True):
+            with self.subTest(zone=zone):
+                base=FullNativeUpdate(methodName='runTest')
+                off=base.run_model_alt('MARKET',True,zone=zone)
+                with capture(True):
+                    on=base.run_model_alt('MARKET',True,zone=zone)
+                d=on['decision_audit']['alt_origin_audit'].pop('first_passage_diagnostics')
+                self.assertEqual(d['status'],'OBSERVED',d)
+                self.assertEqual(off['decision_audit']['alt_origin_audit'],on['decision_audit']['alt_origin_audit'])
+                self.assertEqual(off['primary_depth_final_gate'],on['primary_depth_final_gate'])
+                for field in ('admissions','open_count','reserved_usdt','margin_used_usdt','balance_usdt'):
+                    self.assertEqual(off[field],on[field])
+                self.assertEqual(d['by_source']['OPPOSING_ZONE_H4' if zone else 'SWING_H4']['path_evaluated_variants'],2)
+
+    def test_display_omission_does_not_truncate_exact_aggregate(self):
+        from unittest.mock import patch
+        c,m,hr,now=self.fixture('MIXED')
+        with patch('alfa_alt_first_passage_diag.MAX_RECORDS',0):
+            _,out=self.observe(c,m,hr,now,True)
+        r=out['first_passage_diagnostics']
+        self.assertEqual(r['status'],'OBSERVED')
+        self.assertEqual(r['records'],[]);self.assertEqual(r['omitted'],1)
+        a=r['by_source']['SWING_M15']
+        self.assertEqual(a['no_tp_first_variants'],1);self.assertEqual(sum(a['no_tp_first_windows'].values()),a['no_tp_first_compatible_windows'])
+        self.assertEqual(a['no_tp_first_classes'],{'MIXED_STOP_TIMEOUT':1})
+
+
+    def test_existing_persisted_runtime_explicit_scope_no_extra_get(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import os,shutil
+        from unittest.mock import patch
+        import alfa_runtime as rt
+        import test_alfa_runtime as stock
+        from alfa_alt_first_passage_diag import capture
+        now=1798200120000
+        with TemporaryDirectory() as d,patch.dict(os.environ,{},clear=True):
+            a=Path(d)/'a'/'.alfa-state';b=Path(d)/'b'/'.alfa-state';a.parent.mkdir();b.parent.mkdir()
+            previous=now-120000
+            with patch('time.time',return_value=previous/1000),patch('time.time_ns',return_value=previous*1_000_000):
+                rt.run_one(a,bootstrap=True,fetcher=stock.fixture)
+            shutil.copytree(a,b,symlinks=True)
+            rosters=[[],[]]
+            def fetch(arm):
+                def read(url,timeout=7.):
+                    rosters[arm].append(url)
+                    return stock.fixture(url)
+                return read
+            with patch('time.time',return_value=now/1000),patch('time.time_ns',return_value=now*1_000_000):
+                off=rt.run_one(a,fetcher=fetch(0))
+                with capture(True):on=rt.run_one(b,fetcher=fetch(1))
+            self.assertEqual(sorted(rosters[0]),sorted(rosters[1]))
+            before=off['main_summary'];after=on['main_summary']
+            self.assertNotIn('first_passage_diagnostics',before['decision_audit']['alt_origin_audit'])
+            observed=after['decision_audit']['alt_origin_audit'].pop('first_passage_diagnostics')
+            self.assertEqual(observed['status'],'OBSERVED')
+            self.assertEqual(before['decision_audit']['alt_origin_audit'],after['decision_audit']['alt_origin_audit'])
+            for field in ('admissions','trades','balance_usdt','equity_usdt','reserved_usdt','free_slots','open_count'):
+                self.assertEqual(before[field],after[field])
+
+
 if __name__=='__main__':unittest.main()
