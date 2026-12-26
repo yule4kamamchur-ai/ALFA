@@ -1322,13 +1322,28 @@ def _advance_single_slot(
                             # Hashing a retained historical proof is work too:
                             # refuse if actual commit time crossed the 2s or
                             # same-minute bound, without mutating reservations.
+                            if jit_result.trade_capture is None:
+                                final_wall=time.time_ns()//1000000
+                                from alfa_primary_depth_gate import MAX_AGE_MS,STALE,UNKNOWN
+                                if (final_wall<witness["checked_ms"] or final_wall//60000!=admission_now//60000
+                                        or final_wall-witness["source_ts"]>MAX_AGE_MS):
+                                    reason=STALE if final_wall>=witness["checked_ms"] and final_wall-witness["source_ts"]>MAX_AGE_MS else UNKNOWN
+                                    witness.update(status="STALE" if reason==STALE else "UNKNOWN",reason=reason)
+                                    jit_result.row.update(status=witness["status"],reason=reason,after=primary_depth_refresh._timing(witness["source_ts"],witness["receive_ts"],final_wall))
+                                    pick.update(status="WATCH",alpha_execution_reason=reason)
+                                    pick.setdefault("rejection_codes",[]).append(reason)
+                                    pick["sizing"]=prior_sizing
+                                    if prior_flow is None:pick.pop("v176_gate",None)
+                                    else:pick["v176_gate"]=prior_flow
+                                    active=None
+                        if active is not None and jit_result is not None and jit_result.trade_capture is not None:
+                            # A newly refreshed tape and Depth must both still
+                            # be causal/fresh AFTER all receipt binding work,
+                            # for native and ALT alike, before consuming a
+                            # signal or reserving any risk/margin.
                             final_wall=time.time_ns()//1000000
-                            from alfa_primary_depth_gate import MAX_AGE_MS,STALE,UNKNOWN
-                            if (final_wall<witness["checked_ms"] or final_wall//60000!=admission_now//60000
-                                    or final_wall-witness["source_ts"]>MAX_AGE_MS):
-                                reason=STALE if final_wall>=witness["checked_ms"] and final_wall-witness["source_ts"]>MAX_AGE_MS else UNKNOWN
-                                witness.update(status="STALE" if reason==STALE else "UNKNOWN",reason=reason)
-                                jit_result.row.update(status=witness["status"],reason=reason,after=primary_depth_refresh._timing(witness["source_ts"],witness["receive_ts"],final_wall))
+                            reason=primary_depth_refresh.creation_recheck(pick,jit_result,witness,final_wall)
+                            if reason is not None:
                                 pick.update(status="WATCH",alpha_execution_reason=reason)
                                 pick.setdefault("rejection_codes",[]).append(reason)
                                 pick["sizing"]=prior_sizing
@@ -2030,10 +2045,13 @@ def publish_h4_chart(state, output):
 
 
 @archival_cycle
-def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_json, manual_requests=(), allow_new=True, jit_depth=False, opposing_zone=False, trade_flow_diagnostics=False):
+def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_json, manual_requests=(), allow_new=True, jit_depth=False, opposing_zone=False, trade_flow_diagnostics=False, jit_deals_refresh=False):
     from alfa_public_market_session import MarketSession
     if jit_depth is True and type(fetcher) is not MarketSession:
         raise ValueError('ALFA JIT requires one owned market session with shared limiter/cooldown')
+    if jit_deals_refresh is True and not (jit_depth is True and opposing_zone is True
+            and trade_flow_diagnostics is True and allow_new is True and not manual_requests):
+        raise ValueError('ALFA JIT deals refresh is only for explicit ordinary combined new entries')
     output.parent.mkdir(parents=True,exist_ok=True); memory_path.parent.mkdir(parents=True,exist_ok=True)
     with open(str(memory_path)+".lock","a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -2061,6 +2079,7 @@ def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_js
             allow_entries = allow_new and os.getenv("BZU_ALLOW_NEW_ENTRIES", "true").lower() in ("true", "1", "yes")
             result=parallel_update(sys.modules[__name__],book,state,inputs,micro,allow_new=parallel_enabled() and allow_entries,primary_profit=True,legacy_ledger=mem.get("opportunity_ledger",{}).get("resolved",[]),allow_new_primary=allow_entries,**({"manual_requests":manual_requests} if manual_requests else {}),
                 **({"jit_depth_fetcher":fetcher} if jit_depth is True and not manual_requests else {}),
+                **({"jit_deals_refresh":True} if jit_deals_refresh is True and allow_entries and not manual_requests else {}),
                 **({"opposing_zone":True} if opposing_zone is True and not manual_requests else {}))
             json.dumps(book,allow_nan=False);json.dumps(result,allow_nan=False)
             mem[parallel_key]=book;state['parallel_v164']=result

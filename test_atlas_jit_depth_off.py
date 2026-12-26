@@ -474,6 +474,33 @@ class TransportTests(unittest.TestCase):
             self.assertEqual(len(errors),2)
             self.assertTrue(all(isinstance(e,http.RateLimited) for e in errors))
 
+    def test_targeted_deals_api_429_shared_session_blocks_depth_wire(self):
+        wire=[]
+        class Sock:
+            def settimeout(self,t):pass
+        class Response:
+            status=200
+            length=0
+            def read(self,size):return b'{"success":false,"code":429}'
+        class Connection:
+            def __init__(self,t):self.sock=None;self.timeout=t;self.tcp_ms=self.tls_ms=1.
+            def connect(self):self.sock=Sock()
+            def request(self,*a,**kw):wire.append(a)
+            def getresponse(self):return Response()
+            def close(self):self.sock=None
+        with self.session(Connection) as session:
+            with self.assertRaises(http.RateLimited):
+                session.fetch_jit(jit.DEALS_URL+'NEAR_USDT?limit=100',timeout=2.)
+            self.assertFalse(session.can_request())
+            with self.assertRaises(http.RateLimited):
+                session.fetch_jit(jit.URL+'NEAR_USDT?limit=10',timeout=1.)
+            report=session.report()
+            self.assertEqual(len(wire),1)
+            self.assertEqual(report['totals']['JIT']['api_429'],1)
+            self.assertEqual(report['totals']['JIT']['wire_sent'],1)
+            self.assertEqual(report['totals']['JIT']['cooldown_no_wire'],1)
+            self.assertEqual((report['rows'][0]['kind'],report['rows'][0]['symbol']),('deals','NEAR_USDT'))
+
     def test_http_429_no_retry_or_extra_wire_request(self):
         class Sock:
             def settimeout(self,t):pass
@@ -610,5 +637,199 @@ class TradeFlowDiagnosticTests(unittest.TestCase):
                 self.assertEqual(jit.Cycle._valid_trade(snap,self.NOW),reason=='VALID')
                 self.assertNotIn('trade_imbalance',detail)
 
+
+class TargetedJITDealsTests(unittest.TestCase):
+    def setUp(self):
+        self.fx=RefreshTests(methodName='runTest');self.fx.setUp();self.addCleanup(self.fx.doCleanups)
+        self.now=self.fx.now;self.calls=[]
+        flags=patch.dict(os.environ,{'BZU_V176_FLOW':'true','BZU_V176_FLOW_REQUIRED':'false'})
+        flags.start();self.addCleanup(flags.stop)
+
+    def tape(self,c,ts=None,side=None,count=1):
+        return {'success':True,'data':[dict(t=self.now+150 if ts is None else ts,
+            T=(1 if c['side']==1 else 2) if side is None else side,M=2,p=100.,v=1.) for _ in range(count)]}
+
+    def old(self,c,missing=True):
+        old=self.fx.old(c)
+        if missing:
+            for k in list(old):
+                if k.startswith('trade_'):old.pop(k)
+        return old
+
+    def cycle(self,c,*,enabled=True,tape=None,depth=None,stamps=None,elapsed=None):
+        def fetch(url,*,timeout):
+            self.calls.append((url,timeout))
+            is_tape='/deals/' in url
+            if elapsed is not None:elapsed[0]+=elapsed[1] if is_tape else elapsed[2]
+            result=(self.tape(c) if tape is None else tape) if is_tape else (self.fx.payload(c,ts=self.now+250) if depth is None else depth)
+            if isinstance(result,Exception):raise result
+            return result
+        clocks=iter(stamps or [self.now+100,self.now+110,self.now+200,self.now+300,self.now+350]*4)
+        return jit.Cycle(fetch,self.now,clock=lambda:next(clocks),jit_deals_refresh=enabled,trade_flow_diagnostics=True)
+
+    def test_exact_finalist_refresh_tape_then_depth_and_immutable_receipt(self):
+        for order in ('MARKET','LIMIT'):
+            for side in (-1,1):
+                with self.subTest(order=order,side=side):
+                    self.calls.clear();c=self.fx.candidate(order,side=side);old=self.old(c);before=deepcopy(old)
+                    off=self.cycle(c,enabled=False)
+                    selected,book,rejections=self.fx.invoke(c,off,old=old)
+                    self.assertFalse(selected);self.assertEqual(self.calls,[])
+                    self.assertEqual(off.report()['jit_skip_counts'],{'TRADE_FLOW_INVALID':1})
+                    c=self.fx.candidate(order,side=side);cycle=self.cycle(c)
+                    selected,book,rejections=self.fx.invoke(c,cycle,old=old,clock=self.now+400)
+                    self.assertEqual(selected,[c],cycle.report())
+                    self.assertEqual(old,before)
+                    self.assertEqual([url for url,_ in self.calls],
+                        [f'https://api.mexc.com/api/v1/contract/deals/{c["symbol"]}?limit=100',
+                         f'https://api.mexc.com/api/v1/contract/depth/{c["symbol"]}?limit=10'])
+                    self.assertEqual(len(self.calls),2)
+                    a=book[p.slot(c['symbol'])+'_active'];w=a['primary_depth_admission'];tape=w['trade_refresh']
+                    self.assertEqual(a['placed_ts'],self.now+350)
+                    self.assertEqual((tape['source_ts'],tape['receive_ts'],tape['decision_ms'],tape['checked_ms']),
+                                     (self.now+150,self.now+200,self.now+350,self.now+400))
+                    self.assertEqual(tape['age_ms'],250)
+                    self.assertEqual(tape['request_ms'],self.now+110)
+                    self.assertEqual(tape['trade_count'],1);self.assertEqual(tape['trade_window_ms'],0)
+                    self.assertNotIn('trade_imbalance',json.dumps(tape))
+                    self.assertLessEqual(w['age_ms'],2000)
+                    self.assertEqual(len(tape['snapshot_sha256']),64)
+                    self.assertTrue(p._valid_primary_leverage_record(a,a['sizing']))
+                    if order=='LIMIT':self.assertEqual(a['expires_ts'],a['placed_ts']+900000)
+                    self.assertLessEqual(p.reservations(book,self.now+400)[0],7.5+1e-8)
+                    self.assertGreaterEqual(a['sizing']['v168_net_tp_usd'],10.)
+                    self.assertEqual(cycle.report()['jit_deals_attempts'],1)
+
+    def test_valid_existing_tape_no_extra_get_and_no_new_witness(self):
+        c=self.fx.candidate();cycle=self.cycle(c,stamps=[self.now+100,self.now+300,self.now+350])
+        selected,book,_=self.fx.invoke(c,cycle,old=self.old(c,missing=False),clock=self.now+400)
+        self.assertEqual(selected,[c]);self.assertEqual(len(self.calls),1)
+        self.assertIn('/depth/',self.calls[0][0])
+        self.assertEqual(cycle.report()['jit_deals_attempts'],0)
+        self.assertNotIn('trade_refresh',book[p.slot(c['symbol'])+'_active']['primary_depth_admission'])
+
+    def test_nonfinal_original_fresh_bad_quote_and_existing_flow_block_zero_requests(self):
+        for case in ('unconfirmed','original_fresh','bad_quote','adverse_old_depth','unsupported'):
+            self.calls.clear();c=self.fx.candidate();old=self.old(c);cycle=self.cycle(c)
+            confirmed=case!='unconfirmed'
+            if case=='original_fresh':old['depth_ts']=self.now-1000
+            elif case=='bad_quote':c['quote_ts']=self.now-60001
+            elif case=='adverse_old_depth':old['depth_count_imbalance']=-1.
+            elif case=='unsupported':c['primary_target_origin']='ALTERNATIVE_EXT'
+            if case=='unsupported':
+                cycle.preview_pass(c)
+                self.assertIsNone(cycle.try_refresh(c,deepcopy(self.fx.fx.book),old,self.now,size_for_time=lambda *a:None))
+            else:
+                selected,book,_=self.fx.invoke(c,cycle,old=old,confirmed=confirmed)
+                if case!='original_fresh':self.assertFalse(selected)
+            self.assertEqual(self.calls,[],case)
+
+    def test_deals_failures_no_depth_and_one_symbol_attempt(self):
+        c=self.fx.candidate();wrong=self.tape(c);wrong['data'][0]['p']=False
+        for tape in ({'success':True,'data':[]},{'data':{}},self.tape(c,ts=self.now-30001),
+                     self.tape(c,ts=self.now+1000),wrong,
+                     {'success':True,'code':1234,'data':self.tape(c)['data']},
+                     {'success':'true','code':0,'data':self.tape(c)['data']},
+                     self.tape(c,side=2,count=8),TimeoutError()):
+            with self.subTest(tape=tape):
+                self.calls.clear();c=self.fx.candidate();cycle=self.cycle(c,tape=tape)
+                selected,book,_=self.fx.invoke(c,cycle,old=self.old(c),clock=self.now+400)
+                self.assertFalse(selected);self.assertFalse(p.positions(book));self.assertEqual(len(self.calls),1)
+                self.assertIn('/deals/',self.calls[0][0])
+                again=self.fx.candidate();self.assertFalse(self.fx.invoke(again,cycle,old=self.old(again))[0])
+                self.assertEqual(len(self.calls),1)
+
+    def test_429_on_either_leg_and_max_two_candidate_cap(self):
+        c=self.fx.candidate()
+        for tape,depth in ((http.RateLimited('fixture'),None),({'success':False,'code':429},None),
+                            (None,http.RateLimited('fixture'))):
+            self.calls.clear();c=self.fx.candidate();cycle=self.cycle(c,tape=tape,depth=depth)
+            self.assertFalse(self.fx.invoke(c,cycle,old=self.old(c))[0])
+            n=len(self.calls);self.assertEqual(n,2 if depth else 1)
+            x=self.fx.candidate(symbol='SOL_USDT');self.assertFalse(self.fx.invoke(x,cycle,old=self.old(x))[0])
+            self.assertEqual(len(self.calls),n)
+        # A returned API 429 MUST latch even when it arrives after the total
+        # timeout. This covers malformed successful envelopes as well as the
+        # ordinary transport's typed immediate RateLimited exception.
+        self.calls.clear();c=self.fx.candidate();elapsed=[0.,.6,1.5]
+        cycle=self.cycle(c,depth={'success':True,'code':'429'},elapsed=elapsed)
+        with patch.object(jit.time,'monotonic',side_effect=lambda:elapsed[0]):
+            self.assertFalse(self.fx.invoke(c,cycle,old=self.old(c))[0])
+            x=self.fx.candidate(symbol='SOL_USDT')
+            self.assertFalse(self.fx.invoke(x,cycle,old=self.old(x))[0])
+        self.assertEqual(len(self.calls),2)
+        self.calls.clear();cycle=self.cycle(c,tape={'success':True,'data':[]})
+        for symbol in ('LINK_USDT','SOL_USDT','NEAR_USDT'):
+            x=self.fx.candidate(symbol=symbol);self.assertFalse(self.fx.invoke(x,cycle,old=self.old(x))[0])
+        self.assertEqual(len(self.calls),2)
+        self.assertEqual(cycle.report()['jit_deals_attempts'],2)
+
+    def test_both_gets_share_budget_and_expired_receipts_cannot_create(self):
+        for tape_elapsed,depth_elapsed,expected_calls,pass_expected in ((.6,.5,2,True),(2.001,0,1,False),(1.2,.9,2,False)):
+            self.calls.clear();c=self.fx.candidate();elapsed=[0.,tape_elapsed,depth_elapsed]
+            cycle=self.cycle(c,elapsed=elapsed)
+            with patch.object(jit.time,'monotonic',side_effect=lambda:elapsed[0]):
+                selected,book,_=self.fx.invoke(c,cycle,old=self.old(c),clock=self.now+400)
+            self.assertEqual(bool(selected),pass_expected);self.assertEqual(len(self.calls),expected_calls)
+            self.assertEqual(self.calls[0][1],2.)
+            if expected_calls==2:self.assertAlmostEqual(self.calls[1][1],2.-tape_elapsed)
+        for tape_stamp,final_clock in ((self.now-29649,self.now+400),(self.now+150,self.now+2251)):
+            self.calls.clear();c=self.fx.candidate();cycle=self.cycle(c,tape=self.tape(c,ts=tape_stamp))
+            selected,book,_=self.fx.invoke(c,cycle,old=self.old(c),clock=final_clock)
+            self.assertFalse(selected);self.assertFalse(p.positions(book))
+
+    def test_tape_digest_tamper_and_changed_bbo_fail_closed(self):
+        c=self.fx.candidate();cycle=self.cycle(c)
+        actual_check=cycle.final_check
+        def tamper(c,result,old,actual):
+            result.snapshot["trade_imbalance"]=.25
+            return actual_check(c,result,old,actual)
+        with patch.object(cycle,'final_check',side_effect=tamper):
+            selected,book,_=self.fx.invoke(c,cycle,old=self.old(c),clock=self.now+400)
+        self.assertFalse(selected);self.assertFalse(p.positions(book));self.assertEqual(len(self.calls),2)
+        self.calls.clear();c=self.fx.candidate();cycle=self.cycle(c)
+        actual_check=cycle.final_check
+        def tamper_depth(c,result,old,actual):
+            result.snapshot["depth_count_imbalance"]=-1.
+            return actual_check(c,result,old,actual)
+        with patch.object(cycle,'final_check',side_effect=tamper_depth):
+            selected,book,_=self.fx.invoke(c,cycle,old=self.old(c),clock=self.now+400)
+        self.assertFalse(selected);self.assertFalse(p.positions(book));self.assertEqual(len(self.calls),2)
+        self.calls.clear();c=self.fx.candidate()
+        cycle=self.cycle(c,depth=self.fx.payload(c,ts=self.now+250,bid=c["bid"]-.01))
+        selected,book,_=self.fx.invoke(c,cycle,old=self.old(c),clock=self.now+400)
+        self.assertFalse(selected);self.assertFalse(p.positions(book));self.assertEqual(len(self.calls),2)
+        self.calls.clear();c=self.fx.candidate();depth=self.fx.payload(c,ts=self.now+250);depth.update(code=1234)
+        cycle=self.cycle(c,depth=depth)
+        selected,book,_=self.fx.invoke(c,cycle,old=self.old(c),clock=self.now+400)
+        self.assertFalse(selected);self.assertFalse(p.positions(book));self.assertEqual(len(self.calls),2)
+        self.assertEqual(cycle.report()['jit_records'][0]['reason'],'JIT_INVALID_RESPONSE')
+
+    def test_post_hash_actual_creation_recheck_tape_and_depth_ages(self):
+        for source,last,expected in ((self.now-29599,self.now+402,'JIT_TRADE_FLOW_STALE'),
+                                     (self.now+150,self.now+2251,'ALFA_PRIMARY_DEPTH_STALE_2000')):
+            with self.subTest(reason=expected):
+                self.calls.clear();c=self.fx.candidate('LIMIT');cycle=self.cycle(c,tape=self.tape(c,ts=source))
+                book=deepcopy(self.fx.fx.book);old=self.old(c)
+                self.assertTrue(p._primary_funded_preview_money_ok(c,p.size(c,book)))
+                cycle.preview_pass(c)
+                walls=iter([self.now+400,self.now+400,last])
+                with patch.object(sc.time,'time_ns',side_effect=lambda:next(walls,last)*1000000):
+                    selected=p.admit_ranked(sc,book,[c],self.now,{c['symbol']:{'entry_routes':{}}},{},None,{},
+                        primary_depth_required=True,primary_depth_snapshots={c['symbol']:old},primary_depth_refresh=cycle)
+                self.assertFalse(selected);self.assertFalse(p.positions(book));self.assertFalse(book.get('consumed_signals'))
+                self.assertEqual(len(self.calls),2)
+                rep=cycle.report();record=rep['jit_records'][0]
+                self.assertEqual(record['reason'],expected)
+                self.assertEqual(record['trade_refresh']['creation_checked_ms'],last)
+                self.assertNotEqual(record['trade_refresh']['final_status'],'PASS')
+                self.assertEqual(rep['jit_deals_final_pass'],0)
+
+    def test_clock_cross_before_depth_blocks_and_generic_defaults_off(self):
+        c=self.fx.candidate();cycle=self.cycle(c,stamps=[self.now+100,self.now+110,self.now+60001])
+        selected,book,_=self.fx.invoke(c,cycle,old=self.old(c))
+        self.assertFalse(selected);self.assertEqual(len(self.calls),1)
+        cycle=jit.Cycle(lambda *a,**k:None,self.now)
+        self.assertNotIn('jit_deals_attempts',cycle.report())
 
 if __name__=='__main__':unittest.main()

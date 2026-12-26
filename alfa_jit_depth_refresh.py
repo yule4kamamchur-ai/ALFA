@@ -24,6 +24,10 @@ SOURCE = "REST_SYSTEM_JIT"
 MAX_REFRESHES = 2
 TIMEOUT_SECONDS = 2.
 URL = "https://api.mexc.com/api/v1/contract/depth/"
+DEALS_URL = "https://api.mexc.com/api/v1/contract/deals/"
+DEALS_LIMIT=100
+TRADE_REFRESH_VERSION="ALFA_TARGETED_JIT_TRADE_TAPE_V1"
+TRADE_FIELDS=("trade_received_ts","trade_ts","trade_count","trade_window_ms","trade_imbalance")
 
 
 def _clock():
@@ -59,6 +63,68 @@ def _fresh_quote(c, snap, now):
         return False
 
 
+def _successful_response(payload):
+    if type(payload) is not dict:return False
+    code=payload.get("code")
+    return (("success" not in payload or payload["success"] is True)
+            and ("code" not in payload or (type(code) is int and code==0) or (type(code) is str and code=="0")))
+
+
+def _parse_jit_tape(payload,received,diagnostic):
+    # Strict response shape; use the existing native deals parser, including
+    # its 30-second clock, side and M filters. Never use unreceived/future rows.
+    rows=payload.get("data") if type(payload) is dict else None
+    if (not _successful_response(payload)
+            or type(rows) is not list or not 0<len(rows)<=DEALS_LIMIT
+            or any(type(r) is not dict or type(r.get("t")) is not int or r["t"]<=0
+                   or type(r.get("T")) is not int or type(r.get("M",2)) is not int
+                   or any(type(r.get(k)) not in (int,float,str) for k in ("p","v"))
+                   for r in rows)):
+        raise ValueError("invalid JIT deals response")
+    return micro.parse_deals(payload,received,diagnostic=diagnostic)
+
+
+def _trade_snapshot_hash(symbol,snap):
+    return ordinary._hash([TRADE_REFRESH_VERSION,symbol,*[snap[k] for k in TRADE_FIELDS]])
+
+
+def _trade_capture(symbol,snap,requested):
+    # Frozen scalar witness; the mutable depth/tape dict cannot substitute a
+    # different valid observation between t1 sizing and actual creation.
+    return (requested,snap["trade_ts"],snap["trade_received_ts"],snap["trade_count"],
+            snap["trade_window_ms"],_trade_snapshot_hash(symbol,snap))
+
+
+def _depth_snapshot_hash(symbol,snap):
+    return ordinary._hash([symbol,snap["depth_ts"],snap["depth_received_ts"],snap["best_bid"],snap["best_ask"],
+                           snap["depth_layout"],snap["depth_count_imbalance"],snap["depth_qty_imbalance"]])
+
+
+def _bound_trade_capture(c,result,actual):
+    if result.trade_capture is None:return None if "trade_refresh" in result.row else {}
+    try:
+        requested,source,receive,count,window,digest,depth_digest=result.trade_capture
+        snap=result.snapshot
+        known=c.get("signal_known_ts")
+        if not (all(type(x) is int for x in (requested,source,receive,count,window,actual))
+                and 0<source-window<=source<=receive
+                and result.nominal_ms<=requested<=receive<=snap["depth_received_ts"]<=result.decision_ms<=actual
+                and result.nominal_ms//60000==requested//60000==receive//60000==actual//60000
+                and 0<count<=DEALS_LIMIT and 0<=window<=micro.MAX_AGE_MS
+                and receive-(source-window)<=micro.MAX_AGE_MS and actual-source<=micro.MAX_AGE_MS
+                and type(known) is int and 0<=actual-known<trigger_age_limit(c.get("trigger_tf"))
+                and (not gate.freshness_enabled() or gate.freshness(c,actual)["ok"])
+                and _trade_capture(c["symbol"],snap,requested)==result.trade_capture[:-1]
+                and _depth_snapshot_hash(c["symbol"],snap)==depth_digest):
+            return None
+        return dict(version=TRADE_REFRESH_VERSION,source_kind="REST_DEALS_JIT",request_ms=requested,
+                    source_ts=source,receive_ts=receive,trade_count=count,trade_window_ms=window,
+                    decision_ms=result.decision_ms,checked_ms=actual,age_ms=actual-source,
+                    snapshot_sha256=digest)
+    except (KeyError,TypeError,ValueError,OverflowError):
+        return None
+
+
 @dataclass(frozen=True)
 class Result:
     snapshot: dict | None
@@ -68,6 +134,7 @@ class Result:
     row: dict
     sizing: dict | None
     verdict: dict | None
+    trade_capture: tuple | None = None
 
     @property
     def ready(self):
@@ -81,7 +148,7 @@ def refreshed_pass(c):
 
 
 class Cycle:
-    def __init__(self, fetcher, nominal_ms, *, clock=_clock, trade_flow_diagnostics=False):
+    def __init__(self, fetcher, nominal_ms, *, clock=_clock, trade_flow_diagnostics=False, jit_deals_refresh=False):
         self.fetcher = fetcher
         self.nominal = nominal_ms
         self.clock = clock
@@ -92,6 +159,7 @@ class Cycle:
         self._skip_counts={}
         self._skips=[]
         self._trade_flow_diagnostics=trade_flow_diagnostics is True
+        self._jit_deals_refresh=jit_deals_refresh is True
 
     def preview_pass(self, c):
         vid = ordinary.variant_id(c)
@@ -144,46 +212,121 @@ class Cycle:
         # UNKNOWN is not proof of a formerly valid native observation.
         if before["status"] != "STALE":
             return skip("BASELINE_NOT_STALE")
-        # Do not start a GET for a candidate already lacking a fresh native
-        # quote/mark or a fresh, complete retained trade observation.
+        # Never start a GET without a fresh frozen native quote/mark.
+        # A missing/invalid retained tape is still a hard rejection unless
+        # the explicit targeted deals capability obtains a fresh observation.
         vid = ordinary.variant_id(c)
         symbol = c.get("symbol")
         if type(symbol) is not str or re.fullmatch(r"[A-Z0-9]{1,24}_USDT",symbol) is None:
             return skip("SYMBOL_UNKNOWN")
         if not _fresh_quote(c, {"best_bid": c.get("bid"), "best_ask": c.get("ask")}, before_clock):
             return skip("BBO_OR_MARK_INVALID")
-        if not self._valid_trade(old, before_clock):
-            detail=None
-            if self._trade_flow_diagnostics:
+        needs_tape=not self._valid_trade(old,before_clock)
+        detail=None
+        if needs_tape:
+            if self._trade_flow_diagnostics or self._jit_deals_refresh:
                 try:detail=micro.trade_flow_preflight_diagnostic(old,before_clock)
                 except Exception:detail={'status':'OBSERVER_ERROR'}
-            return skip("TRADE_FLOW_INVALID",detail)
+            if not self._jit_deals_refresh:return skip("TRADE_FLOW_INVALID",detail)
         # The unchanged gate also protects signal age & existing spread/flow.
         if not gate.check(c,old,book,before_clock)["ok"]:
             return skip("FLOW_GATE_REJECTED")
         if callable(allowed) and not allowed():
             return skip("COOLDOWN")
+        request_clock=before_clock
+        if needs_tape:
+            # Exact local fetch-call boundary (wire send is separately measured
+            # by the owned transport). Refuse a newly expired prefix before I/O.
+            request_clock=self.clock()
+            if (type(request_clock) is not int or request_clock<before_clock or request_clock//60000!=nominal//60000
+                    or not 0<=request_clock-known<trigger_age_limit(c.get("trigger_tf"))
+                    or not _fresh_quote(c,{"best_bid":c.get("bid"),"best_ask":c.get("ask")},request_clock)):
+                return skip("JIT_DEALS_CLOCK_OR_QUOTE_CHANGED",detail)
+            if not gate.check(c,old,book,request_clock)["ok"]:return skip("FLOW_GATE_REJECTED",detail)
+            if callable(allowed) and not allowed():return skip("COOLDOWN")
         self._attempted.add(symbol)
         row = dict(identity(), status="ERROR", reason="JIT_ERROR",
                    before=self._timing(before["source_ts"], before["receive_ts"], before_clock),
                    after=None)
         self._rows.append(row)
+        tape_note=None
+        if needs_tape:
+            # The symbol budget was consumed BEFORE the first GET. There is
+            # no retry, even when the tape leg never produces usable data.
+            tape_note=dict(version=TRADE_REFRESH_VERSION,status="ATTEMPTED",
+                           source_kind="REST_DEALS_JIT",request_ms=request_clock,
+                           before=detail,receive_ts=None,source_ts=None)
+            row["trade_refresh"]=tape_note
         def failed(reason, decision, status="ERROR", snap=None):
             row["reason"], row["status"] = reason, status
+            if tape_note is not None:tape_note["outcome"]=reason
             if snap is not None:
                 row["after"] = self._timing(snap["depth_ts"], snap["depth_received_ts"], decision)
             return Result(None, nominal, decision, vid, row, None, None)
+        trade=old;capture=None;depth_start_clock=before_clock;leg="DEPTH"
         try:
             begun=time.monotonic()
-            payload = getattr(self.fetcher,"fetch_jit",self.fetcher)(URL + symbol + "?limit=10", timeout=TIMEOUT_SECONDS)
-            if time.monotonic()-begun>TIMEOUT_SECONDS:
+            timeout=TIMEOUT_SECONDS
+            if needs_tape:
+                leg="DEALS"
+                payload=getattr(self.fetcher,"fetch_jit",self.fetcher)(DEALS_URL+symbol+"?limit=100", timeout=timeout)
+                tape_rcv=self.clock()
+                tape_note["receive_ts"]=tape_rcv if type(tape_rcv) is int else None
+                if type(payload) is dict and payload.get("code") in (429,"429"):
+                    self._rate_limited=True
+                    return failed("JIT_DEALS_RATE_LIMITED",tape_rcv)
+                tape_elapsed=time.monotonic()-begun
+                tape_note["deals_elapsed_ms"]=round(tape_elapsed*1000,3)
+                if not 0<=tape_elapsed<=TIMEOUT_SECONDS:
+                    return failed("JIT_DEALS_TOTAL_TIMEOUT",tape_rcv)
+                if (type(tape_rcv) is not int or tape_rcv<request_clock or tape_rcv//60000!=nominal//60000
+                        or not _fresh_quote(c,{"best_bid":c.get("bid"),"best_ask":c.get("ask")},tape_rcv)):
+                    return failed("JIT_DEALS_CLOCK_OR_QUOTE_CHANGED",tape_rcv)
+                parser={}
+                try:new_tape=_parse_jit_tape(payload,tape_rcv,parser)
+                except (KeyError,TypeError,ValueError,OverflowError,AttributeError):
+                    return failed("JIT_DEALS_INVALID_RESPONSE",tape_rcv)
+                tape_note.update(parser={k:parser.get(k) for k in ("parse_status","rows_total","accepted",
+                    "filtered_age","filtered_future","filtered_side","filtered_m1")},
+                    source_ts=new_tape["trade_ts"],trade_count=new_tape["trade_count"],
+                    trade_window_ms=new_tape["trade_window_ms"])
+                if not self._valid_trade(new_tape,tape_rcv):
+                    return failed("JIT_DEALS_TRADE_FLOW_INVALID",tape_rcv)
+                # Never merge a stale/missing tape with a later partial one.
+                # Native prior depth/spread/flow gates already passed; repeat
+                # with the exact refreshed tape BEFORE a depth GET.
+                trade={**old,**new_tape}
+                verdict=gate.check(c,trade,book,tape_rcv)
+                if not verdict["ok"]:
+                    return failed(verdict.get("reason") or "JIT_DEALS_FLOW_BLOCKED",tape_rcv)
+                if callable(allowed) and not allowed():
+                    self._rate_limited=True
+                    return failed("JIT_DEALS_COOLDOWN",tape_rcv)
+                capture=_trade_capture(symbol,new_tape,request_clock)
+                tape_note.update(status="VALID_AT_RECEIVE",snapshot_sha256=capture[-1])
+                depth_start_clock=tape_rcv
+                elapsed=time.monotonic()-begun
+                timeout=TIMEOUT_SECONDS-elapsed
+                if not 0<timeout<=TIMEOUT_SECONDS:
+                    return failed("JIT_DEALS_TOTAL_TIMEOUT",tape_rcv)
+                tape_note["depth_timeout_ms"]=round(timeout*1000,3)
+            leg="DEPTH"
+            if self._jit_deals_refresh:row["depth_fetch_attempted"]=True
+            payload = getattr(self.fetcher,"fetch_jit",self.fetcher)(URL + symbol + "?limit=10", timeout=timeout)
+            elapsed=time.monotonic()-begun
+            if tape_note is not None:tape_note["both_get_elapsed_ms"]=round(elapsed*1000,3)
+            if self._jit_deals_refresh and type(payload) is dict and payload.get("code") in (429,"429"):
+                self._rate_limited=True
+                return failed("JIT_DEPTH_RATE_LIMITED",self.clock())
+            if elapsed>TIMEOUT_SECONDS or (needs_tape and elapsed<0):
                 return failed("JIT_TOTAL_TIMEOUT",self.clock())
             rcv = self.clock()
-            if type(payload) is not dict or payload.get("success") is False or type(payload.get("data")) is not dict:
+            if (type(payload) is not dict or payload.get("success") is False or type(payload.get("data")) is not dict
+                    or needs_tape and not _successful_response(payload)):
                 return failed("JIT_INVALID_RESPONSE", rcv)
             d = payload["data"]
             ts = d.get("timestamp")
-            if type(ts) is not int or not 0 < ts <= rcv or rcv < before_clock or ts < before["source_ts"] or (c.get("primary_target_origin")=="ALTERNATIVE_BASE" and ts<nominal):
+            if type(ts) is not int or not 0 < ts <= rcv or rcv < depth_start_clock or ts < before["source_ts"] or (c.get("primary_target_origin")=="ALTERNATIVE_BASE" and ts<nominal):
                 return failed("JIT_INVALID_SOURCE_CLOCK", rcv)
             for side in ("asks", "bids"):
                 # Actual REST contracts/order counts; reject malformed, duplicate,
@@ -198,8 +341,7 @@ class Cycle:
                 snap = dict(depth_ts=ts, depth_received_ts=rcv)
                 return failed(ordinary.STALE, rcv, "STALE", snap)
             snap = micro.parse_depth(payload, rcv)
-            snap.update({k: old.get(k) for k in ("trade_received_ts", "trade_ts", "trade_count",
-                        "trade_window_ms", "trade_imbalance")})
+            snap.update({k:trade.get(k) for k in TRADE_FIELDS})
             snap["symbol"] = symbol
             decision = self.clock()
             if decision < rcv or decision <= nominal or decision//60000 != nominal//60000:
@@ -213,18 +355,21 @@ class Cycle:
             verdict = gate.check(c, snap, book, decision)
             if not verdict["ok"]:
                 return failed(verdict.get("reason") or "JIT_FLOW_BLOCKED", decision, snap=snap)
+            if capture is not None:capture=(*capture,_depth_snapshot_hash(symbol,snap))
             sizing = size_for_time(c, decision)
             if sizing is None:
                 return failed("JIT_FINAL_RECHECK_FAILED", decision, snap=snap)
             row.update(status="READY", reason=None, after=self._timing(ts, rcv, decision))
-            return Result(snap, nominal, decision, vid, row, sizing, verdict)
+            if tape_note is not None:tape_note.update(status="VALID_AT_T1",decision_ms=decision)
+            return Result(snap, nominal, decision, vid, row, sizing, verdict,capture)
         except Exception as exc:
             # A shared transport exposes HTTP 429 as status/code or its own
             # typed RateLimited. Do not issue the second bounded refresh.
             if (getattr(exc, "code", None) == 429 or getattr(exc, "status", None) == 429
-                    or type(exc).__name__ == "RateLimited"):
+                    or type(exc).__name__ == "RateLimited"
+                    or self._jit_deals_refresh and (getattr(exc,"code",None)=="429" or getattr(exc,"status",None)=="429")):
                 self._rate_limited = True
-            return failed("JIT_ERROR_" + type(exc).__name__, before_clock)
+            return failed(("JIT_DEALS_ERROR_" if leg=="DEALS" else "JIT_ERROR_")+type(exc).__name__, before_clock)
 
     @staticmethod
     def _valid_trade(snap, now):
@@ -268,26 +413,74 @@ class Cycle:
         actual=max(actual,final_wall)
         proof['checked_ms']=actual
         result.row["after"]=self._timing(ts,rcv,actual)
-        if (alt_pair is not None and ordinary.variant_id(c) == result.variant and type(actual) is int
+        tape_proof=_bound_trade_capture(c,result,actual)
+        if (tape_proof is not None and alt_pair is not None and ordinary.variant_id(c) == result.variant and type(actual) is int
                 and 0 < ts <= rcv <= result.decision_ms <= actual
                 and result.nominal_ms <= rcv and actual//60000 == result.decision_ms//60000
                 and snap.get("depth_layout") == micro.REST_DEPTH_LAYOUT
                 and _fresh_quote(c, snap, actual) and self._valid_trade(snap, actual)
                 and c.get("sizing") is result.sizing):
             proof.update(alt_pair)
+            if tape_proof:proof["trade_refresh"]=tape_proof
             if alt_pair:proof['alt_snapshot']=[c['symbol'],ts,rcv,snap['best_bid'],snap['best_ask'],micro.REST_DEPTH_LAYOUT,snap['depth_count_imbalance'],snap['depth_qty_imbalance']]
             proof.update(age_ms=actual-ts, snapshot_sha256=ordinary._hash(
                 [c["symbol"], ts, rcv, snap["best_bid"], snap["best_ask"], micro.REST_DEPTH_LAYOUT,
                  snap["depth_count_imbalance"], snap["depth_qty_imbalance"]]))
             proof.update(status="PASS", reason=None) if proof["age_ms"] <= ordinary.MAX_AGE_MS else proof.update(status="STALE", reason=ordinary.STALE)
         result.row.update(status=proof["status"], reason=proof["reason"])
+        if result.trade_capture is not None:
+            result.row["trade_refresh"].update(final_status="PRE_CREATION_PASS" if proof["status"]=="PASS" else proof["status"],
+                                               checked_ms=actual)
         return proof
 
+    def creation_recheck(self,c,result,witness,actual):
+        """Last cheap wall-clock gate AFTER all tape/Depth and ALT hashes.
+
+        No rehash or source substitution here: the immutable checked receipt
+        already binds the exact observations. The scanner records this later
+        actual boundary separately and rejects before any reservation/write.
+        """
+        reason=None
+        checked=witness.get("checked_ms")
+        ts=witness.get("source_ts")
+        tape=witness.get("trade_refresh") or {}
+        tape_source=tape.get("source_ts")
+        known=c.get("signal_known_ts")
+        snap=result.snapshot
+        if not (result.trade_capture is not None and witness.get("status")=="PASS"
+                and all(type(x) is int for x in (actual,checked,ts,tape_source,known))
+                and 0<ts<=checked<=actual and 0<tape_source<=checked
+                and actual//60000==checked//60000==result.decision_ms//60000
+                and tape_source==result.trade_capture[1] and tape.get("receive_ts")==result.trade_capture[2]
+                and tape.get("snapshot_sha256")==result.trade_capture[-2]):
+            reason=ordinary.UNKNOWN
+        elif actual-ts>ordinary.MAX_AGE_MS:reason=ordinary.STALE
+        elif actual-tape_source>micro.MAX_AGE_MS:reason="JIT_TRADE_FLOW_STALE"
+        elif (not 0<=actual-known<trigger_age_limit(c.get("trigger_tf"))
+              or c.get("quote_valid") is not True or not _fresh_quote(c,snap,actual)
+              or not self._valid_trade(snap,actual)
+              or gate.freshness_enabled() and not gate.freshness(c,actual)["ok"]):
+            reason=ordinary.UNKNOWN
+        status="PASS" if reason is None else ("STALE" if reason==ordinary.STALE else "UNKNOWN")
+        result.row["trade_refresh"].update(final_status=status,creation_checked_ms=actual,
+            creation_depth_age_ms=actual-ts if type(actual) is int and type(ts) is int else None,
+            creation_tape_age_ms=actual-tape_source if type(actual) is int and type(tape_source) is int else None)
+        result.row.update(status=status,reason=reason,after=self._timing(ts,witness.get("receive_ts"),actual))
+        if reason is not None:witness.update(status=status,reason=reason)
+        return reason
+
     def report(self,selected=()):
-        return dict(jit_source_kind=SOURCE,jit_attempts=len(self._rows),
+        out=dict(jit_source_kind=SOURCE,jit_attempts=len(self._rows),
                     jit_fresh_pass=sum(r["status"] == "PASS" for r in self._rows),
                     jit_still_stale=sum(r["status"] == "STALE" for r in self._rows),
                     jit_error=sum(r["status"] not in ("PASS", "STALE") for r in self._rows),
                     jit_skip_counts=dict(self._skip_counts),jit_skip_records=list(self._skips),
                     jit_skip_omitted=max(0,sum(self._skip_counts.values())-len(self._skips)),
                     jit_records=[dict(r,selected=r["variant_sha256"] in {ordinary.variant_id(c) for c in selected}) for r in self._rows])
+        if self._jit_deals_refresh:
+            tapes=[r["trade_refresh"] for r in self._rows if "trade_refresh" in r]
+            out.update(jit_deals_attempts=len(tapes),
+                       jit_depth_fetch_calls=sum(r.get("depth_fetch_attempted") is True for r in self._rows),
+                       jit_deals_valid_at_t1=sum(t["status"]=="VALID_AT_T1" for t in tapes),
+                       jit_deals_final_pass=sum(t.get("final_status")=="PASS" for t in tapes))
+        return out
