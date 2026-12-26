@@ -46,14 +46,15 @@ class Pilot(unittest.TestCase):
         self.assertEqual(res['reason'],'TAKE_PROFIT')
         self.assertFalse(a.get('tp1_hit'))
 
-    def test_native_paper(self):
+    def test_native_paper(self,*,targeted=False):
         import os
         import alfa_runtime as runtime
         import test_alfa_runtime as stock
         import test_atlas_jit_depth_off as helpers
         import mexc_profit_v168 as engine
         for distance,order in ((.10,'MARKET'),(.25,'LIMIT')):
-            with patch.dict(os.environ),patch('time.time',return_value=NOW/1000),patch('time.time_ns',return_value=(NOW+100)*1000000):
+            refresh=targeted
+            with self.subTest(order=order,refresh=refresh),patch.dict(os.environ),patch('time.time',return_value=NOW/1000),patch('time.time_ns',return_value=(NOW+100)*1000000):
                 runtime._paper_environment()
                 os.environ.update(ALFA_PAPER_CAT_A_GUARDS='true',BZU_V171_ASSET_DNA='true',
                     ALFA_CAT_A_MIN_NET_RR='disabled',ALFA_CAT_A_RELATIVE_OPPOSED='false',
@@ -92,12 +93,34 @@ class Pilot(unittest.TestCase):
                 state['btc_macro']={'state':'BULLISH','pressure':{'level':1,'pressure_side':1,'z_15m':1.2,'asof_ts':NOW}}
                 inputs[sym].update(tick=.01,price=base['ask'],_alpha_candidates=[])
                 flow={sym:helpers.NativeUpdateTests.old(NOW,base['bid'],base['ask'])}
+                calls=[]
+                if refresh:
+                    for key in tuple(flow[sym]):
+                        if key.startswith('trade_'):flow[sym].pop(key)
                 def fetch(url,*,timeout):
+                    calls.append(url)
+                    if '/deals/' in url:
+                        return {'data':[dict(t=NOW+50,T=1,M=2,p=base['ask'],v=1.)]}
                     return {'data':{'timestamp':NOW+50,'asks':[[round(base['ask']+i*.01,2),10,5] for i in range(10)],
                         'bids':[[round(base['bid']-i*.01,2),10,5] for i in range(10)]}}
-                book={}
-                out=pilot.run(engine.update,True,sc,book,state,inputs,allow_new=True,flow=flow,jit_depth_fetcher=fetch,opposing_zone=True)
+                if refresh:
+                    import mexc_parallel_v164 as parallel
+                    root={}
+                    result=parallel.update(sc,root,state,inputs,flow,primary_profit=True,jit_depth_fetcher=fetch,
+                                           opposing_zone=True,jit_deals_refresh=True)
+                    out=result['accounts'][engine.PROFILE]
+                    book=root['books'][engine.PROFILE]
+                    self.assertEqual(out['strategy_comparison']['status'],'PAIRED')
+                else:
+                    book={}
+                    out=pilot.run(engine.update,True,sc,book,state,inputs,allow_new=True,flow=flow,jit_depth_fetcher=fetch,opposing_zone=True)
                 self.assertEqual(out['intraday_pilot'][order],1)
+                if refresh:
+                    self.assertFalse(engine.positions(book),out['decision_audit'])
+                    self.assertEqual(calls,[])
+                    self.assertEqual(out['primary_depth_final_gate']['jit_skip_counts'].get('TRADE_FLOW_INVALID'),1)
+                    self.assertIsNone(pilot._SCOPE.get())
+                    continue
                 self.assertTrue(engine.positions(book),out['decision_audit'])
                 a=engine.positions(book)[0]
                 self.assertTrue(pilot.marked(a))
@@ -108,6 +131,9 @@ class Pilot(unittest.TestCase):
                 self.assertGreaterEqual(a['sizing']['v168_net_tp_usd'],10)
                 self.assertLessEqual(a['sizing']['v168_leverage'],10)
                 self.assertIsNone(pilot._SCOPE.get())
+
+    def test_adaptive_missing_tape_does_not_inherit_legacy_refresh(self):
+        self.test_native_paper(targeted=True)
 
     def test_deadline_fresh_only_and_legacy_preserved(self):
         a=dict(entry=100.,stop=99.,tp=102.,risk=1.,side=1,phase='OPEN',opened_ts=NOW,
@@ -158,6 +184,13 @@ class Pilot(unittest.TestCase):
         self.assertIsNone(step(1,99.99,100.2))
         self.assertEqual(a['phase'],'OPEN')
         self.assertEqual(step(2,98.,103.)['reason'],'STOP')
+
+    def test_disabled_scope_cannot_request_deals_refresh(self):
+        def observe(*args,**kwargs):
+            self.assertNotIn('jit_deals_refresh',kwargs)
+            return {}
+        pilot.run(observe,False,sc,{},dict(updated_ts=NOW),jit_deals_refresh=True)
+        self.assertIsNone(pilot._SCOPE.get())
 
     def test_scope_resets_after_exception(self):
         def broken(*args,**kwargs):

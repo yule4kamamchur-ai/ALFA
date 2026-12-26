@@ -59,6 +59,14 @@ def final_coexistence_model(c, nominal, decision, wall):
         return LEGACY_PAPER
     return None
 
+def legacy_deals_authorized(c, nominal, wall):
+    # A new network capability exists only in this exact owner-authorized
+    # ordinary coexistence scope, after the native legacy filter annotated
+    # the finalist. Adaptive and isolated Shadow never inherit it.
+    scope=_SCOPE.get()
+    return bool(scope and scope.get('jit_deals_refresh') is True
+                and final_coexistence_model(c,nominal,nominal,wall)==LEGACY_PAPER)
+
 def coexistence_active():
     scope=_SCOPE.get()
     return scope is not None and scope.get('coexistence') is True
@@ -100,8 +108,12 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
     wall=time.time_ns()//1000000 if enabled else None
     coexist = (enabled and coexistence_window(now) and coexistence_window(wall)
                and 0 <= wall-now < MINUTE)
+    deals=(kwargs.pop('jit_deals_refresh',False) is True and coexist and
+           kwargs.get('allow_new') is True and not kwargs.get('manual_requests'))
+    if deals:kwargs['jit_deals_refresh']=True
     scope = {'book':book, 'issued':{}, 'counts':{'MARKET':0,'LIMIT':0,'errors':0},
-             'coexistence':coexist,'exclusive':not coexist,'nominal_ms':now}
+             'coexistence':coexist,'exclusive':not coexist,'nominal_ms':now,
+             'jit_deals_refresh':deals}
     token = _SCOPE.set(scope if enabled else None)
     try:
         if enabled:

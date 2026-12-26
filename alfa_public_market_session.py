@@ -92,7 +92,12 @@ class MarketSession:
     def fetch_jit(self,url,*,timeout):
         return self._fetch(url,timeout,"JIT")
 
-    def _fetch(self, url, timeout, phase):
+    def fetch_jit_scoped(self,url,*,timeout,deadline,authorize):
+        if not callable(authorize):
+            raise ValueError("ALFA JIT scope authority required")
+        return self._fetch(url,timeout,"JIT",deadline=deadline,authorize=authorize)
+
+    def _fetch(self, url, timeout, phase, *, deadline=None, authorize=None):
         parsed = urlsplit(self._allow_url(url))
         if parsed.scheme != "https" or parsed.netloc != HOST or parsed.fragment:
             raise ValueError("ALFA market origin only")
@@ -105,26 +110,36 @@ class MarketSession:
         path_parts=parsed.path.split("/")
         row = dict(phase=phase,wire_attempted=False,wire_sent=False,rate_limit=None,kind=parsed.path.split("/")[4] if parsed.path.startswith("/api/v1/contract/") else "UNKNOWN",
                    pool_wait_ms=(time.monotonic_ns() - started) / 1e6, reused=False,
-                   symbol=path_parts[5] if len(path_parts)==6 and path_parts[4]=="depth" else None,
+                   symbol=path_parts[5] if len(path_parts)==6 and (path_parts[4]=="depth" or (phase=="JIT" and path_parts[4]=="deals")) else None,
                    dns_tcp_ms=0., tls_ms=0., limiter_wait_ms=None, wire_ms=None,
                    decode_ms=None, source_to_body_ms=None, source_to_receive_ms=None, status=None, error=None)
+        def remaining():
+            if deadline is None:return timeout
+            left=min(timeout,deadline-time.monotonic())
+            if not 0<left<=timeout:raise TimeoutError("ALFA JIT shared deadline")
+            return left
+        def guard():
+            if authorize is not None and authorize() is not True:
+                raise PermissionError("ALFA JIT owner scope expired")
         try:
-            conn=self._pool.get(timeout=timeout)
+            guard()
+            conn=self._pool.get(timeout=remaining())
             acquired=True
             row["pool_wait_ms"]=(time.monotonic_ns()-started)/1e6
             with self._lock:
                 if self._stopped.is_set() or time.monotonic() < self._blocked_until:
                     row["rate_limit"]="COOLDOWN_NO_WIRE"
                     raise RateLimited("ALFA public origin cooldown")
+            guard()
             if conn is None:
-                conn = self._factory(timeout)
-            conn.timeout = timeout
+                conn = self._factory(remaining())
+            conn.timeout = remaining()
             was = conn.sock
             if was is None:
                 conn.connect()
                 row.update(dns_tcp_ms=conn.tcp_ms, tls_ms=conn.tls_ms)
             else:
-                conn.sock.settimeout(timeout)
+                conn.sock.settimeout(remaining())
             socket_before = conn.sock
             if socket_before is None:
                 raise OSError("no connected TLS socket")
@@ -134,11 +149,18 @@ class MarketSession:
                 if self._stopped.is_set() or time.monotonic() < self._blocked_until:
                     row["rate_limit"]="COOLDOWN_NO_WIRE"
                     raise RateLimited("ALFA public origin cooldown")
-                time.sleep(max(0., self._next() - time.monotonic()))
+                delay=max(0., self._next()-time.monotonic())
+                if deadline is not None and delay>=remaining():
+                    raise TimeoutError("ALFA JIT limiter exceeds shared deadline")
+                time.sleep(delay)
                 if self._stopped.is_set() or time.monotonic() < self._blocked_until:
                     row["rate_limit"]="COOLDOWN_NO_WIRE"
                     raise RateLimited("ALFA public origin cooldown")
                 row["limiter_wait_ms"] = (time.monotonic_ns() - wait) / 1e6
+                # Re-evaluate authority only after acquiring the common
+                # limiter and waiting. No new request can be sent once expired.
+                guard()
+                if deadline is not None:conn.sock.settimeout(remaining())
                 wire = time.monotonic_ns()
                 try:
                     # Connect explicitly above; no transparent reconnect on
@@ -173,6 +195,10 @@ class MarketSession:
             row["decode_ms"] = (time.monotonic_ns() - body_done) / 1e6
             if not isinstance(data, dict):
                 raise ValueError("ALFA market response is not an object")
+            if deadline is not None and data.get("code") in (429,"429"):
+                row["rate_limit"]="API_429"
+                self._cooldown()
+                raise RateLimited("MEXC API 429")
             if data.get("success") is False:
                 if data.get("code") in (429,"429"):
                     row["rate_limit"]="API_429"
