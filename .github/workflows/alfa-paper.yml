@@ -157,6 +157,8 @@ jobs:
           ALFA_CAT_A_MIN_NET_RR: 'disabled'
           ALFA_PRIMARY_DEPTH_LAST: 'true'
           # Activate the independently verified native retests on ordinary persisted PAPER cycles.
+          # Owner-authorized combined Atlas release. Rollback: environment/repository variable ALFA_ATLAS_COMBINED_ENABLED=false.
+          ALFA_ATLAS_NATIVE_ALLOWED: ${{ !inputs.reset_session_v2 && !inputs.candidate_only_v2 && !inputs.bootstrap && inputs.persist && github.ref_protected && github.run_attempt == 1 && inputs.dna_v2_successor_permit == '' && inputs.shared_off_permit == '' && steps.auto_permit.outputs.eligible != 'true' && steps.staged_permit.outputs.eligible != 'true' && steps.shadow_prepare.outcome != 'success' && inputs.dna_v2_prospective_permit == '' && steps.restore.outputs.new_ledger == 'false' && !(github.actor_id == '286479969' && github.triggering_actor == github.actor && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS')) && vars.ALFA_ATLAS_COMBINED_ENABLED != 'false' }}
           ALFA_MARKET_BREAK_RETEST_ENABLED: ${{ !inputs.reset_session_v2 && !inputs.candidate_only_v2 && !inputs.bootstrap && inputs.persist && github.ref_protected && github.run_attempt == 1 && inputs.dna_v2_successor_permit == '' && inputs.shared_off_permit == '' && steps.auto_permit.outputs.eligible != 'true' && steps.staged_permit.outputs.eligible != 'true' && steps.shadow_prepare.outcome != 'success' && vars.ALFA_MARKET_BREAK_RETEST_ENABLED != 'false' }}
           ALFA_LIMIT_CONTINUATION_NATIVE_RETEST_ENABLED: ${{ !inputs.reset_session_v2 && !inputs.candidate_only_v2 && !inputs.bootstrap && inputs.persist && github.ref_protected && github.run_attempt == 1 && inputs.dna_v2_successor_permit == '' && inputs.shared_off_permit == '' && steps.auto_permit.outputs.eligible != 'true' && steps.staged_permit.outputs.eligible != 'true' && steps.shadow_prepare.outcome != 'success' && vars.ALFA_LIMIT_CONTINUATION_NATIVE_RETEST_ENABLED != 'false' }}
           ALFA_PRIMARY_H4_BASE_PROOF: ${{ vars.ALFA_PRIMARY_H4_BASE_PROOF != 'false' }}
@@ -204,6 +206,17 @@ jobs:
             env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -I -B ops/segment_economic/scan_once.py "${source_args[@]}"
           elif [[ "$ALFA_SHADOW_PREPARE" == success && "$ALFA_NEW_LEDGER" == false ]]; then
             env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -m ops.alfa_shadow_transport scan
+          elif [[ "$ALFA_ATLAS_NATIVE_ALLOWED" == true && "$ALFA_NEW_LEDGER" == false ]]; then
+            # Keep the existing held native DNA replay intact; its nominal capture
+            # cannot observe later JIT creation. Do not start a new epoch.
+            control_rc=0
+            timeout 5s git ls-remote --exit-code --heads https://github.com/yule4kamamchur-ai/ALFA.git refs/heads/control/atlas-paper-combined-off >/dev/null 2>&1 || control_rc=$?
+            if [[ "$control_rc" == 2 ]]; then
+              ALFA_NATIVE_DNA_AB_SOURCE_CAPTURE=false env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 alfa_runtime.py "${args[@]}" --atlas-native
+            else
+              echo "ATLAS_COMBINED_OFF: stop ref present or unconfirmed"
+              env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 alfa_runtime.py "${args[@]}"
+            fi
           else
             env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 alfa_runtime.py "${args[@]}"
           fi

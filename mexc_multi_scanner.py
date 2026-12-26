@@ -1068,6 +1068,8 @@ def _advance_single_slot(
     manual_request=None,
     primary_depth_required=False,
     primary_depth_snapshot=None,
+    primary_depth_refresh=None,
+    primary_depth_resizer=None,
 ) -> dict[str, Any]:
     """Advance one paper slot, then admit a new candidate within shared budget."""
     v167=bool(memory.get("_v167_slots"))
@@ -1194,6 +1196,19 @@ def _advance_single_slot(
             eligible.append(candidate); break
         if eligible:
             pick=eligible[0]
+            # An exact native finalist only, after all preliminary gates,
+            # duplicate/signal/quote checks and the scanner's own second sizing.
+            jit_result=None
+            admission_now=now_ms
+            prior_sizing=pick.get("sizing")
+            prior_flow=pick.get("v176_gate")
+            if primary_depth_required and primary_depth_refresh is not None and primary_depth_resizer is not None:
+                jit_result=primary_depth_refresh.try_refresh(pick,memory,primary_depth_snapshot,now_ms,
+                                                            size_for_time=primary_depth_resizer)
+                if jit_result is not None and jit_result.ready:
+                    admission_now=jit_result.decision_ms
+                    pick["sizing"]=jit_result.sizing
+                    pick["v176_gate"]=jit_result.verdict
             risk = abs(float(pick["entry"]) - float(pick["stop"]))
             if risk > 0:
                 if admission_observer is not None:
@@ -1208,19 +1223,22 @@ def _advance_single_slot(
                     init_alert = {
                         "code": "FUNDING_EARLY_TP1",
                         "level": "warn",
-                        "ts": now_ms,
+                        "ts": admission_now,
                         "title_ua": f"⚠ ПЕРЕГРІТИЙ FUNDING ({pick.get('funding_pct', 0):+.3f}%) · ДОСТРОКОВИЙ TP1 (+{pick.get('tp1_r', 0.85):.2f} R)",
                         "detail_ua": "Натовп перегрітий у наш бік: ризик знижено (×0.75), фіксуємо 50% раніше та переводимо в Б/У.",
                     }
-                target10_observation=target10_audit.observe(pick,memory,budget)
-                adaptive_cohort=target10_adaptive.capture(pick,memory,budget,now_ms)
+                # JIT decision is not an identical nominal baseline cohort.
+                # Existing TARGET10 policy remains untouched and OFF.
+                jit_ready=jit_result is not None and jit_result.ready
+                target10_observation=None if jit_ready else target10_audit.observe(pick,memory,budget)
+                adaptive_cohort=None if jit_ready else target10_adaptive.capture(pick,memory,budget,admission_now)
                 active = {
                     **({target10_adaptive.COHORT:adaptive_cohort} if adaptive_cohort is not None else {}),
                     **({target10_audit.OBS:target10_observation} if target10_observation is not None else {}),
                     "phase": "PENDING_LIMIT" if pending else "OPEN",
                     **{k:pick[k] for k in ("alpha_profile","alpha_exit_policy","alpha_limit_strict","v167_route","v167_expected","v168_tp_band","v168_barrier_count","v168_barrier_class","v1684_policy","v1684_predicted_tp","v1684_raw_tp","setup_timeframe","v1685_features","v1686_zone","v1686_target_zone","v1688_projection","target_kind","primary_target_origin","primary_target_frozen","primary_alt_horizon_sha256","v171_runner","v171_asset_class","v171_entry","v178_origin","v178_context","v1713_policy","v177_two_step_limit","v177_limit_stage","v177_distal_entry","v177_prox_entry","v177_prox_risk","v177_repriced_ts","v177_reversal_risk","v177_reversal_risk_ts") if k in pick},
-                    "placed_ts":now_ms,"processed_until_ts":now_ms,"expires_ts":min(now_ms+int(pick.get("limit_ttl_min") or 8)*60000,((pick.get("v167_expected") or {}).get("v180_activation") or {}).get("expires_ts",now_ms+int(pick.get("limit_ttl_min") or 8)*60000)),
-                    "stop_effective_ts":now_ms,"quality":"OBSERVED_M1",
+                    "placed_ts":admission_now,"processed_until_ts":admission_now,"expires_ts":min(admission_now+int(pick.get("limit_ttl_min") or 8)*60000,((pick.get("v167_expected") or {}).get("v180_activation") or {}).get("expires_ts",admission_now+int(pick.get("limit_ttl_min") or 8)*60000)),
+                    "stop_effective_ts":admission_now,"quality":"OBSERVED_M1",
                     "alignment_tier":pick.get("alignment_tier"),"risk_multiplier":pick.get("risk_multiplier"),
                     "funding_rate":pick.get("funding_rate",0.0),"funding_pct":pick.get("funding_pct",0.0),
                     "open_interest":pick.get("open_interest",0.0),"funding_regime":pick.get("funding_regime","NEUTRAL"),
@@ -1229,7 +1247,7 @@ def _advance_single_slot(
                     "tp1_enabled":False if pick.get("model_schema")==MODEL_SCHEMA and not pick.get("alpha_exit_policy") else pick.get("tp1_enabled",False),"tp1_hit":False,"tp1":pick.get("tp1"),"tp1_r":pick.get("tp1_r",1.0),"partial_pct":pick.get("partial_pct",0.50),
                     "time_stop_enabled":False if pick.get("model_schema")==MODEL_SCHEMA and not pick.get("alpha_exit_policy") else pick.get("time_stop_enabled",False),"idea_review_enabled":False if pick.get("model_schema")==MODEL_SCHEMA and not pick.get("alpha_exit_policy") else pick.get("idea_review_enabled",False),"stale_tighten_min":pick.get("stale_tighten_min",120),"stale_exit_min":pick.get("stale_exit_min",180),"stale_tightened":False,
                     "action_alert":init_alert,
-                    "model_schema":pick.get("model_schema",MODEL_SCHEMA) if v167 else MODEL_SCHEMA,"trade_id":pick.get("signal_id",f"{pick['symbol']}:{now_ms}"),
+                    "model_schema":pick.get("model_schema",MODEL_SCHEMA) if v167 else MODEL_SCHEMA,"trade_id":pick.get("signal_id",f"{pick['symbol']}:{admission_now}"),
                     "signal_id":pick.get("signal_id"),"signal_event_key":pick.get("signal_event_key"),"family":pick.get("family"),"regime":pick.get("regime"),
                     "trigger_tf":pick.get("trigger_tf"),"trigger_offset":pick.get("trigger_offset"),"signal_known_ts":pick.get("signal_known_ts"),
                     "fee_rate":fee,"slippage_rate":slip,**{k:pick[k] for k in ("entry_fee_rate","exit_fee_rate","entry_slip_rate","exit_slip_rate","spread_cost_rate") if k in pick},
@@ -1251,15 +1269,15 @@ def _advance_single_slot(
                     "initial_stop": float(pick["stop"]),
                     "tp": float(pick["tp"]),
                     "be_trigger": None if pick.get("geometry_policy")==POLICY else pick.get("be_trigger"),
-                    "geometry_policy":pick.get("geometry_policy"),"trail_start_ts":now_ms,
+                    "geometry_policy":pick.get("geometry_policy"),"trail_start_ts":admission_now,
                     "trail_atr_m5":pick.get("trail_atr_m5"),"trail_start_r":pick.get("trail_start_r",1.25),
                     "target_kind":pick.get("target_kind"),"structural_anchor":pick.get("structural_anchor"),
                     "risk": risk,
                     "rr": pick["rr"],
                     "score": pick["score"],
                     "sizing": pick["sizing"],
-                    "opened_ts": None if pending else now_ms,
-                    "opened_kyiv": None if pending else datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc).astimezone(KYIV_TZ).strftime("%d.%m %H:%M"),
+                    "opened_ts": None if pending else admission_now,
+                    "opened_kyiv": None if pending else datetime.fromtimestamp(admission_now / 1000, tz=timezone.utc).astimezone(KYIV_TZ).strftime("%d.%m %H:%M"),
                     "current_price": float(pick["price"]),
                     "pnl_r": 0.0,
                     "pnl_usd": 0.0,
@@ -1268,28 +1286,61 @@ def _advance_single_slot(
                 }
                 if pending:
                     from mexc_pending_priority import capture_placement_snapshot as _snap_lim
-                    _snap_lim(active, pick, by_sym.get(pick["symbol"]), now_ms)
+                    _snap_lim(active, pick, by_sym.get(pick["symbol"]), admission_now)
                 # Actual creation boundary, AFTER native second sizing and
                 # local preparation, BEFORE any persistent active/reservation
                 # or consumed-signal mutation. Existing active lifecycle is
                 # completely outside this check.
                 if primary_depth_required:
                     from alfa_primary_depth_gate import check as _depth_check
-                    witness=_depth_check(pick,primary_depth_snapshot,now_ms,time.time_ns()//1000000)
+                    checked=time.time_ns()//1000000
+                    witness=(primary_depth_refresh.final_check(pick,jit_result,primary_depth_snapshot,checked)
+                             if jit_result is not None else _depth_check(pick,primary_depth_snapshot,now_ms,checked))
                     pick["primary_depth_admission"]=witness
                     if witness["status"]!="PASS":
                         pick.update(status="WATCH",status_ua="DEPTH НЕСВІЖИЙ АБО НЕПІДТВЕРДЖЕНИЙ",
                                     alpha_execution_reason=witness["reason"])
                         pick.setdefault("rejection_codes",[]).append(witness["reason"])
                         active=None
+                        if jit_result is not None and jit_result.ready:
+                            pick["sizing"]=prior_sizing
+                            if prior_flow is None:pick.pop("v176_gate",None)
+                            else:pick["v176_gate"]=prior_flow
                     else:
                         active["primary_depth_admission"]=witness
+                        if witness.get("alt_t1_sha256"):
+                            # Final typed receipt is now known at the actual
+                            # creation boundary. Bind it before any ledger
+                            # mutation to the t1 leverage witness's digest.
+                            import alfa_primary_alt_horizon as _ah
+                            from mexc_profit_v168 import _leverage_witness_digest
+                            z=active["sizing"];leverage=z["primary_leverage_witness"]
+                            marker=leverage["candidate"][_ah.JIT_ORIGIN]
+                            marker["depth_receipt_sha256"]=_ah.jit_depth_receipt_digest(witness)
+                            z["primary_leverage_witness_sha256"]=_leverage_witness_digest(leverage)
+                            active["primary_alt_horizon_sha256"]=witness["alt_t1_sha256"]
+                            # Hashing a retained historical proof is work too:
+                            # refuse if actual commit time crossed the 2s or
+                            # same-minute bound, without mutating reservations.
+                            final_wall=time.time_ns()//1000000
+                            from alfa_primary_depth_gate import MAX_AGE_MS,STALE,UNKNOWN
+                            if (final_wall<witness["checked_ms"] or final_wall//60000!=admission_now//60000
+                                    or final_wall-witness["source_ts"]>MAX_AGE_MS):
+                                reason=STALE if final_wall>=witness["checked_ms"] and final_wall-witness["source_ts"]>MAX_AGE_MS else UNKNOWN
+                                witness.update(status="STALE" if reason==STALE else "UNKNOWN",reason=reason)
+                                jit_result.row.update(status=witness["status"],reason=reason,after=primary_depth_refresh._timing(witness["source_ts"],witness["receive_ts"],final_wall))
+                                pick.update(status="WATCH",alpha_execution_reason=reason)
+                                pick.setdefault("rejection_codes",[]).append(reason)
+                                pick["sizing"]=prior_sizing
+                                if prior_flow is None:pick.pop("v176_gate",None)
+                                else:pick["v176_gate"]=prior_flow
+                                active=None
                 # New trades use the restored v17.1.2 lifecycle; no later policy seed.
                 if active is not None:
                     if pick.get("signal_id"):
-                        memory.setdefault("consumed_signals",{})[pick["signal_id"]]=now_ms
+                        memory.setdefault("consumed_signals",{})[pick["signal_id"]]=admission_now
                     if pick.get("signal_event_key"):
-                        memory.setdefault("consumed_signals",{})[pick["signal_event_key"]]=now_ms
+                        memory.setdefault("consumed_signals",{})[pick["signal_event_key"]]=admission_now
 
     if closed_this_cycle and not v167:
         for row in state.get("instruments",[]):
@@ -1968,7 +2019,10 @@ def publish_h4_chart(state, output):
 
 
 @archival_cycle
-def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_json, manual_requests=(), allow_new=True):
+def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_json, manual_requests=(), allow_new=True, jit_depth=False, opposing_zone=False):
+    from alfa_public_market_session import MarketSession
+    if jit_depth is True and type(fetcher) is not MarketSession:
+        raise ValueError('ALFA JIT requires one owned market session with shared limiter/cooldown')
     output.parent.mkdir(parents=True,exist_ok=True); memory_path.parent.mkdir(parents=True,exist_ok=True)
     with open(str(memory_path)+".lock","a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -1993,7 +2047,9 @@ def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_js
         try:
             book=deepcopy(mem.get(parallel_key,{}))
             allow_entries = allow_new and os.getenv("BZU_ALLOW_NEW_ENTRIES", "true").lower() in ("true", "1", "yes")
-            result=parallel_update(sys.modules[__name__],book,state,inputs,micro,allow_new=parallel_enabled() and allow_entries,primary_profit=True,legacy_ledger=mem.get("opportunity_ledger",{}).get("resolved",[]),allow_new_primary=allow_entries,**({"manual_requests":manual_requests} if manual_requests else {}))
+            result=parallel_update(sys.modules[__name__],book,state,inputs,micro,allow_new=parallel_enabled() and allow_entries,primary_profit=True,legacy_ledger=mem.get("opportunity_ledger",{}).get("resolved",[]),allow_new_primary=allow_entries,**({"manual_requests":manual_requests} if manual_requests else {}),
+                **({"jit_depth_fetcher":fetcher} if jit_depth is True and not manual_requests else {}),
+                **({"opposing_zone":True} if opposing_zone is True and not manual_requests else {}))
             json.dumps(book,allow_nan=False);json.dumps(result,allow_nan=False)
             mem[parallel_key]=book;state['parallel_v164']=result
         except Exception as exc:
@@ -2120,6 +2176,8 @@ def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_js
         fresh_count=sum(bool(r.get("quote_valid")) and r.get("quote_ts",0)>=state["updated_ts"]-60000 for r in state["instruments"])
         state["health"]["fresh_quotes"]=fresh_count
         state["health"]["fresh_analysis_count"]=sum(bool(r.get("analysis_fresh")) for r in state["instruments"])
+        if type(fetcher) is MarketSession:
+            state["health"]["market_transport"]=fetcher.report()
         state["last_attempt_ts"]=state["updated_ts"]
         if not fresh_count or not any(r.get("analysis_fresh") for r in state["instruments"]):
             state["health"]["status"]="FAILED_DATA"

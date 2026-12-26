@@ -861,4 +861,345 @@ class M15OpposingZoneDetachedExtension(unittest.TestCase):
         self.assertEqual(len(matches),1)
         self.assertEqual(adapter._pair(c,matches[0],([],[],m2,hr2,[]),c[h.READY],now),'CONDITIONAL_H1_ZONE_PRICE_PATH_ONLY')
 
+
+
+class OpposingZoneNativeProof(unittest.TestCase):
+    def formation(self, kind, side, step, order='MARKET'):
+        from types import SimpleNamespace
+        import mexc_smc_v1686 as smc
+
+        fixture=M15OpposingZoneDetachedExtension()
+        original=fixture.series(kind,-side)
+        end=fixture.NOW//step*step
+        signal=end+1;now=end+125000
+        def convert(b,t,shift=0):
+            return SimpleNamespace(ts=t,open=b.open+shift,high=b.high+shift,
+                low=b.low+shift,close=b.close+shift, volume=100.)
+        source=[convert(b,end-(len(original[2])-i)*step) for i,b in enumerate(original[2])]
+        m15=[convert(b,end-(len(original[2])-i)*h.M15,-side*.05) for i,b in enumerate(original[2])]
+        h1=[convert(b,end//h.H1*h.H1-(len(original[3])-i)*h.H1) for i,b in enumerate(original[3])]
+        frames=[[],[],m15,h1,[]]
+        index=h.SWING_SOURCE_STEPS.index(step)+2;frames[index]=source
+        zones=smc.structure_map(frames,now,fixture.TICK)
+        zone=next(z for z in zones if z['kind']==kind and z['step']==step and z['side']==-side)
+        tp=zone['low'] if side==1 else zone['high']
+        entry=round(tp-side*.02,4);stop=round(entry-side*.0095,4)
+        frames[0]=[SimpleNamespace(ts=t,open=entry,high=entry+.0005,low=entry-.0005,close=entry)
+                   for t in (end,end+h.M1)]
+        raw=dict(symbol='SUI_USDT',signal_event_key=f'SUI_USDT:{side}:EVENT:9001',signal_id=f'{side}:{step}:{kind}',
+            side=side,entry=entry,stop=stop,risk=round(side*(entry-stop),6),tp=round(entry+side*.019,4),
+            tick=fixture.TICK,order_type=order,v167_route='ST_M1_SHORT_PULLBACK',signal_known_ts=signal,
+            target_kind='DETECTOR',bid=entry-.0001,ask=entry+.0001,quote_ts=now-10,quote_valid=True)
+        return raw,frames,zones,zone,now,tp
+
+    def issued(self, raw, series, zones, now, tp, *, enabled):
+        import mexc_profit_v168 as profit
+
+        ready=[{'symbol':raw['symbol'],h.READY:now-30}]
+        with h.cycle(now,ready,True,opposing_zone=enabled):
+            witnesses=profit.potential_targets(raw,series,now,zones)
+            c=next(x for x in witnesses if x['tp']==tp and x['primary_target_origin']=='ALTERNATIVE_BASE')
+            observed=h.live_verified(c)
+        return c,observed
+
+    def test_native_all_timeframes_kinds_directions_and_order_types(self):
+        for step in h.SWING_SOURCE_STEPS:
+            for kind in ('ORDER_BLOCK','ACCUMULATION','FVG','SWEEP_MSS'):
+                for side in (1,-1):
+                    for order in ('MARKET','LIMIT'):
+                        with self.subTest(step=step,kind=kind,side=side,order=order):
+                            raw,series,zones,z,now,tp=self.formation(kind,side,step,order)
+                            ctrl,off=self.issued(raw,series,zones,now,tp,enabled=False)
+                            self.assertFalse(off);self.assertNotIn(h.PROOF,ctrl)
+                            c,on=self.issued(raw,series,zones,now,tp,enabled=True)
+                            self.assertTrue(on)
+                            self.assertEqual(c[h.PROOF]['version'],h.ZONE_VERSION)
+                            self.assertEqual(c[h.PROOF]['source']['zone'],z)
+                            self.assertEqual({k:v for k,v in c.items() if k not in (h.PROOF,h.DIGEST)},ctrl)
+                            self.assertTrue(h.historical_verified(c,now,opposing_zone=True))
+                            with h.cycle(now,[{'symbol':raw['symbol'],h.READY:now-30}],True):
+                                self.assertFalse(h.live_verified(c))
+                                self.assertFalse(h.historical_verified(c,now))
+                                self.assertTrue(h.historical_verified(c,now,opposing_zone=True))
+                            from types import SimpleNamespace
+                            more=[list(frame) for frame in series]
+                            more[h.SWING_SOURCE_STEPS.index(step)+2].append(
+                                SimpleNamespace(ts=now//step*step+step,open=1.,high=1.5,low=.5,close=1.))
+                            candidate,_=self.issued(raw,more,zones,now,tp,enabled=True)
+                            self.assertEqual(candidate[h.DIGEST],c[h.DIGEST])
+
+    def test_same_distance_after_unsupported_m5_pivot_preserves_exact_zone(self):
+        from types import SimpleNamespace
+        import mexc_potential_v1684 as potential
+
+        for step in h.SWING_SOURCE_STEPS:
+            for side in (1,-1):
+                with self.subTest(step=step,side=side):
+                    raw,series,zones,z,now,tp=self.formation('ORDER_BLOCK',side,step)
+                    start=now//300000*300000-30*300000
+                    e=raw['entry']
+                    def m5(p):
+                        return [SimpleNamespace(ts=start+i*300000,open=e,close=e,
+                            high=p if side==1 and i==15 else e+.001,
+                            low=p if side==-1 and i==15 else e-.001) for i in range(30)]
+                    series[1]=m5(tp)
+                    ready=[{'symbol':raw['symbol'],h.READY:now-30}]
+                    with h.cycle(now,ready,True,opposing_zone=False):
+                        old=potential.zones(raw,series,now,zones,capture_alt=True)
+                        exact=next(x for x in old if x['distance']==side*(tp-e))
+                        self.assertNotIn(h.SOURCE,exact)
+                    with h.cycle(now,ready,True,opposing_zone=True):
+                        new=potential.zones(raw,series,now,zones,capture_alt=True)
+                        exact=next(x for x in new if x['distance']==side*(tp-e))
+                        self.assertEqual(exact[h.SOURCE],{'source_type':h.ZONE_SOURCE,'zone':z})
+                        self.assertEqual([{k:v for k,v in x.items() if k!=h.SOURCE} for x in new],
+                            [{k:v for k,v in x.items() if k!=h.SOURCE} for x in old])
+                    candidate,verified=self.issued(raw,series,zones,now,tp,enabled=True)
+                    self.assertTrue(verified)
+                    self.assertEqual(candidate[h.PROOF]['source']['zone'],z)
+                    # A nearby but distinct representative price cannot inherit the zone.
+                    near=round(tp-side*raw['tick'],4)
+                    series[1]=m5(near)
+                    with h.cycle(now,ready,True,opposing_zone=True):
+                        merged=potential.zones(raw,series,now,zones,capture_alt=True)
+                        shifted=next(x for x in merged if x['distance']==side*(near-e))
+                        self.assertNotIn(h.SOURCE,shifted)
+
+    def test_historical_zone_requires_explicit_opt_in(self):
+        raw,series,zones,z,now,tp=self.formation('ORDER_BLOCK',1,h.H4)
+        c,on=self.issued(raw,series,zones,now,tp,enabled=True)
+        self.assertTrue(on)
+        self.assertFalse(h.historical_verified(c,now))
+        self.assertFalse(h.historical_verified(c,now,opposing_zone=False))
+        self.assertFalse(h.historical_verified(c,now,opposing_zone=1))
+        self.assertTrue(h.historical_verified(c,now,opposing_zone=True))
+        with h.cycle(now,[{'symbol':raw['symbol'],h.READY:now-30}],True):
+            self.assertFalse(h.live_verified(c))
+
+    def test_retained_zone_order_witness_survives_flag_off(self):
+        import mexc_profit_v168 as profit
+        from test_alfa_runtime import TwoRiskSlotsTests
+
+        for side in (1,-1):
+            with self.subTest(side=side):
+                raw,series,zones,z,now,tp=self.formation('ORDER_BLOCK',side,h.H4,'LIMIT')
+                fx=TwoRiskSlotsTests(methodName='runTest')
+                fx.NOW=now;fx.setUp();self.addCleanup(fx.doCleanups)
+                c={**fx.candidate(raw['symbol'],side,'LIMIT'),**raw,
+                    'spread_cost_rate':0.,'funding_rate':0.}
+                c['contract_spec'].update(contractSize=.1,maxLeverage=10,maxVol=100000)
+                fx.native_target(c)
+                c['liquidation_metadata']['fields']['riskLimitCustom'][0]['maxLeverage']=10
+                ready=[{'symbol':c['symbol'],h.READY:now-30}]
+                with h.cycle(now,ready,True,opposing_zone=True):
+                    alt=next(x for x in profit.potential_targets(c,series,now,zones)
+                        if x['tp']==tp and x['primary_target_origin']=='ALTERNATIVE_BASE')
+                    self.assertTrue(h.live_verified(alt))
+                    sizing=profit.size(alt,fx.book,primary_final=True)
+                    self.assertIsNotNone(sizing,alt.get('alpha_execution_reason'))
+                    self.assertGreaterEqual(sizing['v168_net_tp_usd'],10)
+                    self.assertLessEqual(sizing['portfolio_reserved_risk_usd'],7.5)
+                    placed=fx.put(alt,'PENDING_LIMIT',sizing=sizing)
+                    placed['placed_ts']=now;placed.pop(h.PROOF,None)
+                # ON receipt may be retained and validated at original placement;
+                # rollback must not cancel this order or free its occupied risk slot.
+                with h.cycle(now,ready,True,opposing_zone=False):
+                    self.assertFalse(h.historical_verified(alt,now))
+                    self.assertEqual(profit._primary_target_origin_reason(alt,required=True),
+                        'ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN')
+                    self.assertTrue(profit._valid_primary_leverage_record(placed,sizing))
+                    self.assertEqual(profit.exposure(placed,now+120000),
+                        (sizing['portfolio_reserved_risk_usd'],sizing['position_usdt'],
+                         sizing['v168_reserved_margin_usd']))
+                broken=deepcopy(placed);bs=broken['sizing'];w=bs['primary_leverage_witness']
+                w['candidate'][h.PROOF]['source']['zone']['touches']+=1
+                w['candidate'][h.DIGEST]=h._digest(w['candidate'][h.PROOF])
+                broken[h.DIGEST]=w['candidate'][h.DIGEST]
+                bs['primary_leverage_witness_sha256']=profit._leverage_witness_digest(w)
+                self.assertFalse(profit._valid_primary_leverage_record(broken,bs))
+
+    def test_memory_retest_zone_source_never_marked_supported(self):
+        import mexc_potential_v1684 as potential
+
+        raw,series,zones,z,now,tp=self.formation('ORDER_BLOCK',1,h.H4)
+        raw['v167_route']='MEMORY_RETEST'
+        with h.cycle(now,[{'symbol':raw['symbol'],h.READY:now-30}],True,opposing_zone=True):
+            trace=h.source_trace(now)
+            levels=potential.zones(raw,series,now,zones,capture_alt=True,_source_trace=trace)
+            self.assertFalse(trace['failed'])
+            zone_entries=[allowed for producer,allowed in trace['raw'].values()
+                if producer.startswith('OPPOSING_ZONE_')]
+            self.assertTrue(zone_entries)
+            self.assertFalse(any(zone_entries))
+            target=next(x for x in levels if x['distance']==raw['side']*(tp-raw['entry']))
+            self.assertNotIn(h.SOURCE,target)
+
+    def test_off_origin_diagnostic_status_keys_unchanged(self):
+        import alfa_target_origin_diagnostics as diag
+        legacy=('VERIFIED_CONDITIONAL_PRICE_PATH','NOT_ATTEMPTED_INPUT_CLOCK',
+            'NOT_ATTEMPTED_SOURCE_MISSING','NOT_ATTEMPTED_FRAME_MISSING','NOT_ATTEMPTED_H4_DISABLED',
+            'TARGET_POLICY_UNKNOWN','TARGET_IDENTITY_UNKNOWN','TARGET_CLOCK_UNKNOWN','TARGET_GEOMETRY_UNKNOWN',
+            'SOURCE_UNKNOWN','FRAME_UNKNOWN','SOURCE_PIVOT_UNKNOWN','SOURCE_CLOCK_UNKNOWN',
+            'SOURCE_GEOMETRY_UNKNOWN','ATR_HISTORY_UNKNOWN','H4_LIVENESS_UNKNOWN','H4_TARGET_ALREADY_TOUCHED',
+            'NO_COMPATIBLE_WINDOWS','NO_TP_FIRST','EVALUATION_ERROR','ISSUE_ERROR')
+        raw,series,zones,z,now,tp=self.formation('ORDER_BLOCK',1,h.H4)
+        ready=[{'symbol':raw['symbol'],h.READY:now-30}]
+        for enabled in (False,True):
+            with self.subTest(enabled=enabled),h.cycle(now,ready,True,opposing_zone=enabled):
+                # Explicit history status keeps this test independent of source capture.
+                c={**raw,'primary_target_origin':'ALTERNATIVE_BASE','v168_tp_band':'BASE',
+                    'target_kind':'V1684_CONFIRMED_ZONE','model_schema':'FIXTURE'}
+                c['primary_target_frozen']=[c[k] for k in h.FIELDS]
+                report=diag.summarize([diag.snapshot(c)],[diag.ALT_REASON],now,
+                    history_statuses=['NOT_ATTEMPTED_SOURCE_MISSING'])
+                self.assertEqual(report['status'],'OBSERVED')
+                keys=set(report['base_horizon_status'])
+                self.assertEqual(keys,set(h.BASE_STATUS if enabled else legacy))
+
+    def test_partial_source_frame_distal_liveness_pre_signal_both_sides(self):
+        from types import SimpleNamespace
+
+        for step in h.SWING_SOURCE_STEPS:
+            for side in (1,-1):
+                with self.subTest(step=step,side=side):
+                    raw,series,zones,zone,now,tp=self.formation('ORDER_BLOCK',side,step)
+                    original_end=raw['signal_known_ts']-1
+                    end=original_end+5*h.M1
+                    now=end+125000
+                    e=raw['entry'];tick=raw['tick']
+                    raw.update(signal_known_ts=end+1,quote_ts=now-10)
+                    series[0]=[SimpleNamespace(ts=t,open=e,high=e+.0005,
+                        low=e-.0005,close=e) for t in range(original_end,end+2*h.M1,h.M1)]
+                    c={**raw,'tp':tp,'target_kind':'V1684_CONFIRMED_ZONE',
+                        'v168_tp_band':'BASE','primary_target_origin':'ALTERNATIVE_BASE',
+                        h.READY:now-30,h.SOURCE:{'source_type':h.ZONE_SOURCE,'zone':zone}}
+                    c['primary_target_frozen']=[c[k] for k in h.FIELDS]
+                    def verify(m1):
+                        notes=[]
+                        proof=h.verify_alt_horizon(c,series[2],series[3],now,
+                            closed_h4=series[4],closed_m1=m1,opposing_zone=True,_diagnostic=notes.append)
+                        return proof,notes
+                    good=series[0]
+                    proof,reasons=verify(good)
+                    self.assertIsNotNone(proof,reasons)
+                    accepted={**c,h.PROOF:proof,h.DIGEST:h._digest(proof)}
+                    self.assertTrue(h.historical_verified(accepted,now,opposing_zone=True))
+                    conflict=deepcopy(accepted)
+                    # Distal and signal-minute witnesses overlap. A conflicting
+                    # report of the same actual minute must fail historical replay.
+                    conflict[h.PROOF]['distal_liveness']['coverage'][-1][1][-1][2]+=.0001
+                    conflict[h.DIGEST]=h._digest(conflict[h.PROOF])
+                    self.assertFalse(h.historical_verified(conflict,now,opposing_zone=True))
+                    pierced=[SimpleNamespace(**vars(b)) for b in good]
+                    if side==1:pierced[0].high=zone['high']+5*tick
+                    else:pierced[0].low=zone['low']-5*tick
+                    self.assertEqual(verify(pierced),(None,['OPPOSING_ZONE_DISTAL_BREACHED']))
+                    self.assertEqual(verify(good[1:]),(None,['OPPOSING_ZONE_LIVENESS_UNKNOWN']))
+                    self.assertEqual(verify(good[:1]+good),(None,['OPPOSING_ZONE_LIVENESS_UNKNOWN']))
+                    extra=SimpleNamespace(ts=end+3*h.M1,open=e,high=zone['high']+.1,
+                        low=max(tick,zone['low']-.1),close=e)
+                    self.assertEqual(verify(good+[extra]),(proof,[]))
+
+    def test_distal_liveness_exact_hierarchical_closed_intervals(self):
+        # Test all source/lower-frame boundaries and both native distal sides.
+        # Same native tick tolerance as structure_map; no duplicated aggregation.
+        start=1800000000000//h.H4*h.H4;tick=.01
+        for step,units in ((h.H4,(h.H1,h.M15,h.M1)),(h.H1,(h.M15,h.M1)),(h.M15,(h.M1,))):
+            for side in (1,-1):
+                with self.subTest(step=step,side=side):
+                    zone=dict(step=step,side=-side,low=101.,high=102.)
+                    lower_counts={h.H1:2,h.M15:2,h.M1:3}
+                    # Build nonoverlapping fully closed ranges plus one open minute.
+                    e=100. if side==1 else 103.
+                    cursor=start;frames={h.H1:[],h.M15:[],h.M1:[]};expected=[]
+                    for lower in units:
+                        bars=[[cursor+i*lower,e,e+.1,e-.1,e] for i in range(lower_counts[lower])]
+                        frames[lower]=bars;expected.append([lower,bars])
+                        cursor+=lower*len(bars)
+                    now=cursor+5
+                    self.assertEqual(h._opposing_zone_distal_liveness(zone,tick,frames,now),({'coverage':expected,'overlap':[]},None))
+                    for lower in units:
+                        gap=deepcopy(frames);gap[lower].pop(0)
+                        self.assertEqual(h._opposing_zone_distal_liveness(zone,tick,gap,now),
+                            (None,'OPPOSING_ZONE_LIVENESS_UNKNOWN'))
+                        duplicate=deepcopy(frames);duplicate[lower].append(deepcopy(duplicate[lower][0]))
+                        self.assertEqual(h._opposing_zone_distal_liveness(zone,tick,duplicate,now),
+                            (None,'OPPOSING_ZONE_LIVENESS_UNKNOWN'))
+                        pierced=deepcopy(frames)
+                        if side==1:pierced[lower][0][2]=zone['high']+5*tick
+                        else:pierced[lower][0][3]=zone['low']-5*tick
+                        self.assertEqual(h._opposing_zone_distal_liveness(zone,tick,pierced,now),
+                            (None,'OPPOSING_ZONE_DISTAL_BREACHED'))
+                    future=deepcopy(frames)
+                    future[h.M1].append([cursor,e,max(e,zone['high'])+1.,min(e,zone['low'])-1.,e])
+                    self.assertEqual(h._opposing_zone_distal_liveness(zone,tick,future,now),({'coverage':expected,'overlap':[]},None))
+                    self.assertEqual(h._opposing_zone_distal_liveness(zone,tick,{},start),({'coverage':[],'overlap':[]},None))
+
+    def test_redundant_closed_lower_distal_breach_is_not_ignored(self):
+        start=1800000000000//h.H4*h.H4;tick=.01
+        for step,coarse,smaller in ((h.H4,h.H1,h.M15),(h.H4,h.H1,h.M1),
+                                    (h.H1,h.M15,h.M1)):
+            for side in (1,-1):
+                with self.subTest(step=step,coarse=coarse,smaller=smaller,side=side):
+                    zone=dict(step=step,side=-side,low=101.,high=102.)
+                    e=100. if side==1 else 103.
+                    end=start+coarse+2*h.M1;now=end+5
+                    def row(t):return [t,e,e+.1,e-.1,e]
+                    frames={h.H1:[],h.M15:[],h.M1:[row(t) for t in range(start+coarse,end,h.M1)]}
+                    frames[coarse]=[row(start)]
+                    observed=row(start+smaller)
+                    frames[smaller].insert(0,observed)
+                    accepted,reason=h._opposing_zone_distal_liveness(zone,tick,frames,now)
+                    self.assertIsNotNone(accepted,reason)
+                    self.assertEqual(accepted['overlap'],[[smaller,[observed]]])
+                    duplicate=deepcopy(frames);duplicate[smaller].append(deepcopy(observed))
+                    self.assertEqual(h._opposing_zone_distal_liveness(zone,tick,duplicate,now),
+                        (None,'OPPOSING_ZONE_LIVENESS_UNKNOWN'))
+                    adverse=deepcopy(frames)
+                    if side==1:adverse[smaller][0][2]=zone['high']+5*tick
+                    else:adverse[smaller][0][3]=zone['low']-5*tick
+                    self.assertEqual(h._opposing_zone_distal_liveness(zone,tick,adverse,now),
+                        (None,'OPPOSING_ZONE_DISTAL_BREACHED'))
+
+    def test_rejects_forged_sources_and_noncausal_frames(self):
+        from types import SimpleNamespace
+
+        raw,series,zones,z,now,tp=self.formation('ORDER_BLOCK',1,h.H4)
+        candidate,_=self.issued(raw,series,zones,now,tp,enabled=True)
+        receipt=candidate[h.PROOF]
+        row={**candidate,h.READY:now-30,h.SOURCE:receipt['source']}
+
+        def verify(c,frames=series):
+            reasons=[]
+            result=h.verify_alt_horizon(c,frames[2],frames[3],now,
+                closed_h4=frames[4],closed_m1=frames[0],opposing_zone=True,_diagnostic=reasons.append)
+            return result,reasons
+
+        self.assertEqual(verify(row),(receipt,[]))
+        for name,value in (('touches',z['touches']+1),('high',z['high']+.001),
+                           ('low',z['low']-.001),('atr',z['atr']*1.01),
+                           ('known',now+h.H4),('known',z['known']+1),('side',1)):
+            with self.subTest(field=name,value=value):
+                bad={**row,h.SOURCE:{'source_type':h.ZONE_SOURCE,'zone':{**z,name:value}}}
+                self.assertEqual(verify(bad),(None,['OPPOSING_ZONE_REPLAY_UNKNOWN']))
+        breach=[list(s) for s in series]
+        stamp=breach[4][-2].ts
+        breach[4][-2]=SimpleNamespace(ts=stamp,open=z['high'],high=z['high']+.003,
+            low=z['low']-.003,close=z['high'])
+        self.assertEqual(verify(row,breach),(None,['OPPOSING_ZONE_REPLAY_UNKNOWN']))
+        gap=[list(s) for s in series];gap[4].pop(-2)
+        self.assertEqual(verify(row,gap),(None,['OPPOSING_ZONE_REPLAY_UNKNOWN']))
+        touched=[list(s) for s in series]
+        touched[0][0]=SimpleNamespace(ts=touched[0][0].ts,open=raw['entry'],high=tp,
+            low=raw['entry']-.0001,close=raw['entry'])
+        self.assertEqual(verify(row,touched),(None,['OPPOSING_ZONE_TARGET_ALREADY_TOUCHED']))
+        self.assertEqual(verify({**row,'primary_target_origin':'ALTERNATIVE_EXT'}),(None,['TARGET_POLICY_UNKNOWN']))
+        self.assertEqual(verify({**row,'v167_route':'MEMORY_RETEST'}),(None,['SOURCE_UNKNOWN']))
+        mixed={**row,h.SOURCE:{**row[h.SOURCE],'center_ts':z['known']-h.H4,'step':h.H4}}
+        self.assertEqual(verify(mixed),(None,['OPPOSING_ZONE_REPLAY_UNKNOWN']))
+        forged=deepcopy(candidate)
+        forged[h.PROOF]['source_type']='SWING'
+        forged[h.DIGEST]=h._digest(forged[h.PROOF])
+        self.assertFalse(h.historical_verified(forged,now,opposing_zone=True))
+
 if __name__=='__main__':unittest.main()

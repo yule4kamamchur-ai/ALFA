@@ -458,6 +458,7 @@ def _leverage_witness(c,z,lev,now,f,admission,*,min_funded_risk=None):
     if c.get(PRIMARY_TARGET_ORIGIN)=='ALTERNATIVE_BASE':
         for k in (alt_horizon.PROOF,alt_horizon.DIGEST,'v167_route','signal_known_ts','tick','target_kind','v168_tp_band'):
             candidate[k]=deepcopy(c[k])
+        if alt_horizon.JIT_ORIGIN in c:candidate[alt_horizon.JIT_ORIGIN]=deepcopy(c[alt_horizon.JIT_ORIGIN])
     quantity={k:z[k] for k in ('contracts','qty','contract_size','contract_step',
                               'notional','risk_usd','reserve_usd')}
     witness=dict(policy=PRIMARY_LEVERAGE_POLICY,selected_leverage=lev,verified_ts=now,
@@ -510,7 +511,11 @@ def _valid_primary_leverage_record(a,z):
         if c['entry']!=a['entry'] or c['stop']!=a['initial_stop']:return False
         if c[PRIMARY_TARGET_ORIGIN]!=a.get(PRIMARY_TARGET_ORIGIN):return False
         if c[PRIMARY_TARGET_ORIGIN]=='ALTERNATIVE_BASE':
-            if legacy_rr or c.get(alt_horizon.DIGEST)!=a.get(alt_horizon.DIGEST) or not alt_horizon.historical_verified(c,now):return False
+            if legacy_rr or c.get(alt_horizon.DIGEST)!=a.get(alt_horizon.DIGEST) or not alt_horizon.historical_verified(c,now,opposing_zone=True):return False
+            depth=a.get('primary_depth_admission') or {}
+            if (alt_horizon.JIT_ORIGIN in c or depth.get('source_kind')=='REST_SYSTEM_JIT'
+                    or depth.get('version')=='ALFA_PRIMARY_FINAL_DEPTH_JIT_V1' or 'alt_t0_sha256' in depth or 'alt_t1_sha256' in depth):
+                if not alt_horizon.retained_jit_verified(a,c,now):return False
         elif c[PRIMARY_TARGET_ORIGIN] not in ('NATIVE_DETECTOR','NATIVE_BASE'):return False
         frozen=[c.get(k) for k in PRIMARY_TARGET_ID_FIELDS]
         if c[PRIMARY_TARGET_FROZEN]!=frozen or a.get(PRIMARY_TARGET_FROZEN)!=frozen:return False
@@ -1558,7 +1563,7 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=N
     return record
 
 
-def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,final_rejections=None,*,primary_depth_required=False,primary_depth_snapshots=None):
+def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,final_rejections=None,*,primary_depth_required=False,primary_depth_snapshots=None,primary_depth_refresh=None):
     if is_quiet_hours(now):return []
     selected=[];depth_ordinal=0
     if primary_depth_required:
@@ -1608,11 +1613,40 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
             meta.update(net_tp_usd=actual['v168_net_tp_usd'],planned_loss_usd=actual['portfolio_reserved_risk_usd'])
             if not pick.get('v171_runner') and isinstance(meta.get('p_fill'),(float,int)) and isinstance(meta.get('expected_r'),(float,int)):
                 meta['expected_usd']=meta['p_fill']*actual['risk_usd']*meta['expected_r']
+            def resize_for_jit(candidate,decision_ms):
+                if is_quiet_hours(decision_ms) or not _primary_funded_preview_money_ok(candidate,candidate.get('sizing')):
+                    return None
+                if decision_ms-candidate.get('signal_known_ts',0)>=sc.trigger_age_limit(candidate.get('trigger_tf')):
+                    return None
+                # The primary leverage receipt historically binds verified_ts
+                # to placed_ts. Re-run native sizing, not timestamp rewriting.
+                trial={**book,'_v168_asof':decision_ms}
+                for key in ('cat_a_counts','cat_a_cycle','cat_a_rejections'):
+                    if key in book:trial[key]=deepcopy(book[key])
+                staged=deepcopy(candidate)
+                ref=staged.get('sizing') or {}
+                with alt_horizon.jit_reissue(candidate,staged,now,decision_ms) as valid:
+                    if not valid:return None
+                    z=size(staged,trial,cap,primary_final=True)
+                    if not _primary_funded_preview_money_ok(staged,z):
+                        return None
+                    comparable=('contracts','contract_size','contract_step','position_usdt','risk_usd',
+                                'portfolio_reserved_risk_usd','v168_net_tp_usd','v168_net_rr_usd',
+                                'v168_reserved_margin_usd','v168_leverage')
+                    if any(z.get(f)!=ref.get(f) for f in comparable):
+                        return None
+                    staged['sizing']=z
+                    ok,_r=_cat_a_admit_check(trial,staged,decision_ms,diag=deepcopy({staged["symbol"]:diag.get(staged["symbol"],{})}))
+                    if not ok or _primary_final_floor_reason(staged,z.get('v168_net_tp_usd')):
+                        return None
+                    return z
             old_reasons=len(_observed_rejection_codes(pick))
             candidate_v2.recheck(pick)
             with pending_priority.diagnostics_scope(_primary_budget_enabled()):
                 sc._advance_single_slot(k,sc._slot_group(pick['cluster']),{'instruments':[pick]},book,now_ms=now,budget=cap,
-                    **({'primary_depth_required':True,'primary_depth_snapshot':snapshot(pick)} if primary_depth_required else {}))
+                    **({'primary_depth_required':True,'primary_depth_snapshot':snapshot(pick)} if primary_depth_required else {}),
+                    **({'primary_depth_refresh':primary_depth_refresh,'primary_depth_resizer':resize_for_jit}
+                       if primary_depth_required and primary_depth_refresh is not None else {}))
             record_depth(pick)
             if not book.get(k+'_active'):
                 new=_observed_rejection_codes(pick)[old_reasons:]
@@ -1626,20 +1660,31 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
         selected.append(pick)
         book['admissions']=book.get('admissions',0)+1
         diag[pick['symbol']]['entry_routes'][pick['v167_route']]='SELECTED'
-        gate.record_pick(book,pick,now)
+        # A refreshed order is actually decided later than the frozen scan.
+        placed=book.get(k+'_active',{}).get('placed_ts',now) if primary_depth_refresh is not None else now
+        gate.record_pick(book,pick,placed)
+        if primary_depth_refresh is not None:
+            from alfa_jit_depth_refresh import refreshed_pass
+            # A later t1 commitment cannot causally fund a second t0 order.
+            if refreshed_pass(pick):break
         if len(selected)>=MAX_UNPROTECTED:break
     return selected
 
 
-def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None):
-    with alt_horizon.cycle(state['updated_ts'],state['instruments'],_primary_budget_enabled()):
-        return _update(sc,book,state,inputs,transfers,allow_new,manual_requests,flow)
+def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None,*,opposing_zone=False,jit_depth_fetcher=None):
+    with alt_horizon.cycle(state['updated_ts'],state['instruments'],_primary_budget_enabled(),opposing_zone=opposing_zone):
+        return _update(sc,book,state,inputs,transfers,allow_new,manual_requests,flow,jit_depth_fetcher=jit_depth_fetcher)
 
-def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None):
+def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None,*,jit_depth_fetcher=None):
     private_policy=independent_shadow.current_policy()
     if private_policy is None:independent_shadow.observe_feed(sc,book,state,inputs,flow)
     elif manual_requests:raise ValueError('Manual requests forbidden in independent Shadow')
     now=int(state['updated_ts']);book.setdefault('started_ts',now)
+    jit_cycle=None
+    if (jit_depth_fetcher is not None and private_policy is None and _primary_budget_enabled()
+            and allow_new and not manual_requests and not candidate_v2.enabled()):
+        from alfa_jit_depth_refresh import Cycle
+        jit_cycle=Cycle(jit_depth_fetcher,now)
     audit=CycleAudit(now,origin_diagnostics=_primary_budget_enabled(),market_diagnostics=_primary_budget_enabled(),base_context_diagnostics=_primary_budget_enabled(),
         native_ab_session=(book.get(paper_session.KEY) or {}).get('id') if private_policy is None and _primary_budget_enabled() else None,
         native_ab_build=os.getenv('GITHUB_SHA'))
@@ -1943,6 +1988,8 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                         if route_diag.get(name) not in ('ELIGIBLE','V180_CHALLENGER_ELIGIBLE'):route_diag[name]=reason
                         continue
                     c['sizing']=actual;meta.update(net_tp_usd=actual['v168_net_tp_usd'],planned_loss_usd=actual['portfolio_reserved_risk_usd']);c['rank_score']=meta['v171_rank'];option.update(eligible=True,admission=meta['status'],decision_rank=list(quality_rank(c)))
+                    if jit_cycle is not None and option['money_ok'] is True:
+                        jit_cycle.preview_pass(c)
                     pool.append(c);route_diag[name]='ELIGIBLE';d['expected']=meta;continue
                 forecast=potential.analogues(c,series,now)
                 option['horizons']=forecast
@@ -2011,6 +2058,8 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                     continue
                 option['eligible']=True
                 c['sizing']=actual;meta.update(expected_usd=meta['p_fill']*actual['risk_usd']*meta['expected_r'],net_tp_usd=actual['v168_net_tp_usd'],planned_loss_usd=actual['portfolio_reserved_risk_usd']);c['rank_score']=quality_rank(c)[1];option['decision_rank']=list(quality_rank(c));pool.append(c);route_diag[name]='ELIGIBLE'
+                if jit_cycle is not None and primary_money and option['money_ok'] is True:
+                    jit_cycle.preview_pass(c)
             d['target_options']=sorted(d['target_options'],key=lambda o:(bool(o.get('research_only')),not bool(o.get('eligible') and o.get('money_ok')),not bool(o.get('money_ok')),tuple(-v for v in decision.option_rank(o)),o.get('rr') or math.inf))[:64]
         d['rejections']=list(dict.fromkeys(d['rejections']))[:12]
     # Fill up to two available risk slots. Order type never precedes quality.
@@ -2082,10 +2131,15 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     final_rejections={} if private_policy is None else None
     native_depth_required=private_policy is None and _primary_budget_enabled()
     selected=admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable,final_rejections,
-        **({'primary_depth_required':True,'primary_depth_snapshots':flow_snaps} if native_depth_required else {}))
+        **({'primary_depth_required':True,'primary_depth_snapshots':flow_snaps} if native_depth_required else {}),
+        **({'primary_depth_refresh':jit_cycle} if native_depth_required and jit_cycle is not None else {}))
     if adaptive_plan is not None:
         try:
-            adaptive_report=adaptive.attach(adaptive_plan,selected,book)
+            if jit_cycle is not None:
+                from alfa_jit_depth_refresh import refreshed_pass
+                ordinary_selected=[c for c in selected if not refreshed_pass(c)]
+            else:ordinary_selected=selected
+            adaptive_report=adaptive.attach(adaptive_plan,ordinary_selected,book)
         except Exception:
             adaptive_report['status']='RECEIPT_ERROR'
 
@@ -2096,6 +2150,11 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     # hypothetical enrollment. Keep actual native orders/history and the
     # ordinary legacy probe/pair policy unchanged; filter before quota rank.
     def legacy_enrollment(c):
+        if jit_cycle is not None:
+            from alfa_jit_depth_refresh import refreshed_pass
+            # Never pair a t1 actual selected order with a t0 hypothetical
+            # cursor. Other pre-JIT nominees retain their ordinary cohorts.
+            if refreshed_pass(c):return False
         return (c.get('v178_context') or {}).get('entry_model') not in (early.BREAK_RETEST,dna.CONTINUATION_RETEST_MODEL)
     legacy_watch_pool=[c for c in watch_pool if legacy_enrollment(c)]
     # Fair bounded probe allocation: one per policy per symbol and no duplicate episode.
@@ -2146,6 +2205,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     if native_depth_required:
         from alfa_primary_depth_gate import report as final_depth_report
         summary['primary_depth_final_gate']=final_depth_report(eligible,selected)
+        if jit_cycle is not None:summary['primary_depth_final_gate'].update(jit_cycle.report(selected))
     summary['weak_route_paper_filter']=weak_report
     summary['decision_audit']=audit.finish(diag,pool,audit_available,audit_after_gate,audit_after_pressure,selected,after_pilot=eligible,pilot_reasons=pilot_reasons,final_rejections=final_rejections,native_active=active,unavailable_reasons=unavailable) or {'version':'ALFA_DECISION_COVERAGE_1','status':'INCOMPLETE'}
     # Continue measuring the unfiltered research challengers alongside the explicit PAPER pilot.
