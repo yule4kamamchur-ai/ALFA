@@ -10,8 +10,10 @@ from statistics import fmean, median
 from mexc_opportunity import cost_r, funding_accrual
 import mexc_setup_optimizer_v179 as opt
 import alfa_target10 as target10_audit
+from alfa_research_ttl import limit_ttl_minutes,validate_cap
 
 KEY='v178_pairs'
+DETACHED_TTL_KEY='v178_detached_research_ttl_min'
 STEP=60000
 MAX_ACTIVE=48
 MAX_NEW=6
@@ -79,7 +81,46 @@ def _book(book):
 def _count(b,key):
     b['counts'][key]=b['counts'].get(key,0)+1
 
+def _validate_detached_ttl(book,cap):
+    """Restored detached cohorts must contain only their own labelled pairs."""
+    if (type(book) is not dict or type(cap) is not int or cap!=15
+            or any(k not in (KEY,DETACHED_TTL_KEY) for k in book)
+            or (KEY in book and book.get(DETACHED_TTL_KEY)!=cap)
+            or (DETACHED_TTL_KEY in book and
+                (type(book[DETACHED_TTL_KEY]) is not int or book[DETACHED_TTL_KEY]!=cap))):
+        raise ValueError('15-minute research requires a separate empty or capped detached book')
+    if KEY not in book:return
+    b=book[KEY]
+    if (type(b) is not dict or type(b.get('active')) is not dict
+            or type(b.get('results')) is not list
+            or type(b.get('seen')) is not dict or type(b.get('counts')) is not dict):
+        raise ValueError('Invalid restored detached research book')
+    for active,rows in ((True,b['active'].values()),(False,b['results'])):
+        for p in rows:
+            if (type(p) is not dict or type(p.get('research_ttl_cap_min')) is not int
+                    or p['research_ttl_cap_min']!=cap or p.get('source')!='INDEPENDENT'):
+                raise ValueError('Mixed or unlabelled detached research evidence')
+            if not active:continue
+            placed=p.get('placed_ts');arms=p.get('arms')
+            if (type(placed) is not int or type(arms) is not dict
+                    or set(arms) not in ({'A','B'},{'A','B','C'})):
+                raise ValueError('Invalid restored detached research pair')
+            for name,a in arms.items():
+                if type(a) is not dict or a.get('order_type') not in ('MARKET','LIMIT'):
+                    raise ValueError('Invalid restored research arm')
+                if name!='A' and a['order_type']!='LIMIT':
+                    raise ValueError('Expected detached LIMIT challenger')
+                if a['order_type']=='LIMIT':
+                    expires=a.get('expires_ts')
+                    if type(expires) is not int or not placed<expires<=placed+cap*STEP:
+                        raise ValueError('Restored LIMIT exceeds detached TTL cap')
+
+def _check_restored_detached_ttl(book):
+    if DETACHED_TTL_KEY in book:
+        _validate_detached_ttl(book,book[DETACHED_TTL_KEY])
+
 def positions(book):
+    _check_restored_detached_ttl(book)
     return [a for p in book.get(KEY,{}).get('active',{}).values() for a in p['arms'].values()
             if a.get('status') not in ('closed','expired','censored')]
 
@@ -96,7 +137,17 @@ def learn(rows,key,now):
 
 FIELDS=('symbol','side','entry','stop','tp','risk','tick','order_type','signal_id','signal_event_key','family','regime','model_schema','alpha_exit_policy','v167_route','fee_rate','slippage_rate','entry_fee_rate','exit_fee_rate','entry_slip_rate','exit_slip_rate','spread_cost_rate','geometry_policy','trail_start_r','trail_atr_m5','alpha_limit_strict','v171_runner','v171_asset_class','v171_entry','v168_tp_band','v168_barrier_count','v168_barrier_class','v178_origin','v178_context','funding_rate')
 
-def register(book,c,now,source='INDEPENDENT',active=None):
+def register(book,c,now,source='INDEPENDENT',active=None,*,max_ttl_min=None):
+    validate_cap(max_ttl_min)
+    if max_ttl_min is not None:
+        # Explicit detached cohort only. Never relabel ordinary evidence,
+        # copy or modify an active PAPER order, or mix capped/legacy labels.
+        if source!='INDEPENDENT' or active is not None:
+            raise ValueError('15-minute research requires detached independent candidates')
+        _validate_detached_ttl(book,max_ttl_min)
+        book[DETACHED_TTL_KEY]=max_ttl_min
+    elif DETACHED_TTL_KEY in book:
+        raise ValueError('Cannot mix ordinary and capped detached research')
     b=_book(book)
     if source=='SELECTED' and target10_audit.marked(c):source='INDEPENDENT';active=None
     z=c.get('sizing') if source=='SELECTED' else c.get('_v178_pair_sizing')
@@ -110,7 +161,8 @@ def register(book,c,now,source='INDEPENDENT',active=None):
     if not math.isfinite(qty) or qty<=0:return False
     a={f:deepcopy(c[f]) for f in FIELDS if f in c}
     limit=c['order_type']=='LIMIT'
-    a.update(sizing=deepcopy(z),phase='PENDING_LIMIT' if limit else 'OPEN',opened_ts=None if limit else now,placed_ts=now,processed_until_ts=now,stop_effective_ts=now,expires_ts=now+int(c.get('limit_ttl_min') or 8)*STEP,initial_stop=c['stop'],quality='OBSERVED_M1',peak_r=0.,be_armed=False,tp1_enabled=False,idea_review_enabled=False,time_stop_enabled=False)
+    ttl=limit_ttl_minutes(c,max_ttl_min=max_ttl_min,limit=limit)
+    a.update(sizing=deepcopy(z),phase='PENDING_LIMIT' if limit else 'OPEN',opened_ts=None if limit else now,placed_ts=now,processed_until_ts=now,stop_effective_ts=now,expires_ts=now+ttl*STEP,initial_stop=c['stop'],quality='OBSERVED_M1',peak_r=0.,be_armed=False,tp1_enabled=False,idea_review_enabled=False,time_stop_enabled=False)
     if active is not None:
         a=deepcopy(active)
     a.update(v178_pair=True)
@@ -118,6 +170,10 @@ def register(book,c,now,source='INDEPENDENT',active=None):
     # Same exact price, stop, target, contracts and cost assumptions. A MARKET
     # baseline has taker costs, retained conservatively for B's passive limit.
     alt.update(phase='WAIT_RECLAIM',opened_ts=None,processed_until_ts=now,placed_ts=now,order_type='LIMIT',alpha_limit_strict=True,quality='OBSERVED_M1',v178_wait_cursor=(now+STEP-1)//STEP*STEP)
+    if max_ttl_min is not None:
+        # E.g. A=MARKET has no pending lifetime; B/C are still LIMITs.
+        capped_expiry=now+limit_ttl_minutes(c,max_ttl_min=max_ttl_min)*STEP
+        alt['expires_ts']=min(alt['expires_ts'],capped_expiry)
     key=group(c)
     pair=dict(symbol=c['symbol'],side=c['side'],route=c['v167_route'],group=key,source=source,placed_ts=now,qty=qty,risk_usd=qty*c['risk'],arms={'A':a,'B':alt},context=deepcopy(c['v178_context']),recommendation=learn(b['results'],key,now))
     if opt.enabled():
@@ -125,13 +181,19 @@ def register(book,c,now,source='INDEPENDENT',active=None):
         if plan is not None:
             pair.update(v179_plan=plan,original_order_type=c['order_type'])
             pair['arms']['C']=opt.make_arm(a,plan,now)
+            if max_ttl_min is not None:
+                pair['arms']['C']['expires_ts']=min(pair['arms']['C']['expires_ts'],capped_expiry)
             pair['v179_recommendation']=opt.recommend(b['results'],pair,now)
             _count(b,'v179_registered')
+    if max_ttl_min is not None:
+        pair['research_ttl_cap_min']=max_ttl_min
     b['active'][identity]=pair
     b['seen'][identity]=now;_count(b,'registered')
     return True
 
 def register_candidates(book,selected,candidates,now):
+    if DETACHED_TTL_KEY in book:
+        raise ValueError('Cannot mix ordinary and capped detached research')
     b=_book(book)
     b['seen']={k:v for k,v in b['seen'].items() if now-v<7*DAY or k in b['active']}
     selected=selected if isinstance(selected,list) else ([selected] if selected else [])
@@ -200,6 +262,7 @@ def _wait(a,item,now):
     a.update(phase='PENDING_LIMIT',placed_ts=now,processed_until_ts=now,stop_effective_ts=now)
 
 def advance(sc,book,data,now):
+    _check_restored_detached_ttl(book)
     if KEY not in book:return
     b=_book(book)
     for identity,p in list(b['active'].items()):
@@ -241,6 +304,7 @@ def advance(sc,book,data,now):
         del b['results'][:-MAX_RESULTS]
 
 def summary(book):
+    _check_restored_detached_ttl(book)
     b=book.get(KEY,{});rows=b.get('results',[]);valid=[p for p in rows if _comparable(p)]
     def metrics(arm,subset):
         a=[p['arms'][arm] for p in subset];closed=[x['net_r'] for x in a if x['status']=='closed'];v=[x['net_r'] for x in a]
