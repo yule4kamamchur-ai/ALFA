@@ -224,7 +224,25 @@ def _reconcile_closures(root: Path, state: dict) -> None:
                            'source': 'ALFA_PAPER', **{k: row[k] for k in fields if k in row}})
 
 
-def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_public_market) -> dict:
+def _market_session():
+    from alfa_public_market_session import MarketSession
+    def set_next(value):
+        global _next_request
+        _next_request = value
+    return MarketSession(_market_url, _REQUEST_LOCK, lambda: _next_request, set_next)
+
+
+def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_public_market,
+            keep_alive=False, jit_depth=False) -> dict:
+    # Strict Python boolean opt-in, no new environment switch or workflow
+    # activation. Custom/initial bootstrap runs never select the experimental path.
+    experimental = keep_alive is True or jit_depth is True
+    if experimental and (bootstrap or run is not None):
+        raise ValueError('ALFA experimental market mode requires ordinary PAPER')
+    if jit_depth is True and keep_alive is not True:
+        raise ValueError('ALFA JIT requires the same cycle shared market transport/cooldown')
+    if keep_alive is True and fetcher is not fetch_public_market:
+        raise ValueError('ALFA keep-alive requires the native public market fetcher')
     if root.is_symlink() or root.name != '.alfa-state':
         raise ValueError('Use only an independent .alfa-state directory')
     root.mkdir(mode=0o700, exist_ok=True)
@@ -239,6 +257,8 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
             raise ValueError('ALFA snapshot directory must be owned')
         snapshots.mkdir(mode=0o700, exist_ok=True)
         previous = _current(root, identity)
+        if experimental and previous is None:
+            raise ValueError('ALFA experimental market mode requires existing PAPER')
         if previous is None and not allow_initial_bootstrap(root, snapshots, bootstrap):
             raise ValueError('Missing committed ALFA snapshot. Restore it; do not reset ALFA.')
         if previous is not None:
@@ -268,8 +288,21 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
                         os.environ['ALFA_OWNER_SESSION_RESET_V2_INTERNAL']=RESET_ID_V2
                 elif previous is not None and identity.get('instance') == RESET_INSTANCE and book.get(KEY) is None:
                     os.environ['ALFA_OWNER_SESSION_RESET']='true'
+                if experimental and any(os.getenv(k) not in (None, '', 'false') for k in (
+                        'ALFA_OWNER_SESSION_RESET', 'ALFA_OWNER_SESSION_RESET_V2_INTERNAL',
+                        'ALFA_NATIVE_DNA_AB_SOURCE_CAPTURE', 'ALFA_PAPER_TARGET10',
+                        'ALFA_STAGED_CAPTURE', 'ALFA_CANDIDATE_AUTO_CAPTURE',
+                        'ALFA_CANDIDATE_ONLY_CAPTURE','ALFA_AUDITED_NEW_SEGMENT_CAPTURE',
+                        'ALFA_STAGED_MARKET_RECEIPTS_CAPTURE','ALFA_STAGED_DEPTH_RECEIPTS_CAPTURE',
+                        'ALFA_SHADOW_PREPARE')):
+                    raise ValueError('ALFA experimental market mode incompatible with reset/replay')
                 from mexc_multi_scanner import run_cycle as run
-            run(stage / STATE, stage / MEMORY, notify=False, fetcher=fetcher, manual_requests=())
+            extra = {'jit_depth': True} if jit_depth is True else {}
+            if keep_alive is True:
+                with _market_session() as session:
+                    run(stage / STATE, stage / MEMORY, notify=False, fetcher=session, manual_requests=(), **extra)
+            else:
+                run(stage / STATE, stage / MEMORY, notify=False, fetcher=fetcher, manual_requests=(), **extra)
             state = _json(stage / STATE)
             memory = stage / MEMORY
             if not memory.is_file() or memory.is_symlink():
