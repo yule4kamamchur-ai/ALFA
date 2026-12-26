@@ -501,4 +501,114 @@ class TransportTests(unittest.TestCase):
             self.assertEqual(r['observed'],3)
 
 
+class TradeFlowDiagnosticTests(unittest.TestCase):
+    NOW=1800000000000
+
+    def test_collector_classifies_empty_filtered_stale_and_errors_without_raw_rows(self):
+        from collections import Counter
+        import mexc_microstructure_v164 as m
+        symbols=('ORDI_USDT','NEAR_USDT','SOL_USDT','LTC_USDT','LINK_USDT','APT_USDT','SUI_USDT')
+        def row(offset,side=1,maker=2,price=12345.6789):
+            return dict(t=self.NOW+offset,T=side,M=maker,p=price,v=98765.4321)
+        responses={
+            'ORDI_USDT':[row(-30001),row(1),row(-100,3),row(-100,maker=1)],
+            'NEAR_USDT':[row(-22000)],'SOL_USDT':[row(-100)],
+            'LTC_USDT':[row(-100,price='DO_NOT_PUBLISH_RAW')],
+            'APT_USDT':[row(-30000)],'SUI_USDT':[],
+        }
+        def run(sink=None):
+            calls=[];lock=Lock()
+            def fetch(url):
+                with lock:calls.append(url)
+                sym=url.split('/')[-1].split('?')[0]
+                if sym=='LINK_USDT':raise TimeoutError('DO_NOT_PUBLISH_RAW')
+                return {'data':responses[sym]}
+            result=m.collect(symbols,'https://fixture.invalid',fetch,clock=lambda:self.NOW,kinds=('deals',),
+                             **({'deals_diagnostics':sink} if sink is not None else {}))
+            return result,Counter(calls)
+        off,calls_off=run();diag={};on,calls_on=run(diag)
+        self.assertEqual(off,on); self.assertEqual(calls_off,calls_on);self.assertEqual(sum(calls_on.values()),7)
+        report=m.trade_flow_diagnostic_report(symbols,diag,on,self.NOW+9000)
+        self.assertEqual(len(report['records']),7)
+        records={r['symbol']:r for r in report['records']}
+        ord=records['ORDI_USDT'];near=records['NEAR_USDT']
+        self.assertEqual(ord['parse_status'],'NO_QUALIFYING_TRADES')
+        self.assertEqual((ord['rows_total'],ord['accepted'],ord['filtered_age'],ord['filtered_future'],ord['filtered_side'],ord['filtered_m1']), (4,0,1,1,1,1))
+        self.assertEqual(ord['nominal_status'],'NO_QUALIFYING_TRADES')
+        self.assertEqual(near['parse_status'],'PARSED');self.assertEqual(near['nominal_status'],'SOURCE_STALE')
+        self.assertEqual((near['trade_ts'],near['trade_received_ts'],near['trade_count'],near['trade_window_ms']), (self.NOW-22000,self.NOW,1,0))
+        self.assertEqual(records['SOL_USDT']['nominal_status'],'RETAINED')
+        self.assertEqual(records['APT_USDT']['accepted'],1);self.assertEqual(records['APT_USDT']['nominal_status'],'SOURCE_STALE')
+        self.assertEqual(records['LTC_USDT']['parse_status'],'PARSE_ERROR')
+        self.assertEqual(records['LINK_USDT']['parse_status'],'FETCH_ERROR')
+        self.assertEqual(records['SUI_USDT']['parse_status'],'NO_QUALIFYING_TRADES')
+        serial=json.dumps(report,allow_nan=False)
+        for bad in ('12345.6789','98765.4321','DO_NOT_PUBLISH_RAW','trade_imbalance'):
+            self.assertNotIn(bad,serial)
+        self.assertNotIn('trade_ts',m.fresh(on['NEAR_USDT'],self.NOW+9000))
+        # A later collector failure can erase native flow, but must not erase
+        # the evidence already obtained (nor recover tape for admission).
+        gone=m.trade_flow_diagnostic_report(symbols,diag,{},self.NOW+9000)
+        self.assertEqual(gone['records'][1]['nominal_status'],'MISSING_FIELDS')
+        self.assertEqual(gone['records'][1]['trade_ts'],self.NOW-22000)
+
+    def test_native_scan_opt_in_only_and_identical_input_rows_requests(self):
+        from collections import Counter
+        now=self.NOW
+        def run(flag):
+            calls=[];lock=Lock()
+            def fetch(url):
+                with lock:calls.append(url)
+                return stock.fixture(url)
+            with patch.dict(os.environ),patch('time.time',return_value=now/1000),patch('time.time_ns',return_value=(now-1)*1000000):
+                runtime._paper_environment();os.environ['ALFA_PRIMARY_DEPTH_LAST']='true'
+                kw={} if flag is None else {'trade_flow_diagnostics':flag}
+                state=sc.run_scan(fetcher=fetch,now_ms=now,primary_profit=True,apply_locks=False,**kw)
+            state['health']['timings']={}
+            report=state['health'].pop('trade_flow_diagnostics',None)
+            return state,Counter(calls),report
+        off,calls,none=run(None)
+        for flag in (False,'true',True):
+            with self.subTest(flag=flag):
+                st,c,report=run(flag)
+                self.assertEqual(st,off);self.assertEqual(c,calls)
+                if flag is True:
+                    self.assertEqual(len(report['records']),7)
+                    self.assertTrue(all(r['nominal_status']=='RETAINED' for r in report['records']))
+                else:self.assertIsNone(report)
+        self.assertIsNone(none)
+
+    def test_jit_invalid_tape_never_requests_and_exact_reason_only_opt_in(self):
+        fx=RefreshTests(methodName='runTest');fx.setUp();self.addCleanup(fx.doCleanups)
+        reports=[];books=[];rejects=[]
+        for flag in (False,True):
+            c=fx.candidate('LIMIT',symbol='NEAR_USDT',side=-1);old=fx.old(c)
+            for k in list(old):
+                if k.startswith('trade_'):del old[k]
+            legacy=fx.cycle(c);cy=jit.Cycle(legacy.fetcher,fx.now,clock=legacy.clock,trade_flow_diagnostics=flag)
+            selected,b,reject=fx.invoke(c,cy,old=old)
+            self.assertFalse(selected);self.assertEqual(fx.calls,[]);self.assertFalse(p.positions(b))
+            report=cy.report();self.assertEqual(report['jit_skip_counts'],{'TRADE_FLOW_INVALID':1})
+            rec=report['jit_skip_records'][0];detail=rec.pop('trade_flow_preflight',None)
+            if flag:
+                self.assertEqual(detail['status'],'MISSING_FIELDS')
+                self.assertEqual(detail['checked_ms'],fx.now+100)
+            else:self.assertIsNone(detail)
+            reports.append(report);books.append(b);rejects.append(reject)
+        self.assertEqual(reports[0],reports[1]);self.assertEqual(books[0],books[1]);self.assertEqual(sorted(rejects[0].values()),sorted(rejects[1].values()))
+
+    def test_trade_preflight_clock_predicate_boundary_is_not_changed(self):
+        import mexc_microstructure_v164 as m
+        good=dict(trade_ts=self.NOW-30000,trade_received_ts=self.NOW-100,trade_count=1,trade_window_ms=0,trade_imbalance=.25)
+        for change,reason in (({},'VALID'),({'trade_ts':self.NOW-30001},'SOURCE_STALE'),
+                ({'trade_received_ts':self.NOW+1},'FUTURE_CLOCK'),({'trade_ts':self.NOW},'CLOCK_ORDER_INVALID'),
+                ({'trade_count':0},'COUNT_INVALID'),({'trade_count':True},'COUNT_INVALID'),
+                ({'trade_imbalance':float('nan')},'IMBALANCE_INVALID'),({'trade_imbalance':2},'IMBALANCE_INVALID')):
+            with self.subTest(reason=reason,change=change):
+                snap={**good,**change};detail=m.trade_flow_preflight_diagnostic(snap,self.NOW)
+                self.assertEqual(detail['status'],reason)
+                self.assertEqual(jit.Cycle._valid_trade(snap,self.NOW),reason=='VALID')
+                self.assertNotIn('trade_imbalance',detail)
+
+
 if __name__=='__main__':unittest.main()

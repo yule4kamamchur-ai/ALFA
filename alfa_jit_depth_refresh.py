@@ -81,7 +81,7 @@ def refreshed_pass(c):
 
 
 class Cycle:
-    def __init__(self, fetcher, nominal_ms, *, clock=_clock):
+    def __init__(self, fetcher, nominal_ms, *, clock=_clock, trade_flow_diagnostics=False):
         self.fetcher = fetcher
         self.nominal = nominal_ms
         self.clock = clock
@@ -91,6 +91,7 @@ class Cycle:
         self._rate_limited = False
         self._skip_counts={}
         self._skips=[]
+        self._trade_flow_diagnostics=trade_flow_diagnostics is True
 
     def preview_pass(self, c):
         vid = ordinary.variant_id(c)
@@ -116,9 +117,12 @@ class Cycle:
                         order_type=c.get("order_type"),event_sha256=ordinary._hash(c.get("signal_event_key")),
                         target_origin=c.get("primary_target_origin"),source_type=source.get("source_type") or ("SWING" if step else None),
                         source_tf=alt._SOURCE_DIAG_TF.get(step),zone_kind=zone.get("kind"))
-        def skip(reason):
+        def skip(reason,detail=None):
             self._skip_counts[reason]=self._skip_counts.get(reason,0)+1
-            if len(self._skips)<64:self._skips.append(dict(identity(),reason=reason))
+            if len(self._skips)<64:
+                row=dict(identity(),reason=reason)
+                if detail is not None:row['trade_flow_preflight']=detail
+                self._skips.append(row)
             return None
         if nominal != self.nominal or not self.confirmed(c):
             return skip("PREVIEW_OR_NOMINAL_UNKNOWN")
@@ -149,7 +153,11 @@ class Cycle:
         if not _fresh_quote(c, {"best_bid": c.get("bid"), "best_ask": c.get("ask")}, before_clock):
             return skip("BBO_OR_MARK_INVALID")
         if not self._valid_trade(old, before_clock):
-            return skip("TRADE_FLOW_INVALID")
+            detail=None
+            if self._trade_flow_diagnostics:
+                try:detail=micro.trade_flow_preflight_diagnostic(old,before_clock)
+                except Exception:detail={'status':'OBSERVER_ERROR'}
+            return skip("TRADE_FLOW_INVALID",detail)
         # The unchanged gate also protects signal age & existing spread/flow.
         if not gate.check(c,old,book,before_clock)["ok"]:
             return skip("FLOW_GATE_REJECTED")

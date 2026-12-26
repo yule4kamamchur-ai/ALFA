@@ -1579,7 +1579,7 @@ def refresh_boundary_rows(data, counts, cut, sync_cut, fetcher, denied, on_error
 
 
 def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_pct=3., max_leverage=5.,
-             memory=None, apply_locks=True, primary_profit=False) -> dict[str, Any]:
+             memory=None, apply_locks=True, primary_profit=False, trade_flow_diagnostics=False) -> dict[str, Any]:
     """Bounded parallel data collection, independent failures, quote fetched last."""
     started=time.monotonic(); cut=now_ms if now_ms is not None else int(time.time()*1000)
     provenance=market_receipts.current()
@@ -1683,6 +1683,8 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
                 errors=[e for e in errors if not e.startswith(f"{sym}/{dst}:")]
     timings["candles_s"]=round(time.monotonic()-started,3)
     micro={};research_inputs={}
+    deals_diagnostics={} if primary_profit is True and trade_flow_diagnostics is True else None
+    deals_diag_kw={'deals_diagnostics':deals_diagnostics} if deals_diagnostics is not None else {}
     # Freeze the original request roster/eligibility at the original call site.
     # No added query, cache, or change to funding histories or rate limiter.
     depth_last=primary_profit and os.getenv('ALFA_PRIMARY_DEPTH_LAST','false').strip().lower()=='true'
@@ -1694,10 +1696,10 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
             short_fetch=(lambda url:_http_json(url,timeout=2.5)) if fetcher is _http_json else fetcher
             micro_symbols=[s['symbol'] for s in INSTRUMENTS]
             if depth_last:
-                micro=collect(micro_symbols,MEXC_BASE,short_fetch,kinds=('deals',))
+                micro=collect(micro_symbols,MEXC_BASE,short_fetch,kinds=('deals',),**deals_diag_kw)
                 late_depth=True
             else:
-                micro=collect(micro_symbols,MEXC_BASE,short_fetch)
+                micro=collect(micro_symbols,MEXC_BASE,short_fetch,**deals_diag_kw)
             micro_elapsed=time.monotonic()-micro_start
             timings['microstructure_s']=round(micro_elapsed,3)
         except Exception:
@@ -1838,10 +1840,19 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
             micro={}
             logging.exception('Optional v16.4 public microstructure collection failed')
     if late_depth:now=now_ms if now_ms is not None else int(time.time()*1000)
+    trade_flow_report={}
+    if deals_diagnostics is not None:
+        try:
+            from mexc_microstructure_v164 import trade_flow_diagnostic_report
+            trade_flow_report={'trade_flow_diagnostics':trade_flow_diagnostic_report(
+                [s['symbol'] for s in INSTRUMENTS],deals_diagnostics,micro,now)}
+        except Exception:
+            # Observation failure cannot change a native trading decision.
+            trade_flow_report={'trade_flow_diagnostics':{'status':'OBSERVER_ERROR'}}
     timings["scan_s"]=round(time.monotonic()-started,3)
     return {"version":SCANNER_VERSION,"exchange":"MEXC","updated_ts":now,"scan_started_ts":cut,
         "updated_kyiv":datetime.fromtimestamp(now/1000,tz=timezone.utc).astimezone(KYIV_TZ).strftime("%d.%m.%Y %H:%M"),
-        "health":{"microstructure_schedule":"DEPTH_LAST" if late_depth else "ORIGINAL","status":"DEGRADED" if errors or any(r.get("status_ua")=="ДАНІ НЕСВІЖІ" or not r.get("candles_1m") for r in results) else "OK","timings":timings,"expected_interval_sec":int(os.getenv("MEXC_SCAN_INTERVAL_SEC","180")),"assets":len(results),"expected_assets":len(scan_specs),"errors":len(errors),"recovered":recovered,"derived":derived,"source":"GITHUB_ACTIONS" if os.getenv("GITHUB_RUN_ID") else "WORKER_OR_LOCAL","run_id":os.getenv("GITHUB_RUN_ID"),"run_attempt":os.getenv("GITHUB_RUN_ATTEMPT"),"api_base":MEXC_BASE,"api_http_statuses":http_statuses,"access_denied":bool(denied),"fanout_skipped":skipped},
+        "health":{"microstructure_schedule":"DEPTH_LAST" if late_depth else "ORIGINAL","status":"DEGRADED" if errors or any(r.get("status_ua")=="ДАНІ НЕСВІЖІ" or not r.get("candles_1m") for r in results) else "OK","timings":timings,"expected_interval_sec":int(os.getenv("MEXC_SCAN_INTERVAL_SEC","180")),"assets":len(results),"expected_assets":len(scan_specs),"errors":len(errors),"recovered":recovered,"derived":derived,"source":"GITHUB_ACTIONS" if os.getenv("GITHUB_RUN_ID") else "WORKER_OR_LOCAL","run_id":os.getenv("GITHUB_RUN_ID"),"run_attempt":os.getenv("GITHUB_RUN_ATTEMPT"),"api_base":MEXC_BASE,"api_http_statuses":http_statuses,"access_denied":bool(denied),"fanout_skipped":skipped,**trade_flow_report},
         "defaults":{"deposit_usdt":deposit,"risk_pct":risk_pct,"max_leverage":max_leverage},
         "btc_macro":btc_macro,"top_pick":top,"instruments":ranked,"ready_count":sum(r["status"]=="READY" for r in ranked),
         "watch_count":sum(r["status"]=="WATCH" for r in ranked),"errors":errors, **({"_v164_inputs":research_inputs,"_v164_flow":micro} if parallel_on or memory.get(parallel.KEY) else {})}
@@ -2019,7 +2030,7 @@ def publish_h4_chart(state, output):
 
 
 @archival_cycle
-def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_json, manual_requests=(), allow_new=True, jit_depth=False, opposing_zone=False):
+def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_json, manual_requests=(), allow_new=True, jit_depth=False, opposing_zone=False, trade_flow_diagnostics=False):
     from alfa_public_market_session import MarketSession
     if jit_depth is True and type(fetcher) is not MarketSession:
         raise ValueError('ALFA JIT requires one owned market session with shared limiter/cooldown')
@@ -2038,7 +2049,8 @@ def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_js
         migrate_metal_slot(mem)
         retirement=universe.retire(mem,int(time.time()*1000))
         # v15.5 uses rolling same-schema PAPER labels only; calibration artifacts are research-only.
-        state=run_scan(fetcher=fetcher,deposit=deposit,risk_pct=risk,max_leverage=lev,memory=mem,apply_locks=False,primary_profit=True)
+        state=run_scan(fetcher=fetcher,deposit=deposit,risk_pct=risk,max_leverage=lev,memory=mem,apply_locks=False,primary_profit=True,
+                       **({'trade_flow_diagnostics':True} if trade_flow_diagnostics is True and jit_depth is True and not manual_requests else {}))
         # Isolated challenger accounts use pre-lock market rows, never primary history or slots.
         from mexc_parallel_v164 import KEY as parallel_key, enabled as parallel_enabled, update as parallel_update
         inputs=state.pop('_v164_inputs',{}); micro=state.pop('_v164_flow',{})

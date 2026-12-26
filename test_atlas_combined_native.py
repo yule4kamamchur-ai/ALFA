@@ -140,7 +140,7 @@ class Combined(unittest.TestCase):
                  'GITHUB_RUN_ATTEMPT':'1','ALFA_NEW_LEDGER':'false','ALFA_NATIVE_DNA_AB_SOURCE_CAPTURE':'false',
                  'ALFA_RESET_PRIOR_RUNTIME_SHA':'a'*40,'ALFA_PRIMARY_DEPTH_LAST':'true'}
             with patch.dict(os.environ,env,clear=True):
-                self.assertEqual(runtime._ordinary_atlas_cli(root,False),dict(keep_alive=True,jit_depth=True,opposing_zone=True))
+                self.assertEqual(runtime._ordinary_atlas_cli(root,False),dict(keep_alive=True,jit_depth=True,opposing_zone=True,trade_flow_diagnostics=True))
                 for key,value in [('ALFA_ATLAS_NATIVE_ALLOWED','false'),('GITHUB_REF','refs/heads/branch'),
                     ('GITHUB_EVENT_NAME','pull_request'),('GITHUB_RUN_ATTEMPT','2'),('GITHUB_REF_PROTECTED','false'),
                     ('ALFA_NEW_LEDGER','true'),('ALFA_SHADOW_PREPARE','success'),('ALFA_NATIVE_DNA_AB_SOURCE_CAPTURE','true'),
@@ -149,6 +149,63 @@ class Combined(unittest.TestCase):
                         with self.assertRaises(ValueError):runtime._ordinary_atlas_cli(root,False)
                 with self.assertRaises(ValueError):runtime._ordinary_atlas_cli(root,True)
                 with self.assertRaises(ValueError):runtime._ordinary_atlas_cli(root,False,shadow=True)
+
+                # The new passive diagnostic is allowed only on the complete
+                # ordinary native path and must fail closed before writing.
+                for flags in ({}, {'keep_alive':True,'jit_depth':True},
+                              {'keep_alive':True,'opposing_zone':True}):
+                    with self.assertRaises(ValueError):
+                        runtime.run_one(root,trade_flow_diagnostics=True,**flags)
+                self.assertFalse(root.exists())
+            with patch.dict(os.environ,{},clear=True):
+                with self.assertRaises(ValueError):
+                    runtime.run_one(root,keep_alive=True,jit_depth=True,opposing_zone=True,
+                                    trade_flow_diagnostics=True)
+                self.assertFalse(root.exists())
+
+    def test_confirmed_cli_trade_flow_observer_persisted_native_parity(self):
+        import json
+        import shutil
+        from threading import Lock
+        from alfa_public_market_session import MarketSession
+        now=1800000000000
+        with TemporaryDirectory() as tmp,patch.dict(os.environ,{},clear=True):
+            protected=Path(tmp)/'alfa-private'/'.alfa-state'
+            baseline=Path(tmp)/'other'/'.alfa-state'
+            protected.parent.mkdir();baseline.parent.mkdir()
+            first=now-120000
+            with patch('time.time',return_value=first/1000),patch('time.time_ns',return_value=first*1000000):
+                runtime.run_one(protected,bootstrap=True,fetcher=stock.fixture)
+            shutil.copytree(protected,baseline,symlinks=True)
+            env={'RUNNER_TEMP':tmp,'ALFA_ATLAS_NATIVE_ALLOWED':'true','GITHUB_ACTIONS':'true',
+                 'GITHUB_REPOSITORY':'yule4kamamchur-ai/ALFA','GITHUB_REPOSITORY_ID':'1503999681',
+                 'GITHUB_REF':'refs/heads/main','GITHUB_REF_PROTECTED':'true','GITHUB_EVENT_NAME':'workflow_dispatch',
+                 'GITHUB_RUN_ATTEMPT':'1','ALFA_NEW_LEDGER':'false','ALFA_NATIVE_DNA_AB_SOURCE_CAPTURE':'false',
+                 'ALFA_RESET_PRIOR_RUNTIME_SHA':'a'*40,'ALFA_PRIMARY_DEPTH_LAST':'true'}
+            results=[];memories=[];rosters=[]
+            for root,enable in ((baseline,False),(protected,True)):
+                calls=[];lock=Lock()
+                def collect(session,url,timeout=7.):
+                    with lock:calls.append(url)
+                    return stock.fixture(url)
+                with patch.dict(os.environ,env,clear=True),patch('time.time',return_value=now/1000),patch('time.time_ns',return_value=now*1000000),patch('time.monotonic',return_value=1.),patch.object(MarketSession,'__call__',new=collect):
+                    options=runtime._ordinary_atlas_cli(root,False) if enable else dict(keep_alive=True,jit_depth=True,opposing_zone=True)
+                    state=runtime.run_one(root,**options)
+                witness=state['health'].pop('trade_flow_diagnostics',None)
+                if enable:
+                    self.assertEqual(witness['version'],'ALFA_TRADE_FLOW_SOURCE_V1')
+                    self.assertEqual(len(witness['records']),7)
+                    self.assertTrue(all(r['nominal_status']=='RETAINED' for r in witness['records']))
+                    archived=json.loads((root/'current'/runtime.STATE).read_text())
+                    self.assertEqual(archived['health']['trade_flow_diagnostics'],witness)
+                else:self.assertIsNone(witness)
+                self.assertEqual(state['main_summary']['primary_depth_final_gate']['jit_attempts'],0)
+                results.append(state);rosters.append(sorted(calls))
+                memories.append(json.loads((root/'current'/runtime.MEMORY).read_text()))
+            self.assertEqual(rosters[0],rosters[1]);self.assertEqual(sum('/deals/' in url for url in rosters[0]),7)
+            self.assertEqual(results[0]['main_summary'],results[1]['main_summary'])
+            self.assertEqual(results[0]['parallel_v164']['accounts'],results[1]['parallel_v164']['accounts'])
+            self.assertEqual(memories[0],memories[1])
 
 
 class FullNativeUpdate(unittest.TestCase):
