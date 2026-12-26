@@ -114,7 +114,8 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
     deals=(kwargs.pop('jit_deals_refresh',False) is True and coexist and
            kwargs.get('allow_new') is True and not kwargs.get('manual_requests'))
     if deals:kwargs['jit_deals_refresh']=True
-    scope = {'book':book, 'issued':{}, 'counts':{'MARKET':0,'LIMIT':0,'errors':0},
+    from atlas_roster import ranked
+    scope = {'book':book, 'radar':ranked(state), 'issued':{}, 'counts':{'MARKET':0,'LIMIT':0,'errors':0},
              'coexistence':coexist,'exclusive':not coexist,'nominal_ms':now,
              'jit_deals_refresh':deals}
     token = _SCOPE.set(scope if enabled else None)

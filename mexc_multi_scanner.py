@@ -204,6 +204,8 @@ LEGACY_INSTRUMENTS: tuple[dict[str, Any], ...] = (
 
 # Retain historical XPT/UKOIL/ATOM specifications for explicit replay and drain-only lifecycle.
 _NEW_NAMES={'SUI_USDT':'Sui (SUI)','NEAR_USDT':'NEAR Protocol (NEAR)','ATOM_USDT':'Cosmos (ATOM)'}
+from atlas_roster import NAMES as RADAR_NAMES
+_NEW_NAMES.update(RADAR_NAMES)
 _NEW_TEMPLATE=next(s for s in LEGACY_INSTRUMENTS if s['symbol']=='SOL_USDT')
 ALL_INSTRUMENTS=LEGACY_INSTRUMENTS+tuple({**_NEW_TEMPLATE,'symbol':sym,'short':sym.split('_')[0],'label':name,
     'fee_tag':'Configured fees','min_stop_pct':.005,'max_stop_pct':.030,'atr_mult':1.5,'min_rvol':1.25,

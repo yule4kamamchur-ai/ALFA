@@ -212,13 +212,13 @@ def validate_pair(state, memory):
     require(near(public['balance_usdt']+sum(a[9] for a in actual),public['equity_usdt']),
             'marked equity does not reconcile with stored positions')
     # Mirror V168 publication: per-group ascending, then stable descending and take 120.
-    # The protected ALFA deployment has only the seven crypto symbols plus the three
-    # known historical symbols; fail closed instead of dropping an unknown filled close.
+    # Explicit deployment list. Never silently drop an unknown filled close.
     visible_history=state.get('closed_history')
     require(isinstance(visible_history,list),'published primary closed history is missing')
     order={'UKOIL_USDT':0,'XPT_USDT':2,
            **{s:1 for s in ('SOL_USDT','LINK_USDT','LTC_USDT','APT_USDT','ORDI_USDT',
-                           'SUI_USDT','NEAR_USDT','ATOM_USDT')}}
+                           'SUI_USDT','NEAR_USDT','ATOM_USDT','ETH_USDT','XRP_USDT',
+                           'DOGE_USDT','BNB_USDT','AVAX_USDT')}}
     require(all(row['symbol'] in order for row in hot),'unmapped primary close symbol')
     grouped=sorted([h for h in hot if not sess or h['closed_ts']>start],key=lambda h:(order[h['symbol']],h['closed_ts']))
     published=sorted(grouped,key=lambda h:h['closed_ts'],reverse=True)[:120]

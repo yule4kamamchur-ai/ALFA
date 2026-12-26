@@ -13,7 +13,8 @@ MAX_OBSERVATIONS = 256
 MAX_RECORDS = 64
 _MAX_DIAGNOSTIC_COUNT = 1000000
 _SCOPE = ContextVar('atlas_intraday_diagnostics', default=None)
-_SYMBOLS = frozenset(('APT_USDT','SOL_USDT','ORDI_USDT','SUI_USDT',
+from atlas_roster import NAMES as RADAR_NAMES
+_SYMBOLS = frozenset((*RADAR_NAMES,'APT_USDT','SOL_USDT','ORDI_USDT','SUI_USDT',
                       'NEAR_USDT','LINK_USDT','LTC_USDT'))
 _REASONS = {
     'DETECTION': frozenset((

@@ -8,7 +8,7 @@ MAX_BYTES=1_500_000
 MAX_AGE_MS=30000
 REST_DEPTH_LAYOUT='MEXC_CONTRACT_REST_PRICE_CONTRACTS_ORDERS_V1'
 TRADE_FLOW_DIAGNOSTIC_VERSION='ALFA_TRADE_FLOW_SOURCE_V1'
-TRADE_FLOW_DIAGNOSTIC_CAP=7
+TRADE_FLOW_DIAGNOSTIC_CAP=12
 _TRADE_COUNTERS=('rows_seen','accepted','filtered_age','filtered_future','filtered_side','filtered_m1')
 SAMPLE_FIELDS=('regime','side','change','vol_ratio','oi','oi_delta_pct','funding','depth_ts','depth_received_ts','best_bid','best_ask','depth_count_imbalance','depth_qty_imbalance','trade_received_ts','trade_ts','trade_count','trade_window_ms','trade_imbalance','depth_error','deals_error')
 

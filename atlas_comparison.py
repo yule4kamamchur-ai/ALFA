@@ -9,7 +9,8 @@ KINDS = ('MARKET', 'LIMIT')
 METRICS = ('orders', 'filled', 'unfilled', 'closed', 'wins', 'fill_pct',
            'win_pct', 'net_usdt', 'net_r', 'profit_factor',
            'avg_win_usdt', 'avg_loss_usdt', 'realized_mdd_usdt')
-SYMBOLS = frozenset(('SOL_USDT','LINK_USDT','LTC_USDT','APT_USDT',
+from atlas_roster import NAMES as RADAR_NAMES
+SYMBOLS = frozenset((*RADAR_NAMES,'SOL_USDT','LINK_USDT','LTC_USDT','APT_USDT',
                      'ORDI_USDT','SUI_USDT','NEAR_USDT'))
 
 

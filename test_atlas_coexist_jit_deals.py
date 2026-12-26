@@ -224,3 +224,55 @@ class BoundedProduction(unittest.TestCase):
                 self.assertEqual(run.call_args.kwargs.get('jit_deals_refresh',False),native)
 
 if __name__=='__main__':unittest.main()
+
+
+class ExpandedRoster(unittest.TestCase):
+    def test_protected_transition_and_rank_dropout(self):
+        import test_alfa_runtime as stock
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from atlas_roster import NAMES
+        from mexc_geometry import PROFILES
+        specs = sc.INSTRUMENTS
+        def fixture(url):
+            value=stock.fixture(url)
+            if url.endswith('/ticker'):
+                for r in value['data']:
+                    r.update(amount24=1000000)
+            return value
+        with TemporaryDirectory() as tmp,patch.dict(os.environ,{},clear=True), \
+                patch.object(stock,'SYMBOLS',(*stock.SYMBOLS,*NAMES)):
+            root=Path(tmp)/'alfa-private'/'.alfa-state'
+            root.parent.mkdir()
+            with patch('time.time',return_value=(NOW-120000)/1000):
+                runtime.run_one(root,bootstrap=True,fetcher=fixture)
+            env={'RUNNER_TEMP':tmp,'ALFA_ATLAS_NATIVE_ALLOWED':'true','GITHUB_ACTIONS':'true',
+                 'GITHUB_REPOSITORY':'yule4kamamchur-ai/ALFA','GITHUB_REPOSITORY_ID':'1503999681',
+                 'GITHUB_REF':'refs/heads/main','GITHUB_REF_PROTECTED':'true','GITHUB_EVENT_NAME':'workflow_dispatch',
+                 'GITHUB_RUN_ATTEMPT':'1','ALFA_NEW_LEDGER':'false','ALFA_NATIVE_DNA_AB_SOURCE_CAPTURE':'false',
+                 'ALFA_RESET_PRIOR_RUNTIME_SHA':'a'*40,'ALFA_PRIMARY_DEPTH_LAST':'true','GITHUB_RUN_ID':'1234',
+                 'ALFA_PAPER_CAT_A_GUARDS':'true','ALFA_CAT_A_MIN_NET_RR':'disabled','ALFA_CAT_A_RELATIVE_OPPOSED':'false'}
+            with patch.dict(os.environ,env),patch('time.time',return_value=NOW/1000), \
+                    patch('time.time_ns',return_value=NOW*1000000), \
+                    patch.object(http.MarketSession,'__call__',new=lambda session,url,timeout=7.:fixture(url)):
+                state=runtime.run_one(root,**runtime._ordinary_atlas_cli(root,False),jit_deals_refresh=True)
+            self.assertEqual(state['health']['fresh_quotes'],12)
+            self.assertEqual(state['health']['status'],'OK')
+            self.assertEqual(len(state['health']['trade_flow_diagnostics']['records']),12)
+            self.assertTrue(set(NAMES)<=set(state['universe']['active_symbols']))
+            self.assertTrue(set(NAMES)<=set(PROFILES))
+            self.assertEqual(state['main_summary']['strategy_comparison']['status'],'PAIRED')
+            self.assertIs(sc.INSTRUMENTS,specs)
+            with patch('time.time',return_value=(NOW+120000)/1000):
+                fallback=runtime.run_one(root,fetcher=stock.fixture)
+            self.assertEqual(fallback['health']['fresh_quotes'],12)
+            self.assertEqual(fallback['health']['atlas_radar']['shortlist'],[])
+            self.assertIs(sc.INSTRUMENTS,specs)
+        token=pilot._SCOPE.set({'radar':(),'nominal_ms':NOW})
+        try:
+            c={'symbol':'ETH_USDT','side':1}
+            kept,blocked,_=trend.filter_pool([c],{},NOW,active=True)
+            self.assertFalse(kept)
+            self.assertEqual(blocked[id(c)],'ATLAS_OUTSIDE_LIQUID_RADAR')
+        finally:
+            pilot._SCOPE.reset(token)

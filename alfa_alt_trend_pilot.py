@@ -24,6 +24,7 @@ def filter_pool(candidates,frames,now,*,active):
                 checked=0,passed=0,blocked_conflict=0,blocked_unknown=0,
                 symbols={},automatic_promotion=False)
     import atlas_intraday as pilot
+    from atlas_roster import NAMES
     scope=pilot._SCOPE.get()
     scoped=scope is not None
     coexist=(scoped and scope.get('coexistence') is True and
@@ -35,6 +36,11 @@ def filter_pool(candidates,frames,now,*,active):
         report['checked']+=1
         sym=str(c.get('symbol') or 'UNKNOWN')
         by[sym]['checked']+=1
+        if scoped and sym in NAMES and sym not in scope.get('radar',()):
+            blocked[id(c)]='ATLAS_OUTSIDE_LIQUID_RADAR'
+            report['blocked_radar']=report.get('blocked_radar',0)+1
+            by[sym]['blocked_radar']+=1
+            continue
         if exclusive and (not active or not pilot.verified(c,now)):
             blocked[id(c)]='LEGACY_SHADOW_ONLY'
             report['legacy_excluded']=report.get('legacy_excluded',0)+1

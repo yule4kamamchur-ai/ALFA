@@ -260,7 +260,8 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
     lock = root / '.lock'
     if lock.is_symlink():
         raise ValueError('ALFA lock must be an owned file')
-    with lock.open('a') as f:
+    from contextlib import ExitStack
+    with lock.open('a') as f, ExitStack() as contexts:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         identity = _identity(root, bootstrap)
         snapshots = root / 'snapshots'
@@ -307,6 +308,8 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
                         'ALFA_STAGED_MARKET_RECEIPTS_CAPTURE','ALFA_STAGED_DEPTH_RECEIPTS_CAPTURE',
                         'ALFA_NATIVE_DNA_V2_REQUESTED','ALFA_NATIVE_DNA_V2_SUCCESSOR_REQUESTED')) or experimental and os.getenv('ALFA_SHADOW_PREPARE')=='success':
                     raise ValueError('ALFA experimental market mode incompatible with reset/replay')
+                from atlas_roster import cycle as roster_cycle
+                contexts.enter_context(roster_cycle(previous_state,jit_deals_refresh is True))
                 from mexc_multi_scanner import run_cycle as run
             extra = {'jit_depth': True} if jit_depth is True else {}
             if opposing_zone is True:extra['opposing_zone']=True
