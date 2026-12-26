@@ -132,3 +132,41 @@ class ResearchTTL15Off(unittest.TestCase):
                 with self.assertRaises(ValueError):shadow.arm(c,c['symbol'],NOW,max_ttl_min=invalid)
                 with self.assertRaises(ValueError):paired.register(book,c,NOW,max_ttl_min=invalid)
                 self.assertEqual(book,{})
+
+    def test_restored_marker_cannot_relabel_legacy_active_or_results(self):
+        c=candidate();next_c=dict(c,signal_event_key='fixture-next',symbol='APT_USDT')
+        ordinary={};capped={}
+        with patch.dict(os.environ,{'BZU_V179_SETUP_OPTIMIZER':'true'}):
+            self.assertTrue(paired.register(ordinary,c,NOW))
+            self.assertTrue(paired.register(capped,c,NOW,max_ttl_min=15))
+        legacy=next(iter(ordinary[paired.KEY]['active'].values()))
+        valid=next(iter(capped[paired.KEY]['active'].values()))
+        def completed(p):
+            result=deepcopy(p)
+            result.update(end_ts=NOW+15*M)
+            result['arms']={k:dict(status='expired',net_r=0.,end_ts=NOW+15*M)
+                            for k in p['arms']}
+            return result
+        cases=[]
+        legacy_active=deepcopy(ordinary);legacy_active[paired.DETACHED_TTL_KEY]=15
+        cases.append(legacy_active)
+        wrong_expiry=deepcopy(capped);next(iter(wrong_expiry[paired.KEY]['active'].values()))['arms']['B']['expires_ts']=NOW+45*M
+        cases.append(wrong_expiry)
+        for row in (completed(legacy),dict(completed(valid),research_ttl_cap_min=15.),
+                    dict(completed(valid),source='SELECTED')):
+            restored=deepcopy(capped);restored[paired.KEY]['active'].clear()
+            restored[paired.KEY]['results'].append(row);cases.append(restored)
+        for book in cases:
+            before=deepcopy(book)
+            with self.assertRaises(ValueError):paired.register(book,next_c,NOW+20*M,max_ttl_min=15)
+            with self.assertRaises(ValueError):paired.advance(None,book,{},NOW+20*M)
+            with self.assertRaises(ValueError):paired.summary(book)
+            with self.assertRaises(ValueError):paired.positions(book)
+            with self.assertRaises(ValueError):paired.register_candidates(book,[],[],NOW+20*M)
+            self.assertEqual(book,before)
+        restored=deepcopy(capped);restored[paired.KEY]['active'].clear()
+        restored[paired.KEY]['results'].append(completed(valid))
+        self.assertEqual(paired.summary(restored)['window_pairs'],1)
+        self.assertTrue(paired.register(restored,next_c,NOW+20*M,max_ttl_min=15))
+        pair=next(iter(restored[paired.KEY]['active'].values()))
+        self.assertEqual(pair['recommendation']['n'],1)
