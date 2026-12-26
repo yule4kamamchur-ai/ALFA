@@ -42,6 +42,10 @@ def run(update, ordinary, sc, book, state, *args, **kwargs):
             and (state.get('health') or {}).get('source')=='GITHUB_ACTIONS'
             and engine._primary_budget_enabled()):
         kwargs['allow_new']=False
+    # The opt-in network capability belongs only to the exclusive adaptive scope.
+    # Legacy Shadow and untrusted/non-ordinary paths must not inherit it.
+    if not enabled:
+        kwargs.pop('jit_deals_refresh',None)
     scope = {'book':book, 'issued':{}, 'counts':{'MARKET':0,'LIMIT':0,'errors':0}}
     token = _SCOPE.set(scope if enabled else None)
     try:

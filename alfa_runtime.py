@@ -233,7 +233,7 @@ def _market_session():
 
 
 def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_public_market,
-            keep_alive=False, jit_depth=False, opposing_zone=False, trade_flow_diagnostics=False) -> dict:
+            keep_alive=False, jit_depth=False, opposing_zone=False, trade_flow_diagnostics=False, jit_deals_refresh=False) -> dict:
     # Strict Python boolean opt-in, no new environment switch or workflow
     # activation. Custom/initial bootstrap runs never select the experimental path.
     experimental = keep_alive is True or jit_depth is True or opposing_zone is True
@@ -248,6 +248,11 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
         # ordinary combined release, never to a generic/detached JIT run.
         if not (keep_alive is True and jit_depth is True and opposing_zone is True):
             raise ValueError('ALFA trade flow diagnostics require the ordinary combined PAPER release')
+        _ordinary_atlas_cli(root,bootstrap)
+    if jit_deals_refresh is True:
+        if not (keep_alive is True and jit_depth is True and opposing_zone is True
+                and trade_flow_diagnostics is True):
+            raise ValueError('ALFA JIT deals refresh requires explicit ordinary combined PAPER and tape diagnostics')
         _ordinary_atlas_cli(root,bootstrap)
     if root.is_symlink() or root.name != '.alfa-state':
         raise ValueError('Use only an independent .alfa-state directory')
@@ -306,6 +311,7 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
             extra = {'jit_depth': True} if jit_depth is True else {}
             if opposing_zone is True:extra['opposing_zone']=True
             if trade_flow_diagnostics is True:extra['trade_flow_diagnostics']=True
+            if jit_deals_refresh is True:extra['jit_deals_refresh']=True
             if keep_alive is True:
                 with _market_session() as session:
                     try:

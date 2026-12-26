@@ -105,7 +105,7 @@ class MarketSession:
         path_parts=parsed.path.split("/")
         row = dict(phase=phase,wire_attempted=False,wire_sent=False,rate_limit=None,kind=parsed.path.split("/")[4] if parsed.path.startswith("/api/v1/contract/") else "UNKNOWN",
                    pool_wait_ms=(time.monotonic_ns() - started) / 1e6, reused=False,
-                   symbol=path_parts[5] if len(path_parts)==6 and path_parts[4]=="depth" else None,
+                   symbol=path_parts[5] if len(path_parts)==6 and (path_parts[4]=="depth" or (phase=="JIT" and path_parts[4]=="deals")) else None,
                    dns_tcp_ms=0., tls_ms=0., limiter_wait_ms=None, wire_ms=None,
                    decode_ms=None, source_to_body_ms=None, source_to_receive_ms=None, status=None, error=None)
         try:
