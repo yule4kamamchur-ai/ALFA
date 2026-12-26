@@ -205,3 +205,6 @@ class SharedCooldown(unittest.TestCase):
         self.assertTrue(pilot.cooling(book,c,NOW))
         book['v168_probe_history'] = book.pop('x_history')
         self.assertFalse(pilot.cooling(book,c,NOW))
+
+# Included in the existing offline CI suite.
+from test_atlas_radar import Radar as AtlasRadarTests
