@@ -44,6 +44,13 @@ def filter_pool(candidates,frames,now,*,active):
             blocked[id(c)]='ATLAS_COEXISTENCE_ROUTE_BLOCKED'
             report['blocked_conflict']+=1;by[sym]['blocked_conflict']+=1
             continue
+        # Only new admissions in the protected primary scan. Do not consume
+        # a cooldown from a nomination, Shadow probe or another candidate.
+        if scoped and pilot.cooling(scope.get('book',{}),c,now):
+            blocked[id(c)]='ATLAS_SYMBOL_SIDE_COOLDOWN_6H'
+            report['blocked_cooldown']=report.get('blocked_cooldown',0)+1
+            by[sym]['blocked_cooldown']+=1
+            continue
         reason=UNAVAILABLE
         try:
             ctx=c.get('v178_context') or {};frozen=ctx.get('alt_trend_v1')
