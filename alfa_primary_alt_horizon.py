@@ -33,7 +33,7 @@ LEGACY_BASE_STATUS=('VERIFIED_CONDITIONAL_PRICE_PATH','NOT_ATTEMPTED_INPUT_CLOCK
              'TARGET_POLICY_UNKNOWN','TARGET_IDENTITY_UNKNOWN','TARGET_CLOCK_UNKNOWN','TARGET_GEOMETRY_UNKNOWN','SOURCE_UNKNOWN',
              'FRAME_UNKNOWN','SOURCE_PIVOT_UNKNOWN','SOURCE_CLOCK_UNKNOWN','SOURCE_GEOMETRY_UNKNOWN','ATR_HISTORY_UNKNOWN',
              'H4_LIVENESS_UNKNOWN','H4_TARGET_ALREADY_TOUCHED','NO_COMPATIBLE_WINDOWS','NO_TP_FIRST','EVALUATION_ERROR','ISSUE_ERROR')
-OPPOSING_ZONE_STATUS=('OPPOSING_ZONE_REPLAY_UNKNOWN','OPPOSING_ZONE_LIVENESS_UNKNOWN','OPPOSING_ZONE_TARGET_ALREADY_TOUCHED')
+OPPOSING_ZONE_STATUS=('OPPOSING_ZONE_REPLAY_UNKNOWN','OPPOSING_ZONE_LIVENESS_UNKNOWN','OPPOSING_ZONE_TARGET_ALREADY_TOUCHED','OPPOSING_ZONE_DISTAL_BREACHED')
 BASE_STATUS=LEGACY_BASE_STATUS+OPPOSING_ZONE_STATUS
 M1=60000
 M15=900000
@@ -336,6 +336,54 @@ def _verify_opposing_zone(c, source, frames, cutoff, now):
     return frame, matches[0]['touches']
 
 
+def _opposing_zone_distal_liveness(zone,tick,frames,now):
+    # structure_map has already checked closed bars at the source timeframe.
+    # Cover exactly the open source candle's closed lower-TF remainder. This
+    # decision-time liveness check cannot invent a formation/price-path input
+    # before the signal cutoff; it only refuses an observed later breach.
+    step=zone['step'];start=now//step*step;cursor=start;end=now//M1*M1
+    coverage=[];overlap=[]
+    for lower in (H1,M15,M1):
+        if lower>=step:continue
+        observed={}
+        # Coarse coverage is necessary, but cannot overrule an observed closed
+        # lower-frame distal breach within that same source-candle tail. Store
+        # all supplied relevant smaller rows; missing redundant rows are OK.
+        for row in frames.get(lower,()):
+            bar=_ohlc(row)
+            if not bar or not _time(bar[0]):return None,'OPPOSING_ZONE_LIVENESS_UNKNOWN'
+            ts=bar[0]
+            if ts<start or ts+lower>end:continue  # ignore future/open/outside bars
+            if len(bar)!=5 or ts%lower or ts in observed or not _valid_prices(bar):
+                return None,'OPPOSING_ZONE_LIVENESS_UNKNOWN'
+            observed[ts]=bar
+            if (bar[3]<zone['low']-tick if zone['side']==1 else bar[2]>zone['high']+tick):
+                return None,'OPPOSING_ZONE_DISTAL_BREACHED'
+        stop=end//lower*lower
+        selected=set()
+        if stop>cursor:
+            bars=_exact_interval(observed.values(),lower,cursor,stop)
+            if bars is None:return None,'OPPOSING_ZONE_LIVENESS_UNKNOWN'
+            coverage.append([lower,bars]);selected={b[0] for b in bars};cursor=stop
+        extra=[observed[t] for t in sorted(observed) if t not in selected]
+        if extra:overlap.append([lower,extra])
+    if cursor!=end:return None,'OPPOSING_ZONE_LIVENESS_UNKNOWN'
+    return dict(coverage=coverage,overlap=overlap),None
+
+
+def _merge_zone_receipt_rows(a,b):
+    # A lower-frame witness may overlap the separately bound signal-prefix
+    # or post-signal M1 data. Equal rows can be shared; conflicting copies fail.
+    merged={}
+    for row in (*a,*b):
+        bar=_ohlc(row)
+        if len(bar)!=5 or not _time(bar[0]) or not _valid_prices(bar):
+            return None
+        if bar[0] in merged and merged[bar[0]]!=bar:return None
+        merged[bar[0]]=bar
+    return [merged[t] for t in sorted(merged)]
+
+
 def verify_alt_horizon(c,closed_m15,closed_h1,now_ms,*,closed_h4=(),closed_m1=(),opposing_zone=False,_diagnostic=None):
     """Return a deterministic, replayable price-path receipt or None (UNKNOWN).
     The caller's ordinary scope supplies actual input readiness and representative.
@@ -367,6 +415,9 @@ def verify_alt_horizon(c,closed_m15,closed_h1,now_ms,*,closed_h4=(),closed_m1=()
             zone_proof=_verify_opposing_zone(c,source,
                 {M15:closed_m15,H1:closed_h1,H4:closed_h4},cutoff,now_ms)
             if zone_proof is None:return unknown('OPPOSING_ZONE_REPLAY_UNKNOWN')
+            distal_witness,reason=_opposing_zone_distal_liveness(source['zone'],tick,
+                {H1:closed_h1,M15:closed_m15,M1:closed_m1},now_ms)
+            if reason:return unknown(reason)
             minutes,quote,reason=_h4_liveness(c,closed_m1,signal,now_ms)
             if reason:return unknown(reason.replace('H4_','OPPOSING_ZONE_',1))
         else:
@@ -420,7 +471,7 @@ def verify_alt_horizon(c,closed_m15,closed_h1,now_ms,*,closed_h4=(),closed_m1=()
         if is_zone:
             frame,touches=zone_proof
             proof.update(source_type=ZONE_SOURCE,zone_frame=frame,touches_at_cutoff=touches,
-                closed_m1=minutes,decision_quote=quote)
+                distal_liveness=distal_witness,closed_m1=minutes,decision_quote=quote)
         elif step==H4:proof.update(closed_h4=pivot,closed_m1=minutes,h4_quote=quote)
         return proof
     except (KeyError,TypeError,ValueError,OverflowError,ArithmeticError,AttributeError):return unknown('EVALUATION_ERROR')
@@ -477,9 +528,19 @@ def historical_verified(c,now,*,opposing_zone=False):
             qt=p['decision_quote' if is_zone else 'h4_quote'][0]
             if c.get('quote_ts',qt)!=qt or c.get('quote_valid',True) is not True:return False
             base.update(quote_ts=qt,quote_valid=True)
-        frames={M15:p['closed_m15'],H1:p['closed_h1'],H4:p.get('closed_h4',())}
+        frames={M15:p['closed_m15'],H1:p['closed_h1'],H4:p.get('closed_h4',()),M1:p.get('closed_m1',())}
         if is_zone:
-            frames[p['source']['zone']['step']]=p['zone_frame']
+            step=p['source']['zone']['step']
+            frames[step]=p['zone_frame']
+            tail=p['distal_liveness']
+            if type(tail) is not dict or set(tail)!={'coverage','overlap'}:return False
+            for role in ('coverage','overlap'):
+                seen=set()
+                for lower,bars in tail[role]:
+                    if lower not in (H1,M15,M1) or lower>=step or lower in seen:return False
+                    seen.add(lower)
+                    frames[lower]=_merge_zone_receipt_rows(frames[lower],bars)
+                    if frames[lower] is None:return False
         return _digest(verify_alt_horizon(base,frames[M15],frames[H1],now,
-            closed_h4=frames[H4],closed_m1=p.get('closed_m1',()),opposing_zone=is_zone))==d
+            closed_h4=frames[H4],closed_m1=frames[M1],opposing_zone=is_zone))==d
     except (KeyError,TypeError,ValueError,OverflowError,IndexError,AttributeError):return False

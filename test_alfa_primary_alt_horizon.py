@@ -1056,6 +1056,111 @@ class OpposingZoneNativeProof(unittest.TestCase):
                 keys=set(report['base_horizon_status'])
                 self.assertEqual(keys,set(h.BASE_STATUS if enabled else legacy))
 
+    def test_partial_source_frame_distal_liveness_pre_signal_both_sides(self):
+        from types import SimpleNamespace
+
+        for step in h.SWING_SOURCE_STEPS:
+            for side in (1,-1):
+                with self.subTest(step=step,side=side):
+                    raw,series,zones,zone,now,tp=self.formation('ORDER_BLOCK',side,step)
+                    original_end=raw['signal_known_ts']-1
+                    end=original_end+5*h.M1
+                    now=end+125000
+                    e=raw['entry'];tick=raw['tick']
+                    raw.update(signal_known_ts=end+1,quote_ts=now-10)
+                    series[0]=[SimpleNamespace(ts=t,open=e,high=e+.0005,
+                        low=e-.0005,close=e) for t in range(original_end,end+2*h.M1,h.M1)]
+                    c={**raw,'tp':tp,'target_kind':'V1684_CONFIRMED_ZONE',
+                        'v168_tp_band':'BASE','primary_target_origin':'ALTERNATIVE_BASE',
+                        h.READY:now-30,h.SOURCE:{'source_type':h.ZONE_SOURCE,'zone':zone}}
+                    c['primary_target_frozen']=[c[k] for k in h.FIELDS]
+                    def verify(m1):
+                        notes=[]
+                        proof=h.verify_alt_horizon(c,series[2],series[3],now,
+                            closed_h4=series[4],closed_m1=m1,opposing_zone=True,_diagnostic=notes.append)
+                        return proof,notes
+                    good=series[0]
+                    proof,reasons=verify(good)
+                    self.assertIsNotNone(proof,reasons)
+                    accepted={**c,h.PROOF:proof,h.DIGEST:h._digest(proof)}
+                    self.assertTrue(h.historical_verified(accepted,now,opposing_zone=True))
+                    conflict=deepcopy(accepted)
+                    # Distal and signal-minute witnesses overlap. A conflicting
+                    # report of the same actual minute must fail historical replay.
+                    conflict[h.PROOF]['distal_liveness']['coverage'][-1][1][-1][2]+=.0001
+                    conflict[h.DIGEST]=h._digest(conflict[h.PROOF])
+                    self.assertFalse(h.historical_verified(conflict,now,opposing_zone=True))
+                    pierced=[SimpleNamespace(**vars(b)) for b in good]
+                    if side==1:pierced[0].high=zone['high']+5*tick
+                    else:pierced[0].low=zone['low']-5*tick
+                    self.assertEqual(verify(pierced),(None,['OPPOSING_ZONE_DISTAL_BREACHED']))
+                    self.assertEqual(verify(good[1:]),(None,['OPPOSING_ZONE_LIVENESS_UNKNOWN']))
+                    self.assertEqual(verify(good[:1]+good),(None,['OPPOSING_ZONE_LIVENESS_UNKNOWN']))
+                    extra=SimpleNamespace(ts=end+3*h.M1,open=e,high=zone['high']+.1,
+                        low=max(tick,zone['low']-.1),close=e)
+                    self.assertEqual(verify(good+[extra]),(proof,[]))
+
+    def test_distal_liveness_exact_hierarchical_closed_intervals(self):
+        # Test all source/lower-frame boundaries and both native distal sides.
+        # Same native tick tolerance as structure_map; no duplicated aggregation.
+        start=1800000000000//h.H4*h.H4;tick=.01
+        for step,units in ((h.H4,(h.H1,h.M15,h.M1)),(h.H1,(h.M15,h.M1)),(h.M15,(h.M1,))):
+            for side in (1,-1):
+                with self.subTest(step=step,side=side):
+                    zone=dict(step=step,side=-side,low=101.,high=102.)
+                    lower_counts={h.H1:2,h.M15:2,h.M1:3}
+                    # Build nonoverlapping fully closed ranges plus one open minute.
+                    e=100. if side==1 else 103.
+                    cursor=start;frames={h.H1:[],h.M15:[],h.M1:[]};expected=[]
+                    for lower in units:
+                        bars=[[cursor+i*lower,e,e+.1,e-.1,e] for i in range(lower_counts[lower])]
+                        frames[lower]=bars;expected.append([lower,bars])
+                        cursor+=lower*len(bars)
+                    now=cursor+5
+                    self.assertEqual(h._opposing_zone_distal_liveness(zone,tick,frames,now),({'coverage':expected,'overlap':[]},None))
+                    for lower in units:
+                        gap=deepcopy(frames);gap[lower].pop(0)
+                        self.assertEqual(h._opposing_zone_distal_liveness(zone,tick,gap,now),
+                            (None,'OPPOSING_ZONE_LIVENESS_UNKNOWN'))
+                        duplicate=deepcopy(frames);duplicate[lower].append(deepcopy(duplicate[lower][0]))
+                        self.assertEqual(h._opposing_zone_distal_liveness(zone,tick,duplicate,now),
+                            (None,'OPPOSING_ZONE_LIVENESS_UNKNOWN'))
+                        pierced=deepcopy(frames)
+                        if side==1:pierced[lower][0][2]=zone['high']+5*tick
+                        else:pierced[lower][0][3]=zone['low']-5*tick
+                        self.assertEqual(h._opposing_zone_distal_liveness(zone,tick,pierced,now),
+                            (None,'OPPOSING_ZONE_DISTAL_BREACHED'))
+                    future=deepcopy(frames)
+                    future[h.M1].append([cursor,e,max(e,zone['high'])+1.,min(e,zone['low'])-1.,e])
+                    self.assertEqual(h._opposing_zone_distal_liveness(zone,tick,future,now),({'coverage':expected,'overlap':[]},None))
+                    self.assertEqual(h._opposing_zone_distal_liveness(zone,tick,{},start),({'coverage':[],'overlap':[]},None))
+
+    def test_redundant_closed_lower_distal_breach_is_not_ignored(self):
+        start=1800000000000//h.H4*h.H4;tick=.01
+        for step,coarse,smaller in ((h.H4,h.H1,h.M15),(h.H4,h.H1,h.M1),
+                                    (h.H1,h.M15,h.M1)):
+            for side in (1,-1):
+                with self.subTest(step=step,coarse=coarse,smaller=smaller,side=side):
+                    zone=dict(step=step,side=-side,low=101.,high=102.)
+                    e=100. if side==1 else 103.
+                    end=start+coarse+2*h.M1;now=end+5
+                    def row(t):return [t,e,e+.1,e-.1,e]
+                    frames={h.H1:[],h.M15:[],h.M1:[row(t) for t in range(start+coarse,end,h.M1)]}
+                    frames[coarse]=[row(start)]
+                    observed=row(start+smaller)
+                    frames[smaller].insert(0,observed)
+                    accepted,reason=h._opposing_zone_distal_liveness(zone,tick,frames,now)
+                    self.assertIsNotNone(accepted,reason)
+                    self.assertEqual(accepted['overlap'],[[smaller,[observed]]])
+                    duplicate=deepcopy(frames);duplicate[smaller].append(deepcopy(observed))
+                    self.assertEqual(h._opposing_zone_distal_liveness(zone,tick,duplicate,now),
+                        (None,'OPPOSING_ZONE_LIVENESS_UNKNOWN'))
+                    adverse=deepcopy(frames)
+                    if side==1:adverse[smaller][0][2]=zone['high']+5*tick
+                    else:adverse[smaller][0][3]=zone['low']-5*tick
+                    self.assertEqual(h._opposing_zone_distal_liveness(zone,tick,adverse,now),
+                        (None,'OPPOSING_ZONE_DISTAL_BREACHED'))
+
     def test_rejects_forged_sources_and_noncausal_frames(self):
         from types import SimpleNamespace
 
