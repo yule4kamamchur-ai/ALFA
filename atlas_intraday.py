@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from mexc_direction import contiguous, scale, signal_event_key
 from mexc_geometry import directional_round
 from mexc_opportunity import rates, cost_r
+import atlas_intraday_geometry as geometry
 
 MODEL = 'ATLAS_INTRADAY_RECLAIM_1'
 _SCOPE = ContextVar('primary_intraday', default=None)
@@ -71,24 +72,29 @@ def _side_edge(b, side):
     return b.low if side == 1 else b.high
 
 
-def detect(base, series, now, consumed, spec):
+def detect(base, series, now, consumed, spec, *, geometry_research=False):
     """Closed M1 stop run through a prior M5 extreme followed by a micro structure break."""
+    experiment = geometry_research is True
+    def blocked(reason, order='UNKNOWN', event=None):
+        if geometry.observing():
+            geometry.note(now,event or base.get('symbol'),order,'DETECT',reason)
+        return []
     m = [b for b in series[0] if b.ts + MINUTE <= now][-30:]
     f = [b for b in series[1] if b.ts + 5*MINUTE <= now][-72:]
     if not contiguous(m,MINUTE,15) or not contiguous(f,5*MINUTE,30):
-        return []
+        return blocked("INPUT_CANDLES")
     known = m[-1].ts + MINUTE
     if (datetime.fromtimestamp(now/1000,ZoneInfo('Europe/Kyiv')).hour < 7
             or not known <= base['quote_ts'] <= now or now-known >= MINUTE
             or not 0 <= now-f[-1].ts-5*MINUTE < 5*MINUTE
             or deadline(now)-now < 30*MINUTE):
-        return []
+        return blocked('SESSION_CLOCK')
     ask,bid,tick = map(float,(base['ask'],base['bid'],base['tick']))
     if not (0 < bid <= ask and tick > 0 and all(map(isfinite,(ask,bid,tick)))):
-        return []
+        return blocked("QUOTE")
     a = scale(f)
     if a <= 0:
-        return []
+        return blocked("ATR")
     bar = m[-1]
     side = 1 if bar.close > bar.open else -1
     quote = ask if side==1 else bid
@@ -97,16 +103,19 @@ def detect(base, series, now, consumed, spec):
     sweep = min(m[-6:-1], key=lambda b:side*edge(b))
     prior = [b for b in f if b.ts+5*MINUTE <= sweep.ts][-6:]
     if len(prior)!=6:
-        return []
+        return blocked("SWEEP_HISTORY")
     level = min(map(edge,prior),key=lambda x:side*x)
     anchor = edge(sweep)
     shift = max(map(far,m[-3:-1]),key=lambda x:side*x)
     distance = side*(quote-level)
-    if (side*(level-anchor) < .999*tick or side*(edge(bar)-anchor) <= 0
-            or side*(bar.close-shift) < .499*tick or side*(bar.close-level) <= 0
-            or distance <= 0 or distance > 1.6*a or abs(quote-bar.close) > .55*a
+    event = signal_event_key(base['symbol'],side,sweep.ts+MINUTE) if (experiment or geometry.observing()) else None
+    if side*(level-anchor) < .999*tick or side*(edge(bar)-anchor) <= 0:
+        return blocked("SWEEP",event=event)
+    if side*(bar.close-shift) < .499*tick or side*(bar.close-level) <= 0:
+        return blocked("MICRO_BREAK",event=event)
+    if (distance <= 0 or distance > 1.6*a or abs(quote-bar.close) > .55*a
             or side*(bar.close-bar.open) < .15*scale(m[:-1])):
-        return []
+        return blocked("RECLAIM",event=event)
     # Tight reclaim: trade the actual spread. Extended reclaim: rest at the swept edge.
     limit = distance > max(.48*a,2*tick)
     order = 'LIMIT' if limit else 'MARKET'
@@ -116,16 +125,18 @@ def detect(base, series, now, consumed, spec):
         reach = sorted(max(side*(recent[i].open-edge(b)) for b in recent[i:i+3])
                        for i in range(28))[20]
         if side*((bid if side==1 else ask)-e) < tick*.999 or side*(quote-e)+tick > reach:
-            return []
+            return blocked("LIMIT_REACH",order,event)
     # Structural invalidation plus noise buffer. A compact pivot can replace the H1 anchor.
-    width = max(side*(e-anchor)+max(.3*a,2*tick),1.6*a,
-                max(.008,float(spec['min_stop_pct']))*e)
+    width = geometry.stop_width(e,anchor,side,a,tick,spec,experiment)
     stop = directional_round(e-side*width,tick,-side)
     risk = side*(e-stop)
     if stop<=0 or risk>e*min(.016,float(spec['max_stop_pct'])) or ask-bid>.15*risk:
-        return []
+        return blocked('STOP_SPREAD',order,event)
+    if experiment and geometry.calm(a,e) and risk/e < .008:
+        geometry.note(now,event,order,'GEOMETRY','CALM_SL_LT_0_8')
     # Use observed, confirmed opposing swings only. No projection or dollar-based extension.
     levels = []
+    level_sources = {}
     for i in range(2,len(f)-2):
         price = far(f[i])
         if not 2 <= side*(price-e)/risk <= 3.5:
@@ -133,17 +144,37 @@ def detect(base, series, now, consumed, spec):
         if not contiguous(f[i-2:],5*MINUTE,len(f)-i+2):
             continue
         if all(side*(price-far(b)) > 0 for j,b in enumerate(f[i-2:]) if j!=2):
+            if experiment and any(side*(directional_round(price,tick,-side)-far(b)) <= 0
+                                  for j,b in enumerate(f[i-2:]) if j!=2):
+                continue
             levels.append(price)
+            if experiment:
+                level_sources[price]=(f[i].ts,f[i+2].ts+5*MINUTE)
+    target_source = 'M5'
+    if experiment:
+        levels = [p for p in levels if 2 <= side*(directional_round(p,tick,-side)-e)/risk <= 3.5
+                  and side*(directional_round(p,tick,-side)-quote)>tick]
+        horizon = deadline(now)-now-(15*MINUTE if limit else 0)
+        higher,rejections = geometry.higher_targets(series,now,sweep.ts,horizon,side,e,quote,risk,tick)
+        for reason in rejections:
+            geometry.note(now,event,order,'HIGHER_TARGET',reason)
+        if higher:
+            candidate,source,pivot,known_at = min(higher,key=lambda row: side*row[0])
+            if not levels or side*(candidate-min(levels,key=lambda p: side*p)) < 0:
+                levels.append(candidate)
+                target_source = source
+                level_sources[candidate]=(pivot,known_at)
     if not levels:
-        return []
-    tp = directional_round(min(levels,key=lambda p: side*p),tick,-side)
+        return blocked("NO_NATURAL_TARGET",order,event)
+    selected_level=min(levels,key=lambda p: side*p)
+    tp = directional_round(selected_level,tick,-side)
     rr = side*(tp-e)/risk
     if rr<2 or side*(tp-quote)<=tick:
-        return []
-    event = signal_event_key(base['symbol'],side,sweep.ts+MINUTE)
+        return blocked("GROSS_TARGET",order,event)
+    event = event or signal_event_key(base['symbol'],side,sweep.ts+MINUTE)
     ident = f"{base['symbol']}:{side}:{MODEL}:{sweep.ts}"
     if ident in consumed or event in consumed:
-        return []
+        return blocked('CONSUMED',order,event)
     fees = rates(base['symbol'],order)
     title = 'Інтрадей · повернення за рівень M5'
     c = dict(base,**fees)
@@ -160,6 +191,10 @@ def detect(base, series, now, consumed, spec):
              target_kind='V1684_CONFIRMED_ZONE',v171_entry=dict(kind=MODEL,level=level,
              known=known,sweep_ts=sweep.ts,anchor=anchor))
     c['net_rr']=c['net_rr_estimate']=rr-cost_r(c,tp,partial=False)
+    geometry.note(now,event,order,'NOMINATION',target_source)
+    if experiment:
+        pivot,known_at=level_sources[selected_level]
+        geometry.target_proof(now,event,order,target_source,pivot,known_at,tp)
     return [c]
 
 
@@ -177,7 +212,7 @@ def nominate(base,series,now,consumed,spec):
         for slot in book.get('_v167_slots',()):
             if book.get(slot+'_active'):
                 return []
-        rows = [c for c in detect(base,series,now,consumed,spec) if not cooling(book,c,now)]
+        rows = [c for c in detect(base,series,now,consumed,spec,geometry_research=geometry.enabled()) if not cooling(book,c,now)]
         for c in rows:
             scope['issued'][c['signal_id']] = (now,identity(c))
             scope['counts'][c['order_type']] += 1
@@ -214,8 +249,15 @@ def reversal(c,verdict,now):
     # A counter-H1 sweep is the thesis. Require a turn on M15 for immediate
     # execution, and reject adverse residual momentum on either order type.
     side = c['side']
-    return (verified(c,now) and verdict.get('status')=='OBSERVED'
-            and verdict.get('h1_side')==-side and verdict.get('relative_conflict') is False
+    if not verified(c,now) or verdict.get('status')!='OBSERVED':
+        geometry.note(now,c.get('signal_event_key'),c.get('order_type','UNKNOWN'),
+                      'H1','VERDICT_OR_IDENTITY_UNKNOWN')
+        return False
+    h1 = verdict.get('h1_side')
+    reason = ('OPPOSITE_PASS' if h1 == -side else 'SAME_SIDE_BLOCK'
+              if h1 == side else 'NEUTRAL_BLOCK' if h1 == 0 else 'UNKNOWN_BLOCK')
+    geometry.note(now,c.get('signal_event_key'),c.get('order_type','UNKNOWN'),'H1',reason)
+    return (h1==-side and verdict.get('relative_conflict') is False
             and (c['order_type']=='LIMIT' or verdict.get('m15_side') in (0,side)))
 
 
