@@ -1202,4 +1202,81 @@ class OpposingZoneNativeProof(unittest.TestCase):
         forged[h.DIGEST]=h._digest(forged[h.PROOF])
         self.assertFalse(h.historical_verified(forged,now,opposing_zone=True))
 
+class EarliestCompleteWindow(unittest.TestCase):
+    def fixture(self,n,side=1, *, stop_first=False):
+        base,_,_,_=PricePath().fixture()
+        start=3600000*500000
+        m=[[start+i*h.M15,98+i*.02,98+i*.02+.30,98+i*.02-.30,98+i*.02] for i in range(n)]
+        # This is the only historical favorable high in the earliest complete
+        # 16-bar future (indices 15..30). Other windows time out.
+        m[20][2]=102.
+        if stop_first:m[20][3]=96.
+        signal=start+n*h.M15+1;now=signal+200
+        end=signal//h.H1*h.H1
+        hours=[[end-(16-i)*h.H1,99.+i*.1,99.+i*.1+.6,99.+i*.1-.6,99.+i*.1] for i in range(16)]
+        c=deepcopy(base)
+        if side==-1:
+            mirror=lambda x:[x[0],200-x[1],200-x[3],200-x[2],200-x[4]]
+            m=list(map(mirror,m));hours=list(map(mirror,hours))
+            c.update(side=-1,stop=101.,tp=98.)
+        c.update(signal_known_ts=signal,**{h.SOURCE:dict(step=h.M15,center_ts=m[20][0],
+            native_level=c['tp'],distance=2.,confirmed_ms=m[22][0]),h.READY:signal+100})
+        c['primary_target_frozen']=[c[k] for k in h.FIELDS]
+        return c,m,hours,now
+
+    def test_edge_omission_and_exact_new_oldest_tp_first_both_sides(self):
+        for n in (31,47,63,79,95,111,127,143):
+            for side in (1,-1):
+                with self.subTest(n=n,side=side):
+                    c,m,hr,now=self.fixture(n,side)
+                    notes=[]
+                    self.assertIsNone(h.verify_alt_horizon(c,m,hr,now,_diagnostic=notes.append))
+                    self.assertEqual(notes,['ATR_HISTORY_UNKNOWN' if n==31 else 'NO_TP_FIRST'])
+                    proof=h.verify_alt_horizon(c,m,hr,now,research_earliest_complete=True)
+                    self.assertIsNotNone(proof)
+                    self.assertEqual(proof['version'],h.EARLIEST_EDGE_RESEARCH_VERSION)
+                    self.assertEqual(proof['status'],'RESEARCH_EDGE_PRICE_PATH_ONLY')
+                    self.assertEqual(proof['paths'][-1],[m[14][0]+h.M15,m[30][0]+h.M15,m[20][0]+h.M15,'TP'])
+                    self.assertEqual(sum(x[-1]=='TP' for x in proof['paths']),1)
+
+    def test_default_full_frame_unchanged_and_no_native_proof_upgrade(self):
+        c,m,hr,now=self.fixture(145)
+        legacy=h.verify_alt_horizon(c,m,hr,now)
+        self.assertIsNotNone(legacy)
+        research=h.verify_alt_horizon(c,m,hr,now,research_earliest_complete=True)
+        self.assertEqual({k:v for k,v in legacy.items() if k not in ('version','status')},
+                         {k:v for k,v in research.items() if k not in ('version','status')})
+        self.assertEqual(h.verify_alt_horizon(c,m,hr,now,research_earliest_complete=1),legacy)
+        with h.cycle(now,[{'symbol':c['symbol'],h.READY:c[h.READY]}],True):
+            h.issue(c,m,hr,now,c[h.SOURCE])
+            self.assertTrue(h.live_verified(c));self.assertEqual(c[h.PROOF],legacy)
+            forged={**c,h.PROOF:research,h.DIGEST:h._digest(research)}
+            self.assertFalse(h.live_verified(forged))
+            self.assertFalse(h.historical_verified(forged,now))
+        self.assertTrue(h.historical_verified(c,now))
+
+    def test_stop_wins_same_bar_and_future_prefix_invariance(self):
+        for side in (1,-1):
+            c,m,hr,now=self.fixture(47,side,stop_first=True)
+            notes=[]
+            self.assertIsNone(h.verify_alt_horizon(c,m,hr,now,research_earliest_complete=True,_diagnostic=notes.append))
+            self.assertEqual(notes,['NO_TP_FIRST'])
+            c,m,hr,now=self.fixture(47,side)
+            proof=h.verify_alt_horizon(c,m,hr,now,research_earliest_complete=True)
+            future=m+[[m[-1][0]+h.M15,100.,10000.,.001,100.]]
+            self.assertEqual(h.verify_alt_horizon(c,future,hr,now,research_earliest_complete=True),proof)
+
+    def test_research_edge_cannot_enter_live_registry_or_historical_replay(self):
+        c,m,hr,now=self.fixture(47)
+        # The repaired research window can be tested without any native issue path.
+        proof=h.verify_alt_horizon(c,m,hr,now,research_earliest_complete=True)
+        forged={**c,h.PROOF:proof,h.DIGEST:h._digest(proof)}
+        with h.cycle(now,[{'symbol':c['symbol'],h.READY:c[h.READY]}],True):
+            h.issue(c,m,hr,now,c[h.SOURCE])
+            self.assertNotIn(h.PROOF,c)
+            self.assertEqual(h.diagnostic_status(c,now),'NO_TP_FIRST')
+            self.assertFalse(h.live_verified(forged))
+            self.assertFalse(h.historical_verified(forged,now))
+
+
 if __name__=='__main__':unittest.main()
