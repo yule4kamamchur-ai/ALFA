@@ -2,32 +2,182 @@
 from copy import deepcopy
 import json
 import logging
+from math import isfinite
+
+MODEL = 'ATLAS_INTRADAY_RECLAIM_1'
+KINDS = ('MARKET', 'LIMIT')
+METRICS = ('orders', 'filled', 'unfilled', 'closed', 'wins', 'fill_pct',
+           'win_pct', 'net_usdt', 'net_r', 'profit_factor',
+           'avg_win_usdt', 'avg_loss_usdt', 'realized_mdd_usdt')
+SYMBOLS = frozenset(('SOL_USDT','LINK_USDT','LTC_USDT','APT_USDT',
+                     'ORDI_USDT','SUI_USDT','NEAR_USDT'))
 
 
-def report(book,start):
-    def rows(suffix):
-        for slot in book.get('_v167_slots',()):
-            items=book.get(slot+suffix)
-            for x in ([items] if suffix=='_active' else items or []):
-                if x and (x.get('placed_ts') or x.get('opened_ts') or 0)>=start:
-                    yield x
-    result={}
-    for kind in ('MARKET','LIMIT'):
-        closed=[h for h in rows('_history') if h.get('route')==kind]
-        active=[a for a in rows('_active') if a.get('order_type')==kind]
-        misses=sum(1 for _ in rows('_unfilled')) if kind=='LIMIT' else 0
-        filled=len(closed)+sum(a.get('phase')=='OPEN' for a in active)
-        orders=len(closed)+len(active)+misses
-        vals=[h['net_usd'] for h in closed]
-        wins=sum(v>0 for v in vals)
-        loss=-sum(v for v in vals if v<0)
-        result[kind]=dict(orders=orders,filled=filled,unfilled=misses,closed=len(vals),wins=wins,
-            fill_pct=round(100*filled/orders,2) if orders else None,
-            win_pct=round(100*wins/len(vals),2) if vals else None,
-            net_usdt=round(sum(vals),4),net_r=round(sum(h['net_r'] for h in closed),4),
-            profit_factor=round(sum(v for v in vals if v>0)/loss,3) if loss else None)
-    return result
+def _number(value):
+    return type(value) in (int,float) and isfinite(value)
 
+
+def _clock(value):
+    return type(value) is int and value > 0
+
+
+def _unknown():
+    return dict(status='UNKNOWN', **dict.fromkeys(METRICS))
+
+
+def _metrics(records):
+    vals = [x for x in records if x[0] == 'CLOSED']
+    wins = [x[2] for x in vals if x[2] > 0]
+    losses = [x[2] for x in vals if x[2] < 0]
+    closed = len(vals)
+    orders = len(records)
+    filled = sum(x[0] in ('OPEN','CLOSED') for x in records)
+    unfilled = sum(x[0] == 'UNFILLED' for x in records)
+    # Bundle simultaneous closes. A fabricated order between equal clocks
+    # must not produce a false equity excursion. This is realized, not MTM.
+    batches = {}
+    for _, ts, net, _ in vals:
+        batches[ts] = batches.get(ts, 0.) + net
+    cumulative = peak = drawdown = 0.
+    for ts in sorted(batches):
+        cumulative += batches[ts]
+        peak = max(peak, cumulative)
+        drawdown = max(drawdown, peak - cumulative)
+    return dict(status='OBSERVED_RETAINED',orders=orders,filled=filled,
+                unfilled=unfilled,closed=closed,wins=len(wins),
+                fill_pct=round(100*filled/orders,2) if orders else None,
+                win_pct=round(100*len(wins)/closed,2) if closed else None,
+                net_usdt=round(sum(x[2] for x in vals),4),
+                net_r=round(sum(x[3] for x in vals),4) if all(_number(x[3]) for x in vals) else None,
+                profit_factor=round(sum(wins)/-sum(losses),3) if losses else None,
+                avg_win_usdt=round(sum(wins)/len(wins),4) if wins else None,
+                avg_loss_usdt=round(sum(losses)/len(losses),4) if losses else None,
+                realized_mdd_usdt=round(drawdown,4) if closed else None)
+
+
+
+def _active_clock(row, placed, asof):
+    if placed <= asof:
+        return asof
+    # The published scanner generation is nominal t0; an accepted JIT order
+    # can be created at t1 in that same native transaction. Do not rewrite t1
+    # to t0 or accept an arbitrary future timestamp without its exact receipt.
+    proof = row.get('primary_depth_admission') or {}
+    if not isinstance(proof,dict):
+        return asof
+    source,receive,checked = (proof.get(k) for k in ('source_ts','receive_ts','checked_ms'))
+    if (proof.get('status') == 'PASS' and proof.get('source_kind') == 'REST_SYSTEM_JIT'
+            and proof.get('nominal_ms') == asof and proof.get('jit_decision_ms') == placed
+            and all(_clock(v) for v in (source,receive,checked))
+            and 0 < source <= receive <= placed <= checked
+            and asof <= receive and asof//60000 == checked//60000
+            and checked-source == proof.get('age_ms') <= 2000):
+        return checked
+    return asof
+
+
+def report(book, start, asof, *, adaptive):
+    """Retained placements from one book; no account or trade state writes.
+
+    The native active/terminal trade id is the original signal id. A placement
+    timestamp scopes it to a distinct admission. Missing identity, inconsistent
+    type/clock/model or conflicting records fail closed instead of double-count.
+    A pre-switch placement is excluded even when it closes after the switch.
+    """
+    groups = {kind: {} for kind in KINDS}
+    invalid = set()
+    owners = {}
+    def reject(kind):
+        invalid.update((kind,) if kind in KINDS else KINDS)
+    if not (_clock(start) and _clock(asof) and start <= asof
+            and isinstance(book.get('_v167_slots'), (list,tuple))):
+        return {k:_unknown() for k in KINDS}
+    for slot in sorted(set(book['_v167_slots'])):
+        for suffix in ('_history','_active','_unfilled'):
+            source = book.get(slot+suffix)
+            if suffix == '_active':
+                source = [source] if source else []
+            elif source is None:
+                source = []
+            if not isinstance(source, (list,tuple)):
+                reject(None)
+                continue
+            for row in source:
+                if not isinstance(row,dict):
+                    reject(None)
+                    continue
+                kind = row.get('route' if suffix == '_history' else 'order_type')
+                placed = row.get('placed_ts')
+                if not _clock(placed) and kind == 'MARKET':
+                    placed = row.get('opened_ts')
+                if _clock(placed) and placed < start:
+                    continue
+                # A definitely pre-window terminal/open clock also proves
+                # exclusion, even when an older retained row lacks placed_ts.
+                if not _clock(placed) and any(_clock(row.get(k)) and row[k] < start
+                                              for k in ('opened_ts','closed_ts','ts')):
+                    continue
+                row_asof = (_active_clock(row,placed,asof) if suffix == '_active' and _clock(placed) else asof)
+                if kind not in KINDS or not _clock(placed) or placed > row_asof:
+                    reject(kind)
+                    continue
+                symbol, side = row.get('symbol'), row.get('side')
+                signal, trade = row.get('signal_id'), row.get('trade_id')
+                ident = trade or signal
+                if (symbol not in SYMBOLS or type(side) is not int or side not in (-1,1)
+                        or not isinstance(ident,str) or not ident
+                        or signal and trade and signal != trade):
+                    reject(kind)
+                    continue
+                entry = row.get('v171_entry') or {}
+                marked = isinstance(entry,dict) and entry.get('kind') == MODEL
+                encoded = ident.startswith(f'{symbol}:{side}:{MODEL}:')
+                if adaptive != (marked or encoded):
+                    reject(kind)
+                    continue
+                key = (symbol,side,ident,placed)
+                if suffix == '_history':
+                    close = row.get('closed_ts')
+                    opened = row.get('opened_ts')
+                    net, net_r = row.get('net_usd'),row.get('net_r')
+                    if (not _clock(close) or not _clock(opened) or
+                            not placed <= opened <= close <= asof or not _number(net)):
+                        reject(kind)
+                        continue
+                    record = ('CLOSED',close,net,net_r if _number(net_r) else None)
+                elif suffix == '_unfilled':
+                    stamp = row.get('ts')
+                    if kind != 'LIMIT' or not _clock(stamp) or not placed <= stamp <= asof:
+                        reject(kind)
+                        continue
+                    record = ('UNFILLED',stamp,None,None)
+                else:
+                    phase = row.get('phase')
+                    opened = row.get('opened_ts')
+                    if (phase == 'OPEN' and _clock(opened) and placed <= opened <= row_asof):
+                        record = ('OPEN',opened,None,None)
+                    elif phase == 'PENDING_LIMIT' and kind == 'LIMIT' and opened is None:
+                        record = ('PENDING_LIMIT',placed,None,None)
+                    else:
+                        reject(kind)
+                        continue
+                if key in owners and owners[key] != kind:
+                    reject(owners[key]); reject(kind)
+                    continue
+                owners[key] = kind
+                if key in groups[kind] and groups[kind][key] != record:
+                    reject(kind)
+                    continue
+                groups[kind][key] = record
+    return {kind:_unknown() if kind in invalid else _metrics(list(groups[kind].values()))
+            for kind in KINDS}
+
+
+def _retention_limited(book,start):
+    return (book.get('archived_last_closed_ts',0) >= start
+            or any(len(book.get(slot+s) or []) >= cap
+                   for slot in book.get('_v167_slots',())
+                   for s,cap in (('_history',180),('_unfilled',240))))
 
 def compare(root,sc,state,inputs,flow,book,summary):
     import mexc_profit_v168 as engine
@@ -54,7 +204,11 @@ def compare(root,sc,state,inputs,flow,book,summary):
         snapshot=dict(start=start,last=now,shadow=b,cycles=old.get('cycles',0)+1)
         output=dict(status='PAIRED',since_ms=start,asof_ms=now,paired_cycles=snapshot['cycles'],
                     window='RETAINED_SINCE_SWITCH',shadow_policy='A',same_feed=True,
-                    adaptive_paper=report(book,start),legacy_shadow=report(b,start))
+                    stats_version=2,drawdown_basis='REALIZED_CLOSED_TIMESTAMP_BATCH',
+                    adaptive_paper_retention_limited=_retention_limited(book,start),
+                    legacy_shadow_retention_limited=_retention_limited(b,start),
+                    adaptive_paper=report(book,start,now,adaptive=True),
+                    legacy_shadow=report(b,start,now,adaptive=False))
         json.dumps((snapshot,output),allow_nan=False)
         root[key]=snapshot
         summary['strategy_comparison']=output

@@ -182,14 +182,76 @@ class Pilot(unittest.TestCase):
 class Comparison(unittest.TestCase):
     def test_same_feed(self):
         import atlas_comparison as compare
-        book={'_v167_slots':['x'],'x_history':[dict(route='MARKET',placed_ts=10,closed_ts=12,net_usd=2.,net_r=.5),
-              dict(route='LIMIT',placed_ts=10,closed_ts=13,net_usd=-1.,net_r=-.25)]}
-        book['x_unfilled']=[dict(placed_ts=11)]
-        stats=compare.report(book,10)
+        def row(i,kind,net,closed,**kw):
+            return dict(symbol='SUI_USDT',side=1,trade_id=f't{i}',route=kind,
+                        placed_ts=10,opened_ts=11,closed_ts=closed,net_usd=net,net_r=net/4,**kw)
+        win=row(1,'MARKET',2.,12)
+        book={'_v167_slots':['x','y'],'x_history':[win,row(2,'LIMIT',-1.,13)],
+              'y_history':[dict(win)],'x_unfilled':[dict(symbol='SUI_USDT',side=1,
+                    signal_id='miss',order_type='LIMIT',placed_ts=11,ts=14)]}
+        stats=compare.report(book,10,15,adaptive=False)
+        self.assertEqual(stats['MARKET']['orders'],1)
         self.assertEqual(stats['MARKET']['win_pct'],100.)
+        self.assertEqual(stats['MARKET']['avg_win_usdt'],2.)
+        self.assertIsNone(stats['MARKET']['avg_loss_usdt'])
         self.assertEqual(stats['LIMIT']['fill_pct'],50.)
         self.assertEqual(stats['LIMIT']['net_usdt'],-1.)
-        self.assertIsNone(compare.report(book,20)['LIMIT']['win_pct'])
+        self.assertEqual(stats['LIMIT']['avg_loss_usdt'],-1.)
+        self.assertEqual(stats['LIMIT']['realized_mdd_usdt'],1.)
+        self.assertIsNone(compare.report(book,20,30,adaptive=False)['LIMIT']['win_pct'])
+        book['y_history'][0]['net_usd']=3.
+        self.assertEqual(compare.report(book,10,15,adaptive=False)['MARKET']['status'],'UNKNOWN')
+
+    def test_cohort_provenance_and_nulls(self):
+        import atlas_comparison as compare
+        base=dict(symbol='SUI_USDT',side=-1,placed_ts=10,opened_ts=11,
+                  closed_ts=12,net_usd=-1.75,net_r=-.3,route='LIMIT')
+        old=dict(base,trade_id='old',placed_ts=5,opened_ts=6)
+        new_id=f'SUI_USDT:-1:{pilot.MODEL}:7'
+        adaptive=dict(base,trade_id=new_id)
+        book={'_v167_slots':['x'],'x_history':[old,adaptive]}
+        s=compare.report(book,10,16,adaptive=True)
+        self.assertEqual(s['LIMIT']['closed'],1)
+        self.assertEqual(s['LIMIT']['net_usdt'],-1.75)
+        self.assertEqual(s['MARKET']['orders'],0)
+        self.assertIsNone(s['MARKET']['realized_mdd_usdt'])
+        self.assertEqual(compare.report(book,10,16,adaptive=False)['LIMIT']['status'],'UNKNOWN')
+        del adaptive['trade_id']
+        self.assertIsNone(compare.report(book,10,16,adaptive=True)['LIMIT']['orders'])
+
+    def test_realized_timestamp_batches_and_lifecycle(self):
+        import atlas_comparison as compare
+        def closed(i, net, t):
+            return dict(symbol='SUI_USDT',side=1,trade_id=f't{i}',route='LIMIT',
+                        placed_ts=10,opened_ts=11,closed_ts=t,net_usd=net,net_r=net)
+        rows=[closed(3,-4,14),closed(1,5,12),closed(2,-3,13),closed(4,2,14)]
+        pending=dict(symbol='NEAR_USDT',side=-1,signal_id='p',phase='PENDING_LIMIT',
+                     order_type='LIMIT',placed_ts=15,opened_ts=None)
+        active=dict(symbol='LTC_USDT',side=1,signal_id='a',phase='OPEN',
+                    order_type='MARKET',placed_ts=15,opened_ts=15)
+        book={'_v167_slots':['x','y'],'x_history':rows,'x_active':pending,'y_active':active}
+        s=compare.report(book,10,16,adaptive=False)
+        self.assertEqual(s['LIMIT']['orders'],5)
+        self.assertEqual(s['LIMIT']['filled'],4)
+        self.assertEqual(s['LIMIT']['realized_mdd_usdt'],5.)
+        self.assertEqual(s['LIMIT']['profit_factor'],1.)
+        self.assertEqual(s['MARKET']['filled'],1)
+        self.assertEqual(s['MARKET']['closed'],0)
+        book['y_unfilled']=[dict(pending,ts=16)]
+        self.assertEqual(compare.report(book,10,16,adaptive=False)['LIMIT']['status'],'UNKNOWN')
+
+    def test_exact_active_jit_clock(self):
+        import atlas_comparison as compare
+        asof=60000
+        row=dict(symbol='SUI_USDT',side=1,signal_id=f'SUI_USDT:1:{pilot.MODEL}:8',
+                 phase='PENDING_LIMIT',order_type='LIMIT',placed_ts=asof+500,
+                 opened_ts=None,primary_depth_admission=dict(status='PASS',
+                    source_kind='REST_SYSTEM_JIT',nominal_ms=asof,jit_decision_ms=asof+500,
+                    source_ts=asof+250,receive_ts=asof+400,checked_ms=asof+600,age_ms=350))
+        book={'_v167_slots':['x'],'x_active':row}
+        self.assertEqual(compare.report(book,asof,asof,adaptive=True)['LIMIT']['orders'],1)
+        row['primary_depth_admission']['age_ms']+=1
+        self.assertEqual(compare.report(book,asof,asof,adaptive=True)['LIMIT']['status'],'UNKNOWN')
 
     def test_legacy_excluded_even_if_trend_disabled(self):
         import alfa_alt_trend_pilot as rule
