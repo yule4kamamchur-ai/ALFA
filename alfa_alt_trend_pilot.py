@@ -1,6 +1,6 @@
 """Owner-authorized ALFA PAPER pilot: extra veto on new admissions only.
 
-Use the unmodified frozen joint V1 rule, not a new optimization. Missing or
+Keep joint V1 for ordinary entries. Scoped intraday reversals use H1/M15. Missing or
 inconsistent observation is not approval. No change to primary sizing,
 lifecycle, ranking, risk, existing pending reservations, or shadow baseline.
 """
@@ -35,7 +35,10 @@ def filter_pool(candidates,frames,now,*,active):
             fresh=trend_verdict(frames.get(sym),c.get('side'),ctx,now)
             # Validate frozen placement-time verdict against current cycle.
             if fresh.get('status')=='OBSERVED' and fresh==frozen:
-                if fresh.get('joint_retest')=='PASS':reason=None
+                import atlas_intraday as pilot
+                if pilot.marked(c):
+                    reason=None if pilot.reversal(c,fresh,now) else CONFLICT
+                elif fresh.get('joint_retest')=='PASS':reason=None
                 elif fresh.get('joint_retest')=='SKIP':reason=CONFLICT
         except Exception:
             pass
@@ -51,6 +54,10 @@ def filter_pool(candidates,frames,now,*,active):
 def annotate_pass(c,now):
     """Only a PASS tag, not a fill. Actual PAPER history persists this
     additive context via the existing position/closure audit fields."""
+    import atlas_intraday as pilot
+    if pilot.marked(c):
+        c['v178_context']={**c['v178_context'],'intraday_filter':pilot.MODEL}
+        return
     c['v178_context']={**c['v178_context'],MARKER:
                        dict(version=VERSION,status='PASSED_ADMISSION_FILTER',decision_ts=now)}
 

@@ -221,6 +221,12 @@ def displaced(c,series,zones,now,*,reachability_research=None,_confirmed_continu
     must be beyond a confirmed, unbroken swing in the requested 1.2--3.0% band.
     No invented H1 anchor or widening just to meet a dollar risk target.
     """
+    import atlas_intraday as pilot
+    if pilot.marked(c):
+        if (c['order_type']=='LIMIT' and pilot.verified(c,now)
+                and reachability_research is None and _confirmed_continuation_retest_token is None):
+            return [dict(c,v1684_entry_optimizer=True)],pilot.MODEL
+        return [],'INTRADAY_NO_DISPLACEMENT'
     if _confirmed_continuation_retest_token is not None and reachability_research is not None:
         raise ValueError('Separate continuation proposal; do not alter reachability B epoch')
     if reachability_research is not None:
@@ -301,6 +307,11 @@ def market_variant_reason(c,series,now):
     """Return (variant_or_None, reason_code) for passive MARKET diagnostics.
     Identical decision logic to market_variant(); never alters eligibility.
     """
+    import atlas_intraday as pilot
+    if pilot.marked(c):
+        if c['order_type']=='MARKET' and pilot.verified(c,now):
+            return dict(c,v1684_entry_optimizer=True),'OK'
+        return None,'INTRADAY_NO_MARKET_CONVERSION'
     if c.get('order_type')!='MARKET' or c.get('status')!='READY' or c.get('rejection_codes'):
         return None,'V171_MKT_NOT_MARKET_OR_NOT_READY'
     try:
@@ -585,6 +596,10 @@ def admission(c,z,history,now,htf=None,local=None,*,evidence_cache=None,btc_pres
     if expansion:score+=1.
     if probation:score-=(.75 if rehabilitated else 1.0)
     if regime=='FLAT' and not is_sweep:score-=.5
+    import atlas_intraday as pilot
+    if reason is None and pilot.marked(c) and (not pilot.verified(c,now)
+            or c.get('primary_target_origin')!='NATIVE_DETECTOR'):
+        reason='INTRADAY_TARGET_CHANGED'
     eligible=reason is None
     return {'eligible':eligible,'status':reason or ('V180_OPTIMIZED_PROBATION' if validated_challenger else 'V176_MODERATE_ALPHA_MARKET' if (moderate_market_ok and not preferred and not nonpref_market_proven) else ('V171_REHABILITATED_PROBATION' if rehabilitated else ('V171_PROBATION_STRICT' if probation else 'V1711_ASSET_DNA_PAPER'))),'v171_route_health':health,'v1711_regime':regime,'v1711_local_expansion':expansion,'expected_r':0.,'expected_usd':0.,'p_fill':1.,'p_target':None,'v171_rank':score,'v171_evidence':ev,'v171_preferred':preferred,'net_tp_usd':z['v168_net_tp_usd'],'planned_loss_usd':z['portfolio_reserved_risk_usd'],'validated':False,'n':ev['exact_n'],'effective_n':ev['exact_effective_n']}
 

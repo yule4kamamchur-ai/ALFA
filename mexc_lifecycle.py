@@ -44,6 +44,8 @@ def _advance_v1712(active, item, now, *, round_price, legacy_cursor=0):
     tp = float(active['tp'])
     stop = float(active['stop'])
     tick = float(item.get('tick') or active.get('tick') or .001)
+    from atlas_intraday import marked, deadline
+    intraday = marked(active)
     runner=bool(active.get('v171_runner'))
     if runner:
         from mexc_asset_dna_v171 import trend_series, protect as runner_protect
@@ -146,7 +148,7 @@ def _advance_v1712(active, item, now, *, round_price, legacy_cursor=0):
             if tp_hit and not runner and quality == 'OBSERVED_M1':
                 active['ambiguous_ohlc'] = True
             return ('BE_STOP' if active.get('be_armed') else 'STOP', min(o, stop) if side == 1 else max(o, stop))
-        if tp_hit and not runner:
+        if tp_hit and (not runner or intraday):
             return ('TAKE_PROFIT', tp)
         return None
 
@@ -318,12 +320,18 @@ def _advance_v1712(active, item, now, *, round_price, legacy_cursor=0):
                 if quote_ts>known and quality=='OBSERVED_M1':quality='QUOTE_EXIT_UNOBSERVED_INTRABAR'
                 retention.update(exit_pending=False,exit_quote_ts=quote_ts)
                 return finish('V1713_IMPULSE_EXHAUSTED',quote,quote_ts)
-        if not runner and side * (quote - tp) >= 0:
+        if (not runner or intraday) and side * (quote - tp) >= 0:
             if quote_ts > cursor and quality == 'OBSERVED_M1':
                 quality = 'QUOTE_EXIT_UNOBSERVED_INTRABAR'
             if active.get('idea_review_enabled') and tp1_enabled and not active.get('tp1_hit') and tp1_price is not None and side*(tp-tp1_price)>0:
                 _trigger_tp1(quote_ts)
             return finish('TAKE_PROFIT', tp, quote_ts)
+        cutoff = deadline(start) if intraday else active.get('atlas_session_end_ms')
+        if (type(cutoff) is int and cutoff>0 and quote_ts >= cutoff and item.get('quote_valid') is True
+                and item.get('quote_ts') == quote_ts and 0 < float(item.get('bid') or 0)
+                <= float(item.get('ask') or 0) < math.inf):
+            cursor = quote_ts
+            return finish('INTRADAY_EXIT',quote,quote_ts)
         if tp1_enabled and not active.get('tp1_hit') and tp1_price is not None:
             if side * (quote - tp1_price) >= 0:
                 _trigger_tp1(quote_ts)

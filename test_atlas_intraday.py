@@ -1,0 +1,167 @@
+import unittest
+from unittest.mock import patch
+import atlas_intraday as pilot
+import mexc_multi_scanner as sc
+import mexc_lifecycle as life
+import mexc_asset_dna_v171 as dna
+import mexc_smc_v1686 as smc
+
+NOW=1798106400000//900000*900000
+
+def fixture(side=1, distance=.1):
+    def bar(ts, o,h,l,c):
+        return sc.Bar(ts, o,h,l,c,100) if side==1 else sc.Bar(ts,200-o,200-l,200-h,200-c,100)
+    f=[bar(NOW-(72-i)*300000,100.3,100.4,100,100.1) for i in range(72)]
+    f[-20]=bar(f[-20].ts,100.2,102.6,100,100.1)
+    m=[bar(NOW-(30-i)*60000,100.1,100.15,100.02,100.05) for i in range(30)]
+    m[-3]=bar(m[-3].ts,100.05,100.08,99.8,99.95)
+    m[-2]=bar(m[-2].ts,99.95,100.04,99.89,100.01)
+    m[-1]=bar(m[-1].ts,100.01,100.26,100,100.20)
+    f[-1]=bar(f[-1].ts,100.1,100.26,99.8,100.2)
+    quote=100+side*distance
+    b=dict(symbol='SUI_USDT',tick=.01,bid=round(quote-(.01 if side==1 else 0),2),
+           ask=round(quote+(.01 if side==-1 else 0),2),quote_ts=NOW,contract_spec={'maxLeverage':10},
+           quote_valid=True,analysis_fresh=True,trend_tick_valid=True)
+    return b,(m,f,[],[],[])
+
+class Pilot(unittest.TestCase):
+    def test_both_directions_and_routes(self):
+        for side in (1,-1):
+            for distance,order in ((.10,'MARKET'),(.25,'LIMIT')):
+                base,series=fixture(side,distance)
+                rows=pilot.detect(base,series,NOW,{},sc.instrument_spec('SUI_USDT'))
+                self.assertEqual(len(rows),1)
+                x=rows[0]
+                self.assertEqual((x['order_type'],x['side']),(order,side))
+                self.assertGreaterEqual(x['rr'],2)
+                self.assertFalse(x['tp1_enabled'])
+                self.assertEqual(x['tp'],102.6 if side==1 else 97.4)
+                self.assertEqual(x['entry'],100 if order=='LIMIT' else base['ask' if side==1 else 'bid'])
+
+    def test_full_exit(self):
+        a=dict(entry=100.,stop=99.,tp=102.,risk=1.,side=1,phase='OPEN',opened_ts=NOW,
+               v171_runner=True,v171_entry={'kind':pilot.MODEL},processed_until_ts=NOW)
+        data=dict(bid=102.,ask=102.01,quote_valid=True,quote_ts=NOW+1000,candles_1m=[])
+        res=life.advance(a,data,NOW+1000,round_price=sc.round_price)
+        self.assertEqual(res['reason'],'TAKE_PROFIT')
+        self.assertFalse(a.get('tp1_hit'))
+
+    def test_native_paper(self):
+        import os
+        import alfa_runtime as runtime
+        import test_alfa_runtime as stock
+        import test_atlas_jit_depth_off as helpers
+        import mexc_profit_v168 as engine
+        for distance,order in ((.10,'MARKET'),(.25,'LIMIT')):
+            with patch.dict(os.environ),patch('time.time',return_value=NOW/1000),patch('time.time_ns',return_value=(NOW+100)*1000000):
+                runtime._paper_environment()
+                os.environ.update(ALFA_PAPER_CAT_A_GUARDS='true',BZU_V171_ASSET_DNA='true',
+                    ALFA_CAT_A_MIN_NET_RR='disabled',ALFA_CAT_A_RELATIVE_OPPOSED='false',
+                    ALFA_ATLAS_NATIVE_ALLOWED='true',GITHUB_REPOSITORY='yule4kamamchur-ai/ALFA',
+                    GITHUB_REF='refs/heads/main',GITHUB_REF_PROTECTED='true',GITHUB_RUN_ATTEMPT='1')
+                state=sc.run_scan(fetcher=stock.fixture,now_ms=NOW,memory={},apply_locks=False,primary_profit=True)
+                sym='SUI_USDT'
+                row=next(r for r in state['instruments'] if r['symbol']==sym)
+                inputs=state.pop('_v164_inputs')
+                base,series=fixture(1,distance)
+                row.update(base,price=base['ask'],_primary_alt_inputs_ready_ms=NOW-30)
+                fx=stock.TwoRiskSlotsTests(methodName='runTest')
+                fx.NOW=NOW
+                fx.setUp()
+                try:
+                    witness=fx.candidate(sym)
+                    witness.update(entry=base['ask'])
+                    fx.liquidation_fixture(witness)
+                finally:
+                    fx.doCleanups()
+                row.update({k:witness[k] for k in ('contract_spec','liquidation_metadata','liquidation_mark')})
+                row['liquidation_mark'].update(bid=base['bid'],ask=base['ask'])
+                def bars(step):
+                    return [sc.Bar(NOW//step*step-(80-i)*step,95+i*.06,95.3+i*.06,94.9+i*.06,95.2+i*.06,100.) for i in range(80)]
+                m15=bars(900000)
+                for i in range(60,68):
+                    m15[i]=sc.Bar(m15[i].ts,102.,102.3,101.9,102.1,100.)
+                series=(*series[:2],m15,bars(3600000),bars(14400000))
+                for k,tf,data in zip(('candles_1m','candles_5m','candles_15m','_trend_h1','_trend_h4'),('Min1','Min5','Min15','Min60','Hour4'),series):
+                    row[k]=helpers.NativeUpdateTests.bars(data)
+                    row.setdefault('_potential_series',{})[tf]=row[k]
+                state['instruments']=[row]
+                row['v178_relative']={'asof':NOW//900000*900000,'z30':.3,'z60':.4,'z240':.6,'turn':.1}
+                row['relative_alpha']={'available':True,'label':'LEADER'}
+                state['health'].update(source='GITHUB_ACTIONS',microstructure_schedule='DEPTH_LAST')
+                state['btc_macro']={'state':'BULLISH','pressure':{'level':1,'pressure_side':1,'z_15m':1.2,'asof_ts':NOW}}
+                inputs[sym].update(tick=.01,price=base['ask'],_alpha_candidates=[])
+                flow={sym:helpers.NativeUpdateTests.old(NOW,base['bid'],base['ask'])}
+                def fetch(url,*,timeout):
+                    return {'data':{'timestamp':NOW+50,'asks':[[round(base['ask']+i*.01,2),10,5] for i in range(10)],
+                        'bids':[[round(base['bid']-i*.01,2),10,5] for i in range(10)]}}
+                book={}
+                out=pilot.run(engine.update,True,sc,book,state,inputs,allow_new=True,flow=flow,jit_depth_fetcher=fetch,opposing_zone=True)
+                self.assertEqual(out['intraday_pilot'][order],1)
+                self.assertTrue(engine.positions(book),out['decision_audit'])
+                a=engine.positions(book)[0]
+                self.assertTrue(pilot.marked(a))
+                self.assertEqual(a['order_type'],order)
+                self.assertFalse(a['tp1_enabled'])
+                self.assertEqual(a['atlas_session_end_ms'],pilot.session_end(NOW))
+                self.assertLessEqual(a['sizing']['portfolio_reserved_risk_usd'],7.5)
+                self.assertGreaterEqual(a['sizing']['v168_net_tp_usd'],10)
+                self.assertLessEqual(a['sizing']['v168_leverage'],10)
+                self.assertIsNone(pilot._SCOPE.get())
+
+    def test_deadline_fresh_only_and_legacy_preserved(self):
+        a=dict(entry=100.,stop=99.,tp=102.,risk=1.,side=1,phase='OPEN',opened_ts=NOW,
+               v171_runner=True,processed_until_ts=NOW)
+        end=pilot.deadline(NOW)
+        self.assertEqual(end-NOW,240*60000)
+        quote=dict(bid=100.1,ask=100.2,quote_valid=True,quote_ts=end,candles_1m=[])
+        self.assertIsNone(life.advance(dict(a),quote,end,round_price=sc.round_price))
+        for mode in (dict(v171_entry={'kind':pilot.MODEL}),dict(atlas_session_end_ms=end)):
+            self.assertIsNone(life.advance(dict(a,**mode),quote,end+60001,round_price=sc.round_price))
+            out=life.advance(dict(a,**mode),quote,end,round_price=sc.round_price)
+            self.assertEqual((out['reason'],out['exit']),('INTRADAY_EXIT',100.1))
+            self.assertEqual(life.advance(dict(a,**mode),dict(quote,bid=98.),end,round_price=sc.round_price)['reason'],'STOP')
+
+    def test_no_lookahead_or_foreign_context(self):
+        b,s=fixture()
+        spec=sc.instrument_spec('SUI_USDT')
+        x=pilot.detect(b,s,NOW,{},spec)[0]
+        self.assertFalse(pilot.verified(x,NOW))
+        self.assertEqual(pilot.nominate(b,s,NOW,{},spec),[])
+        self.assertIsNone(dna.market_variant_reason(x,s,NOW)[0])
+        s[0].append(sc.Bar(NOW,100.,1000.,10.,20.,10.))
+        self.assertEqual([x],pilot.detect(b,s,NOW,{},spec))
+        self.assertEqual([],pilot.detect(b,s,NOW,{x['signal_id']:NOW},spec))
+        self.assertEqual([],pilot.detect(dict(b,quote_ts=NOW-1),s,NOW,{},spec))
+        del s[0][-4]
+        self.assertEqual([],pilot.detect(b,s,NOW,{},spec))
+
+    def test_cooldown_and_direction(self):
+        c=dict(symbol='SUI_USDT',side=1)
+        row=dict(c,placed_ts=NOW)
+        for stream in ('_history','_unfilled'):
+            book={'_v167_slots':['x'],'x'+stream:[row]}
+            self.assertTrue(pilot.cooling(book,c,NOW+21599999))
+            self.assertFalse(pilot.cooling(book,c,NOW+21600000))
+            self.assertFalse(pilot.cooling(book,dict(c,side=-1),NOW+1))
+
+    def test_one_tick_and_stop_first(self):
+        a=dict(entry=100.,stop=99.,tp=102.,risk=1.,side=1,phase='PENDING_LIMIT',placed_ts=NOW,
+               expires_ts=NOW+900000,alpha_limit_strict=True,tick=.01,v171_runner=True,
+               v171_entry={'kind':pilot.MODEL},processed_until_ts=NOW)
+        def step(i,lo,hi):
+            return life.advance(a,dict(quote_valid=False,candles_1m=[
+                dict(t=NOW//1000+60*i,o=100.1,h=hi,l=lo,c=100.1)]),
+                NOW+60000*(i+1),round_price=sc.round_price)
+        self.assertIsNone(step(0,100,100.2))
+        self.assertEqual(a['phase'],'PENDING_LIMIT')
+        self.assertIsNone(step(1,99.99,100.2))
+        self.assertEqual(a['phase'],'OPEN')
+        self.assertEqual(step(2,98.,103.)['reason'],'STOP')
+
+    def test_scope_resets_after_exception(self):
+        def broken(*args,**kwargs):
+            raise ValueError('fixture')
+        with self.assertRaises(ValueError):
+            pilot.run(broken,False,sc,{},dict(updated_ts=NOW))
+        self.assertIsNone(pilot._SCOPE.get())

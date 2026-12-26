@@ -147,6 +147,10 @@ def select(sc,base,series,spec,now,consumed,zones,local=None):
         key=(c['setup'],c['side'])
         if key in seen:continue
         seen.add(key);out.append(c);reasons[c['setup']]='READY'
+    from atlas_intraday import nominate
+    for c in nominate(base,series,now,consumed,spec):
+        out.append(c)
+        reasons[c['setup']]='READY'
     return out,reasons
 
 

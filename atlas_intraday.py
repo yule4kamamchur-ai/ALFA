@@ -1,0 +1,208 @@
+"""Intraday sweep/reclaim pilot. Only the protected primary PAPER scan can nominate."""
+from contextvars import ContextVar
+from datetime import datetime
+from math import isfinite
+from os import getenv
+from zoneinfo import ZoneInfo
+
+from mexc_direction import contiguous, scale, signal_event_key
+from mexc_geometry import directional_round
+from mexc_opportunity import rates, cost_r
+
+MODEL = 'ATLAS_INTRADAY_RECLAIM_1'
+_SCOPE = ContextVar('primary_intraday', default=None)
+MINUTE = 60000
+
+
+def session_end(start):
+    local = datetime.fromtimestamp(start / 1000, ZoneInfo('Europe/Kyiv'))
+    close = local.replace(hour=23, minute=45, second=0, microsecond=0)
+    return int(close.timestamp()*1000)
+
+
+def deadline(start):
+    return min(start + 240*MINUTE,session_end(start))
+
+
+def run(update, ordinary, sc, book, state, *args, **kwargs):
+    import mexc_profit_v168 as engine
+    enabled = (ordinary is True and getenv('ALFA_ATLAS_NATIVE_ALLOWED') == 'true'
+               and getenv('GITHUB_REPOSITORY') == 'yule4kamamchur-ai/ALFA'
+               and getenv('GITHUB_REF') == 'refs/heads/main'
+               and getenv('GITHUB_REF_PROTECTED') == 'true'
+               and getenv('GITHUB_RUN_ATTEMPT') == '1'
+               and (state.get('health') or {}).get('source') == 'GITHUB_ACTIONS'
+               and engine._primary_budget_enabled() and engine.cat_a.guards_enabled()
+               and engine.dna.enabled() and engine.alt_trend_pilot.enabled())
+    scope = {'book':book, 'issued':{}, 'counts':{'MARKET':0,'LIMIT':0,'errors':0}}
+    token = _SCOPE.set(scope if enabled else None)
+    try:
+        if enabled:
+            now = state['updated_ts']
+            end = session_end(now)
+            if end-now <= 30*MINUTE:
+                kwargs['allow_new'] = False
+            previous = {(a.get('symbol'),a.get('placed_ts')) for a in engine.positions(book)}
+        result = update(sc,book,state,*args,**kwargs)
+        if enabled:
+            for a in engine.positions(book):
+                if ((a.get('symbol'),a.get('placed_ts')) not in previous
+                        and (a.get('placed_ts') or 0) >= now):
+                    a['atlas_session_end_ms'] = end
+            result['intraday_pilot'] = {'model':MODEL,'enabled':True,
+                                        'session_end_ms':end,**scope['counts']}
+        return result
+    finally:
+        _SCOPE.reset(token)
+
+
+def _side_edge(b, side):
+    return b.low if side == 1 else b.high
+
+
+def detect(base, series, now, consumed, spec):
+    """Closed M1 stop run through a prior M5 extreme followed by a micro structure break."""
+    m = [b for b in series[0] if b.ts + MINUTE <= now][-30:]
+    f = [b for b in series[1] if b.ts + 5*MINUTE <= now][-72:]
+    if not contiguous(m,MINUTE,15) or not contiguous(f,5*MINUTE,30):
+        return []
+    known = m[-1].ts + MINUTE
+    if (datetime.fromtimestamp(now/1000,ZoneInfo('Europe/Kyiv')).hour < 7
+            or not known <= base['quote_ts'] <= now or now-known >= MINUTE
+            or not 0 <= now-f[-1].ts-5*MINUTE < 5*MINUTE
+            or deadline(now)-now < 30*MINUTE):
+        return []
+    ask,bid,tick = map(float,(base['ask'],base['bid'],base['tick']))
+    if not (0 < bid <= ask and tick > 0 and all(map(isfinite,(ask,bid,tick)))):
+        return []
+    a = scale(f)
+    if a <= 0:
+        return []
+    bar = m[-1]
+    side = 1 if bar.close > bar.open else -1
+    quote = ask if side==1 else bid
+    edge = lambda b: _side_edge(b,side)
+    far = lambda b: _side_edge(b,-side)
+    sweep = min(m[-6:-1], key=lambda b:side*edge(b))
+    prior = [b for b in f if b.ts+5*MINUTE <= sweep.ts][-6:]
+    if len(prior)!=6:
+        return []
+    level = min(map(edge,prior),key=lambda x:side*x)
+    anchor = edge(sweep)
+    shift = max(map(far,m[-3:-1]),key=lambda x:side*x)
+    distance = side*(quote-level)
+    if (side*(level-anchor) < .999*tick or side*(edge(bar)-anchor) <= 0
+            or side*(bar.close-shift) < .499*tick or side*(bar.close-level) <= 0
+            or distance <= 0 or distance > 1.6*a or abs(quote-bar.close) > .55*a
+            or side*(bar.close-bar.open) < .15*scale(m[:-1])):
+        return []
+    # Tight reclaim: trade the actual spread. Extended reclaim: rest at the swept edge.
+    limit = distance > max(.48*a,2*tick)
+    order = 'LIMIT' if limit else 'MARKET'
+    e = directional_round(level if limit else quote,tick,-side if limit else side)
+    if limit:
+        recent = f[-30:]
+        reach = sorted(max(side*(recent[i].open-edge(b)) for b in recent[i:i+3])
+                       for i in range(28))[20]
+        if side*((bid if side==1 else ask)-e) < tick*.999 or side*(quote-e)+tick > reach:
+            return []
+    # Structural invalidation plus noise buffer. A compact pivot can replace the H1 anchor.
+    width = max(side*(e-anchor)+max(.3*a,2*tick),1.6*a,
+                max(.008,float(spec['min_stop_pct']))*e)
+    stop = directional_round(e-side*width,tick,-side)
+    risk = side*(e-stop)
+    if stop<=0 or risk>e*min(.016,float(spec['max_stop_pct'])) or ask-bid>.15*risk:
+        return []
+    # Use observed, confirmed opposing swings only. No projection or dollar-based extension.
+    levels = []
+    for i in range(2,len(f)-2):
+        price = far(f[i])
+        if not 2 <= side*(price-e)/risk <= 3.5:
+            continue
+        if not contiguous(f[i-2:],5*MINUTE,len(f)-i+2):
+            continue
+        if all(side*(price-far(b)) > 0 for j,b in enumerate(f[i-2:]) if j!=2):
+            levels.append(price)
+    if not levels:
+        return []
+    tp = directional_round(min(levels,key=lambda p: side*p),tick,-side)
+    rr = side*(tp-e)/risk
+    if rr<2 or side*(tp-quote)<=tick:
+        return []
+    event = signal_event_key(base['symbol'],side,sweep.ts+MINUTE)
+    ident = f"{base['symbol']}:{side}:{MODEL}:{sweep.ts}"
+    if ident in consumed or event in consumed:
+        return []
+    fees = rates(base['symbol'],order)
+    title = 'Інтрадей · повернення за рівень M5'
+    c = dict(base,**fees)
+    c.update(side=side,entry=e,stop=stop,risk=risk,tp=tp,rr=rr,tick=tick,order_type=order,
+             fee_rate=(fees['entry_fee_rate']+fees['exit_fee_rate'])/2,
+             slippage_rate=(fees['entry_slip_rate']+fees['exit_slip_rate'])/2,
+             spread_cost_rate=.0004+(ask-bid)/(2*e),status='READY',side_ua='LONG' if side==1 else 'SHORT',
+             status_ua=title,reason_ua=title,research_variant=None,setup='SMC_SWEEP_MSS',
+             setup_ua=title,family='LIQUIDITY_SWEEP',regime='TRANSITION',signal_id=ident,
+             signal_event_key=event,signal_known_ts=known,trigger_tf='M1',trigger_ts=bar.ts,
+             score=82,valid=True,rejection_codes=[],structural_stop=anchor,reference=quote,
+             retest_level=level,alpha_limit_strict=True,limit_ttl_min=15,maker_pullback=limit,
+             trail_atr_m5=a,risk_multiplier=1.,tp1_enabled=False,partial_pct=0.,
+             target_kind='V1684_CONFIRMED_ZONE',v171_entry=dict(kind=MODEL,level=level,
+             known=known,sweep_ts=sweep.ts,anchor=anchor))
+    c['net_rr']=c['net_rr_estimate']=rr-cost_r(c,tp,partial=False)
+    return [c]
+
+
+def identity(c):
+    return tuple(c.get(k) for k in ('symbol','signal_id','signal_event_key','order_type',
+                  'side','entry','stop','risk','tp','quote_ts','bid','ask','target_kind'))
+
+
+def nominate(base,series,now,consumed,spec):
+    scope = _SCOPE.get()
+    if scope is None:
+        return []
+    try:
+        book = scope['book']
+        for slot in book.get('_v167_slots',()):
+            if book.get(slot+'_active'):
+                return []
+        rows = [c for c in detect(base,series,now,consumed,spec) if not cooling(book,c,now)]
+        for c in rows:
+            scope['issued'][c['signal_id']] = (now,identity(c))
+            scope['counts'][c['order_type']] += 1
+        return rows
+    except (KeyError,TypeError,ValueError,OverflowError,ArithmeticError,IndexError):
+        scope['counts']['errors'] += 1
+        return []
+
+
+def marked(c):
+    return isinstance(c.get('v171_entry'),dict) and c['v171_entry'].get('kind') == MODEL
+
+
+def verified(c,now):
+    scope = _SCOPE.get()
+    return (scope is not None and c.get('status')=='READY' and not c.get('rejection_codes')
+            and c.get('v167_route')=='SMC_SWEEP_MSS' and marked(c)
+            and scope['issued'].get(c.get('signal_id')) == (now,identity(c)))
+
+
+def cooling(book,c,now):
+    for slot in book.get('_v167_slots',()):
+        for suffix in ('_history','_unfilled'):
+            for row in book.get(slot+suffix,()):
+                if row.get('symbol') != c['symbol'] or row.get('side') != c['side']:
+                    continue
+                ts = row.get('placed_ts') or row.get('opened_ts') or row.get('closed_ts') or row.get('ts')
+                if type(ts) is int and ts > now-360*MINUTE:
+                    return True
+    return False
+
+
+def reversal(c,verdict,now):
+    # A counter-H1 sweep is the thesis. Require a turn on M15 for immediate
+    # execution, and reject adverse residual momentum on either order type.
+    side = c['side']
+    return (verified(c,now) and verdict.get('status')=='OBSERVED'
+            and verdict.get('h1_side')==-side and verdict.get('relative_conflict') is False
+            and (c['order_type']=='LIMIT' or verdict.get('m15_side') in (0,side)))
