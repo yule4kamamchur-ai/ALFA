@@ -8,6 +8,8 @@ from zoneinfo import ZoneInfo
 from mexc_direction import contiguous, scale, signal_event_key
 from mexc_geometry import directional_round
 from mexc_opportunity import rates, cost_r
+from atlas_intraday_diagnostics import (VERSION as DIAGNOSTIC_VERSION, capture as _capture_diagnostics,
+    observe as _observe, observe_candidate as _observe_candidate, compact_stop as _observe_compact_stop)
 
 MODEL = 'ATLAS_INTRADAY_RECLAIM_1'
 _SCOPE = ContextVar('primary_intraday', default=None)
@@ -24,7 +26,7 @@ def deadline(start):
     return min(start + 240*MINUTE,session_end(start))
 
 
-def run(update, ordinary, sc, book, state, *args, **kwargs):
+def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **kwargs):
     import mexc_profit_v168 as engine
     enabled = (ordinary is True and getenv('ALFA_ATLAS_NATIVE_ALLOWED') == 'true'
                and getenv('GITHUB_REPOSITORY') == 'yule4kamamchur-ai/ALFA'
@@ -54,7 +56,9 @@ def run(update, ordinary, sc, book, state, *args, **kwargs):
             if end-now <= 30*MINUTE:
                 kwargs['allow_new'] = False
             previous = {(a.get('symbol'),a.get('placed_ts')) for a in engine.positions(book)}
-        result = update(sc,book,state,*args,**kwargs)
+        # Explicit permission belongs only to the already guarded native adaptive scope.
+        with _capture_diagnostics(enabled and passive_diagnostics is True) as observer:
+            result = update(sc,book,state,*args,**kwargs)
         if enabled:
             for a in engine.positions(book):
                 if ((a.get('symbol'),a.get('placed_ts')) not in previous
@@ -62,6 +66,15 @@ def run(update, ordinary, sc, book, state, *args, **kwargs):
                     a['atlas_session_end_ms'] = end
             result['intraday_pilot'] = {'model':MODEL,'enabled':True,'exclusive':True,
                                         'session_end_ms':end,**scope['counts']}
+            if passive_diagnostics is True:
+                # Reporting failures cannot affect trade decisions or abort the cycle.
+                receipt = dict(version=DIAGNOSTIC_VERSION,status='INCOMPLETE')
+                try:
+                    if observer is not None:
+                        receipt = observer.public_report()
+                except Exception:
+                    pass
+                result['intraday_pilot']['diagnostics'] = receipt
         return result
     finally:
         _SCOPE.reset(token)
@@ -75,20 +88,30 @@ def detect(base, series, now, consumed, spec):
     """Closed M1 stop run through a prior M5 extreme followed by a micro structure break."""
     m = [b for b in series[0] if b.ts + MINUTE <= now][-30:]
     f = [b for b in series[1] if b.ts + 5*MINUTE <= now][-72:]
-    if not contiguous(m,MINUTE,15) or not contiguous(f,5*MINUTE,30):
+    def reject(reason, **kwargs):
+        _observe('DETECTION',reason,base,now,**kwargs)
         return []
+    if not contiguous(m,MINUTE,15):
+        return reject('M1_GAP_OR_SHORT')
+    if not contiguous(f,5*MINUTE,30):
+        return reject('M5_GAP_OR_SHORT')
     known = m[-1].ts + MINUTE
-    if (datetime.fromtimestamp(now/1000,ZoneInfo('Europe/Kyiv')).hour < 7
-            or not known <= base['quote_ts'] <= now or now-known >= MINUTE
-            or not 0 <= now-f[-1].ts-5*MINUTE < 5*MINUTE
-            or deadline(now)-now < 30*MINUTE):
-        return []
+    if datetime.fromtimestamp(now/1000,ZoneInfo('Europe/Kyiv')).hour < 7:
+        return reject('QUIET_HOURS')
+    if not known <= base['quote_ts'] <= now:
+        return reject('QUOTE_CLOCK_INVALID')
+    if now-known >= MINUTE:
+        return reject('M1_STALE')
+    if not 0 <= now-f[-1].ts-5*MINUTE < 5*MINUTE:
+        return reject('M5_STALE')
+    if deadline(now)-now < 30*MINUTE:
+        return reject('SESSION_END')
     ask,bid,tick = map(float,(base['ask'],base['bid'],base['tick']))
     if not (0 < bid <= ask and tick > 0 and all(map(isfinite,(ask,bid,tick)))):
-        return []
+        return reject('QUOTE_INVALID')
     a = scale(f)
     if a <= 0:
-        return []
+        return reject('ATR_UNAVAILABLE')
     bar = m[-1]
     side = 1 if bar.close > bar.open else -1
     quote = ask if side==1 else bid
@@ -97,16 +120,27 @@ def detect(base, series, now, consumed, spec):
     sweep = min(m[-6:-1], key=lambda b:side*edge(b))
     prior = [b for b in f if b.ts+5*MINUTE <= sweep.ts][-6:]
     if len(prior)!=6:
-        return []
+        return reject('PRIOR_M5_UNAVAILABLE')
+    def reject_candidate(reason, **kwargs):
+        return reject(reason,side=side,sweep_ts=sweep.ts,**kwargs)
     level = min(map(edge,prior),key=lambda x:side*x)
     anchor = edge(sweep)
     shift = max(map(far,m[-3:-1]),key=lambda x:side*x)
     distance = side*(quote-level)
-    if (side*(level-anchor) < .999*tick or side*(edge(bar)-anchor) <= 0
-            or side*(bar.close-shift) < .499*tick or side*(bar.close-level) <= 0
-            or distance <= 0 or distance > 1.6*a or abs(quote-bar.close) > .55*a
-            or side*(bar.close-bar.open) < .15*scale(m[:-1])):
-        return []
+    if side*(level-anchor) < .999*tick:
+        return reject('NO_SWEEP')
+    if side*(edge(bar)-anchor) <= 0:
+        return reject_candidate('NO_RETEST')
+    if side*(bar.close-shift) < .499*tick:
+        return reject_candidate('NO_MICRO_BREAK')
+    if side*(bar.close-level) <= 0:
+        return reject_candidate('NO_RECLAIM')
+    if distance <= 0 or distance > 1.6*a:
+        return reject_candidate('RECLAIM_DISTANCE')
+    if abs(quote-bar.close) > .55*a:
+        return reject_candidate('CHASE')
+    if side*(bar.close-bar.open) < .15*scale(m[:-1]):
+        return reject_candidate('BODY_TOO_SMALL')
     # Tight reclaim: trade the actual spread. Extended reclaim: rest at the swept edge.
     limit = distance > max(.48*a,2*tick)
     order = 'LIMIT' if limit else 'MARKET'
@@ -115,15 +149,20 @@ def detect(base, series, now, consumed, spec):
         recent = f[-30:]
         reach = sorted(max(side*(recent[i].open-edge(b)) for b in recent[i:i+3])
                        for i in range(28))[20]
-        if side*((bid if side==1 else ask)-e) < tick*.999 or side*(quote-e)+tick > reach:
-            return []
+        if side*((bid if side==1 else ask)-e) < tick*.999:
+            return reject_candidate('LIMIT_NOT_PASSIVE',order=order)
+        if side*(quote-e)+tick > reach:
+            return reject_candidate('LIMIT_UNREACHABLE',order=order)
     # Structural invalidation plus noise buffer. A compact pivot can replace the H1 anchor.
+    _observe_compact_stop(base,now,side,sweep.ts,order,e,anchor,a,tick,spec)
     width = max(side*(e-anchor)+max(.3*a,2*tick),1.6*a,
                 max(.008,float(spec['min_stop_pct']))*e)
     stop = directional_round(e-side*width,tick,-side)
     risk = side*(e-stop)
-    if stop<=0 or risk>e*min(.016,float(spec['max_stop_pct'])) or ask-bid>.15*risk:
-        return []
+    if stop<=0 or risk>e*min(.016,float(spec['max_stop_pct'])):
+        return reject_candidate('STOP_OUTSIDE_SPEC',order=order)
+    if ask-bid>.15*risk:
+        return reject_candidate('SPREAD_TOO_WIDE',order=order)
     # Use observed, confirmed opposing swings only. No projection or dollar-based extension.
     levels = []
     for i in range(2,len(f)-2):
@@ -135,15 +174,17 @@ def detect(base, series, now, consumed, spec):
         if all(side*(price-far(b)) > 0 for j,b in enumerate(f[i-2:]) if j!=2):
             levels.append(price)
     if not levels:
-        return []
+        return reject_candidate('NO_CONFIRMED_TARGET',order=order)
     tp = directional_round(min(levels,key=lambda p: side*p),tick,-side)
     rr = side*(tp-e)/risk
-    if rr<2 or side*(tp-quote)<=tick:
-        return []
+    if rr<2:
+        return reject_candidate('TARGET_RR',order=order)
+    if side*(tp-quote)<=tick:
+        return reject_candidate('TARGET_NOT_AHEAD',order=order)
     event = signal_event_key(base['symbol'],side,sweep.ts+MINUTE)
     ident = f"{base['symbol']}:{side}:{MODEL}:{sweep.ts}"
     if ident in consumed or event in consumed:
-        return []
+        return reject('CONSUMED',side=side,sweep_ts=sweep.ts,order=order)
     fees = rates(base['symbol'],order)
     title = 'Інтрадей · повернення за рівень M5'
     c = dict(base,**fees)
@@ -160,6 +201,7 @@ def detect(base, series, now, consumed, spec):
              target_kind='V1684_CONFIRMED_ZONE',v171_entry=dict(kind=MODEL,level=level,
              known=known,sweep_ts=sweep.ts,anchor=anchor))
     c['net_rr']=c['net_rr_estimate']=rr-cost_r(c,tp,partial=False)
+    _observe('DETECTION','DETECTED',base,now,side=side,sweep_ts=sweep.ts,order=order)
     return [c]
 
 
@@ -176,14 +218,23 @@ def nominate(base,series,now,consumed,spec):
         book = scope['book']
         for slot in book.get('_v167_slots',()):
             if book.get(slot+'_active'):
+                _observe('NOMINATION','ACTIVE_POSITION',base,now)
                 return []
-        rows = [c for c in detect(base,series,now,consumed,spec) if not cooling(book,c,now)]
+        detected = detect(base,series,now,consumed,spec)
+        rows = [c for c in detected if not cooling(book,c,now)]
+        if not detected:
+            _observe('NOMINATION','NO_DETECTOR_CANDIDATE',base,now)
+        elif not rows:
+            c=detected[0]
+            _observe_candidate('NOMINATION','COOLDOWN',base,now,c)
         for c in rows:
             scope['issued'][c['signal_id']] = (now,identity(c))
             scope['counts'][c['order_type']] += 1
+            _observe_candidate('NOMINATION','NOMINATED',base,now,c)
         return rows
     except (KeyError,TypeError,ValueError,OverflowError,ArithmeticError,IndexError):
         scope['counts']['errors'] += 1
+        _observe('NOMINATION','DETECTOR_ERROR',base,now)
         return []
 
 
@@ -214,9 +265,25 @@ def reversal(c,verdict,now):
     # A counter-H1 sweep is the thesis. Require a turn on M15 for immediate
     # execution, and reject adverse residual momentum on either order type.
     side = c['side']
-    return (verified(c,now) and verdict.get('status')=='OBSERVED'
-            and verdict.get('h1_side')==-side and verdict.get('relative_conflict') is False
-            and (c['order_type']=='LIMIT' or verdict.get('m15_side') in (0,side)))
+    if not verified(c,now):
+        reason = 'UNVERIFIED'
+    elif verdict.get('status')!='OBSERVED':
+        reason = 'CONTEXT_INVALID'
+    else:
+        h1 = verdict.get('h1_side')
+        sign = ('SAME_SIDE' if h1==side else 'OPPOSITE' if h1==-side else 'NEUTRAL' if h1==0
+                else 'INVALID') if type(h1) is int else 'INVALID'
+        _observe_candidate('H1_CONTEXT',sign,c,now,c)
+        if h1!=-side:
+            reason = 'H1_BLOCKED'
+        elif verdict.get('relative_conflict') is not False:
+            reason = 'RELATIVE_CONFLICT'
+        elif c['order_type']!='LIMIT' and verdict.get('m15_side') not in (0,side):
+            reason = 'M15_BLOCKED'
+        else:
+            reason = 'PASS'
+    _observe_candidate('REVERSAL',reason,c,now,c)
+    return reason == 'PASS'
 
 
 def close_135(book,now):
