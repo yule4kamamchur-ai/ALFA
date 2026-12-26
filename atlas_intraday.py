@@ -12,6 +12,56 @@ from atlas_intraday_diagnostics import (VERSION as DIAGNOSTIC_VERSION, capture a
     observe as _observe, observe_candidate as _observe_candidate, compact_stop as _observe_compact_stop)
 
 MODEL = 'ATLAS_INTRADAY_RECLAIM_1'
+LEGACY_PAPER = 'LEGACY_PAPER'
+ADMISSION_MODEL = 'atlas_admission_model'
+# Owner acknowledgement 26 Dec 2026 18:57:22 Kyiv, one today's session only.
+COEXIST_START_MS = 1798304242000
+COEXIST_END_MS = 1798321500000
+
+def coexistence_window(now):
+    return type(now) is int and COEXIST_START_MS <= now < COEXIST_END_MS
+
+def looks_adaptive(c):
+    ctx = c.get('v178_context') or {}
+    ident = c.get('signal_id') or c.get('trade_id')
+    return (marked(c) or (isinstance(ctx,dict) and ctx.get('intraday_filter') == MODEL)
+            or (isinstance(ident,str) and ident.startswith(f"{c.get('symbol')}:{c.get('side')}:{MODEL}:"))
+            or c.get(ADMISSION_MODEL) == MODEL)
+
+def legacy_allowed(c):
+    from mexc_profit_v168 import ALL_ROUTES
+    route=c.get('v167_route')
+    return (not looks_adaptive(c) and isinstance(route,str) and route in ALL_ROUTES
+            and route != 'MEMORY_RETEST' and c.get('primary_target_origin') != 'ALTERNATIVE_EXT')
+
+def final_coexistence_model(c, nominal, decision, wall):
+    # Actual create boundary. Scope authority comes only from run(), not a
+    # candidate marker, and never from a replay or isolated Shadow.
+    scope = _SCOPE.get()
+    if (not scope or scope.get('coexistence') is not True
+            or scope.get('nominal_ms') != nominal
+            or not all(coexistence_window(v) for v in (nominal,decision,wall))
+            or not nominal <= decision <= wall):
+        return None
+    ctx=c.get('v178_context') or {}
+    if not isinstance(ctx,dict):
+        return None
+    if looks_adaptive(c):
+        if (verified(c,nominal) and ctx.get('intraday_filter')==MODEL
+                and COEXIST_END_MS-wall > 30*MINUTE):
+            return MODEL
+        return None
+    from alfa_alt_trend_pilot import MARKER, VERSION
+    marker=ctx.get(MARKER)
+    if (legacy_allowed(c) and isinstance(marker,dict) and marker.get('version')==VERSION
+            and marker.get('status')=='PASSED_ADMISSION_FILTER' and marker.get('decision_ts')==nominal
+            and isinstance(ctx.get('alt_trend_v1'),dict) and ctx['alt_trend_v1'].get('joint_retest')=='PASS'):
+        return LEGACY_PAPER
+    return None
+
+def coexistence_active():
+    scope=_SCOPE.get()
+    return scope is not None and scope.get('coexistence') is True
 _SCOPE = ContextVar('primary_intraday', default=None)
 MINUTE = 60000
 
@@ -44,7 +94,14 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
             and (state.get('health') or {}).get('source')=='GITHUB_ACTIONS'
             and engine._primary_budget_enabled()):
         kwargs['allow_new']=False
-    scope = {'book':book, 'issued':{}, 'counts':{'MARKET':0,'LIMIT':0,'errors':0}}
+    now = state.get('updated_ts')
+    # A historical/future scan clock cannot activate the bounded exception.
+    import time
+    wall=time.time_ns()//1000000 if enabled else None
+    coexist = (enabled and coexistence_window(now) and coexistence_window(wall)
+               and 0 <= wall-now < MINUTE)
+    scope = {'book':book, 'issued':{}, 'counts':{'MARKET':0,'LIMIT':0,'errors':0},
+             'coexistence':coexist,'exclusive':not coexist,'nominal_ms':now}
     token = _SCOPE.set(scope if enabled else None)
     try:
         if enabled:
@@ -53,7 +110,7 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
             request = close_135(book,now)
             if request and not kwargs.get('manual_requests'):
                 kwargs.update(manual_requests=(request,),allow_new=False)
-            if end-now <= 30*MINUTE:
+            if end-now <= 30*MINUTE and not coexist:
                 kwargs['allow_new'] = False
             previous = {(a.get('symbol'),a.get('placed_ts')) for a in engine.positions(book)}
         # Explicit permission belongs only to the already guarded native adaptive scope.
@@ -62,16 +119,23 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
         if enabled:
             for a in engine.positions(book):
                 if ((a.get('symbol'),a.get('placed_ts')) not in previous
-                        and (a.get('placed_ts') or 0) >= now):
+                        and (a.get('placed_ts') or 0) >= now and marked(a)
+                        and (a.get('v178_context') or {}).get('intraday_filter')==MODEL
+                        and looks_adaptive(a)):
                     a['atlas_session_end_ms'] = end
-            result['intraday_pilot'] = {'model':MODEL,'enabled':True,'exclusive':True,
+            result['intraday_pilot'] = {'model':MODEL,'enabled':True,'exclusive':not coexist,
                                         'session_end_ms':end,**scope['counts']}
+            if coexist:
+                result['intraday_pilot'].update(coexistence_end_ms=COEXIST_END_MS,
+                                                coexistence_model=LEGACY_PAPER)
             if passive_diagnostics is True:
                 # Reporting failures cannot affect trade decisions or abort the cycle.
                 receipt = dict(version=DIAGNOSTIC_VERSION,status='INCOMPLETE')
                 try:
                     if observer is not None:
                         receipt = observer.public_report()
+                        if coexist and isinstance(receipt,dict) and receipt.get('status')=='OBSERVED':
+                            receipt = {**receipt,'scope':'NATIVE_ADAPTIVE_COEXISTENCE_ONLY'}
                 except Exception:
                     pass
                 result['intraday_pilot']['diagnostics'] = receipt

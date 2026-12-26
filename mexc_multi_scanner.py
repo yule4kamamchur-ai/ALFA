@@ -1112,7 +1112,7 @@ def _advance_single_slot(
                 if _lim_on():
                     _ev_lim(active,'CANCEL:'+result['reason'],now_ms,now_ms)
                     limit_diag=_diag_lim(active,result['closed_ts'],result['reason'])
-                memory.setdefault(f"{slot_key}_unfilled",[]).append({**limit_diag,**target10_audit.receipt(active,now_ms),"signal_id":active.get("signal_id"),"reason":result["reason"],"quality":result["quality"],"ts":result["closed_ts"],**({k:active.get(k) for k in ("symbol","side","family","entry","risk","placed_ts","model_schema","alpha_exit_policy","signal_event_key","v167_route","order_type","v168_tp_band","v168_barrier_class","v1684_policy")} if v167 else {})})
+                memory.setdefault(f"{slot_key}_unfilled",[]).append({**limit_diag,**target10_audit.receipt(active,now_ms),**({"atlas_admission_model":active["atlas_admission_model"]} if "atlas_admission_model" in active else {}),"signal_id":active.get("signal_id"),"reason":result["reason"],"quality":result["quality"],"ts":result["closed_ts"],**({k:active.get(k) for k in ("symbol","side","family","entry","risk","placed_ts","model_schema","alpha_exit_policy","signal_event_key","v167_route","order_type","v168_tp_band","v168_barrier_class","v1684_policy")} if v167 else {})})
             else:
                 entry=float(active["entry"]); risk=float(active["risk"]); side=int(active["side"]); exit_price=result["exit"]
                 if active.get("tp1_hit") and active.get("tp1_fill_price") is not None:
@@ -1133,7 +1133,7 @@ def _advance_single_slot(
                 execution_audit={}
                 if active.get("alpha_limit_strict"):
                     execution_audit={"initial_stop":active.get("initial_stop"),**({"tp":active["tp"],"risk":risk,**{k:active[k] for k in ("v168_tp_band","v168_barrier_count","v168_barrier_class","v1684_policy","v1684_predicted_tp","v1684_raw_tp","setup_timeframe","v1685_features","v1686_zone","v1686_target_zone","v1688_projection","target_kind","v167_expected","v171_runner","v171_asset_class","v171_entry","v178_origin","v178_context","v171_locked","v1713_policy","v1713_migrated","v1713_runner_state","v1712_post_target_policy","v1712_adaptive_lock") if k in active}} if active.get("alpha_profile")=="V168_PROFIT_5_7" else {}),**{k:(active.get("sizing") or {}).get(k) for k in ("position_usdt","contracts","contract_size","contract_step","portfolio_reserved_risk_usd")}}
-                history.append({"close_origin":result.get("close_origin","BOT"),**{k:result[k] for k in ("manual_request_id","manual_requested_ts","manual_actor") if k in result},**execution_audit,**target10_audit.receipt(active,now_ms),**{k:active[k] for k in ("alpha_profile","alpha_exit_policy","alpha_limit_strict",*( ("v167_route","v167_expected","placed_ts") if v167 else () )) if k in active},"symbol":active["symbol"],"label":active["label"],"cluster_ua":active["cluster_ua"],
+                history.append({"close_origin":result.get("close_origin","BOT"),**{k:result[k] for k in ("manual_request_id","manual_requested_ts","manual_actor") if k in result},**execution_audit,**target10_audit.receipt(active,now_ms),**({"atlas_admission_model":active["atlas_admission_model"]} if "atlas_admission_model" in active else {}),**{k:active[k] for k in ("alpha_profile","alpha_exit_policy","alpha_limit_strict",*( ("v167_route","v167_expected","placed_ts") if v167 else () )) if k in active},"symbol":active["symbol"],"label":active["label"],"cluster_ua":active["cluster_ua"],
                     "side":side,"side_ua":active["side_ua"],"setup":active["setup"],"setup_ua":active.get("setup_ua"),"family":active.get("family"),"regime":active.get("regime"),
                     "trade_id":active.get("trade_id") or active.get("signal_id"),"signal_event_key":active.get("signal_event_key"),"route":active.get("order_type"),"geometry_policy":active.get("geometry_policy"),"model_schema":active.get("model_schema"),
                     "trigger_tf":active.get("trigger_tf"),"trigger_offset":active.get("trigger_offset"),"signal_known_ts":active.get("signal_known_ts"),
@@ -1335,6 +1335,45 @@ def _advance_single_slot(
                                 if prior_flow is None:pick.pop("v176_gate",None)
                                 else:pick["v176_gate"]=prior_flow
                                 active=None
+                # Bounded coexistence authority ends at the actual creation
+                # boundary, including a later JIT decision. No consumed
+                # signal, active position or reservation may commit after it.
+                if active is not None:
+                    import atlas_intraday as atlas_pilot
+                    if atlas_pilot.coexistence_active():
+                        wall=time.time_ns()//1000000
+                        model=(atlas_pilot.final_coexistence_model(pick,now_ms,admission_now,wall)
+                               if primary_depth_required and active.get("tp1_enabled") is False else None)
+                        final_wall=time.time_ns()//1000000
+                        reason="ATLAS_COEXISTENCE_ADMISSION_BLOCKED"
+                        if not primary_depth_required:
+                            model=None
+                        else:
+                            from alfa_primary_depth_gate import MAX_AGE_MS,STALE,UNKNOWN
+                            # The additional scoped authorization is after
+                            # native Depth proof/hash work. Recheck final
+                            # wall, but never rewrite a successful JIT hash.
+                            if (final_wall<wall or final_wall<witness["checked_ms"] or
+                                    (jit_ready and final_wall//60000!=admission_now//60000)
+                                    or final_wall-witness["source_ts"]>MAX_AGE_MS):
+                                reason=STALE if (final_wall>=witness["checked_ms"] and
+                                                   final_wall-witness["source_ts"]>MAX_AGE_MS) else UNKNOWN
+                                witness.update(status="STALE" if reason==STALE else "UNKNOWN",reason=reason)
+                                if jit_ready:
+                                    jit_result.row.update(status=witness["status"],reason=reason,
+                                        after=primary_depth_refresh._timing(witness["source_ts"],witness["receive_ts"],final_wall))
+                                model=None
+                        if (model is None or not atlas_pilot.coexistence_window(final_wall)
+                                or (model==atlas_pilot.MODEL and atlas_pilot.COEXIST_END_MS-final_wall<=30*atlas_pilot.MINUTE)):
+                            pick.update(status="WATCH",alpha_execution_reason=reason)
+                            pick.setdefault("rejection_codes",[]).append(reason)
+                            if jit_ready:
+                                pick["sizing"]=prior_sizing
+                                if prior_flow is None:pick.pop("v176_gate",None)
+                                else:pick["v176_gate"]=prior_flow
+                            active=None
+                        else:
+                            active[atlas_pilot.ADMISSION_MODEL]=model
                 # New trades use the restored v17.1.2 lifecycle; no later policy seed.
                 if active is not None:
                     if pick.get("signal_id"):

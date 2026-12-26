@@ -76,7 +76,7 @@ def _active_clock(row, placed, asof):
     return asof
 
 
-def report(book, start, asof, *, adaptive):
+def report(book, start, asof, *, adaptive, routes=False):
     """Retained placements from one book; no account or trade state writes.
 
     The native active/terminal trade id is the original signal id. A placement
@@ -87,6 +87,7 @@ def report(book, start, asof, *, adaptive):
     groups = {kind: {} for kind in KINDS}
     invalid = set()
     owners = {}
+    route_owners = {}
     def reject(kind):
         invalid.update((kind,) if kind in KINDS else KINDS)
     if not (_clock(start) and _clock(asof) and start <= asof
@@ -165,12 +166,106 @@ def report(book, start, asof, *, adaptive):
                     reject(owners[key]); reject(kind)
                     continue
                 owners[key] = kind
+                if routes:
+                    from mexc_profit_v168 import ALL_ROUTES
+                    route=row.get('v167_route')
+                    route=route if isinstance(route,str) and route in ALL_ROUTES else 'UNKNOWN'
+                    if key in route_owners and route_owners[key] != route:
+                        reject(kind)
+                        continue
+                    route_owners[key]=route
                 if key in groups[kind] and groups[kind][key] != record:
                     reject(kind)
                     continue
                 groups[kind][key] = record
-    return {kind:_unknown() if kind in invalid else _metrics(list(groups[kind].values()))
+    output={kind:_unknown() if kind in invalid else _metrics(list(groups[kind].values()))
             for kind in KINDS}
+    if routes:
+        for kind in KINDS:
+            if kind not in invalid:
+                by={}
+                for key,record in groups[kind].items():
+                    by.setdefault(route_owners[key],[]).append(record)
+                output[kind]['by_route']={route:_metrics(by[route]) for route in sorted(by)}
+    return output
+
+
+def primary_reports(book,start,asof):
+    """Partition one actual primary book, never conflate it with Shadow A.
+
+    Only native authenticated coexistence provenance is Legacy PAPER. An old
+    adaptive placement retains canonical model identity (unfilled receipts
+    historically lack v171_entry). A row with an ambiguous or contradictory
+    identity cannot silently disappear into the other cohort.
+    """
+    from atlas_intraday import ADMISSION_MODEL, LEGACY_PAPER, MODEL, coexistence_window
+    names=('adaptive_paper','legacy_paper')
+    invalid={name:set() for name in names}
+    def reject(kind):
+        for name in names:invalid[name].update((kind,) if kind in KINDS else KINDS)
+    slots=book.get('_v167_slots')
+    if not (_clock(start) and _clock(asof) and start<=asof and isinstance(slots,(list,tuple))
+            and all(isinstance(slot,str) for slot in slots)):
+        return {name:{k:_unknown() for k in KINDS} for name in names}
+    cohort={name:{'_v167_slots':slots} for name in names}
+    owners={}
+    for slot in sorted(set(slots)):
+        for suffix in ('_history','_active','_unfilled'):
+            source=book.get(slot+suffix)
+            if suffix=='_active':source=[source] if source else []
+            elif source is None:source=[]
+            if not isinstance(source,(list,tuple)):
+                reject(None);continue
+            for row in source:
+                if not isinstance(row,dict):
+                    reject(None);continue
+                kind=row.get('route' if suffix=='_history' else 'order_type')
+                placed=row.get('placed_ts')
+                if not _clock(placed) and kind=='MARKET':placed=row.get('opened_ts')
+                if _clock(placed) and placed<start:continue
+                if not _clock(placed) and any(_clock(row.get(k)) and row[k]<start
+                    for k in ('opened_ts','closed_ts','ts')):continue
+                symbol,side=row.get('symbol'),row.get('side')
+                ident=row.get('trade_id') or row.get('signal_id')
+                if (kind not in KINDS or not _clock(placed) or symbol not in SYMBOLS
+                        or type(side) is not int or side not in (-1,1)
+                        or not isinstance(ident,str) or not ident):
+                    reject(kind);continue
+                entry=row.get('v171_entry')
+                ctx=row.get('v178_context')
+                marked=isinstance(entry,dict) and entry.get('kind')==MODEL
+                encoded=ident.startswith(f'{symbol}:{side}:{MODEL}:')
+                imarked=isinstance(ctx,dict) and ctx.get('intraday_filter')==MODEL
+                model=row.get(ADMISSION_MODEL)
+                legacy_ctx=ctx.get('alt_trend_paper_pilot') if isinstance(ctx,dict) else None
+                if ((marked and not encoded) or (encoded and isinstance(entry,dict) and not marked)
+                        or (encoded and isinstance(legacy_ctx,dict) and legacy_ctx.get('status')=='PASSED_ADMISSION_FILTER')):
+                    reject(kind);continue
+                if encoded and model in (None,MODEL):
+                    name='adaptive_paper'
+                elif (not encoded and not marked and not imarked and model==LEGACY_PAPER
+                        and coexistence_window(placed)):
+                    # The native final creation marker survives both expiry
+                    # and cancellation. Historical legacy rows without it
+                    # never prove membership in this actual PAPER cohort.
+                    name='legacy_paper'
+                else:
+                    reject(kind);continue
+                key=(symbol,side,ident,placed)
+                owner=(name,kind,row.get('v167_route'))
+                if key in owners and owners[key]!=owner:
+                    old_name,old_kind,_=owners[key]
+                    invalid[old_name].add(old_kind)
+                    invalid[name].add(kind)
+                    continue
+                owners[key]=owner
+                if suffix=='_active':cohort[name][slot+suffix]=row
+                else:cohort[name].setdefault(slot+suffix,[]).append(row)
+    out={}
+    for name in names:
+        out[name]=report(cohort[name],start,asof,adaptive=name=='adaptive_paper',routes=True)
+        for kind in invalid[name]:out[name][kind]=_unknown()
+    return out
 
 
 def _retention_limited(book,start):
@@ -207,8 +302,9 @@ def compare(root,sc,state,inputs,flow,book,summary):
                     stats_version=2,drawdown_basis='REALIZED_CLOSED_TIMESTAMP_BATCH',
                     adaptive_paper_retention_limited=_retention_limited(book,start),
                     legacy_shadow_retention_limited=_retention_limited(b,start),
-                    adaptive_paper=report(book,start,now,adaptive=True),
-                    legacy_shadow=report(b,start,now,adaptive=False))
+                    legacy_paper_retention_limited=_retention_limited(book,start),
+                    **primary_reports(book,start,now),
+                    legacy_shadow=report(b,start,now,adaptive=False,routes=True))
         json.dumps((snapshot,output),allow_nan=False)
         root[key]=snapshot
         summary['strategy_comparison']=output
