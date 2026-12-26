@@ -29,7 +29,7 @@ def _native_seams():
     if "PRE_REF_SEAM" in globals() and "BIND_SEAM" in globals():
         return PRE_REF_SEAM,BIND_SEAM
     source=(SOURCE_ROOT/"mexc_profit_v168.py").read_bytes()
-    if hashlib.sha256(source).hexdigest()!="fc167305e803c2f32d1e7c204d834448abbe951dcf15c8c2e53a288bae261af7":
+    if hashlib.sha256(source).hexdigest()!="b45f1a55aad659657f9c5cf563afbe6ef6ec86340223c56f1b6ba54398ae05d6":
         raise AssertionError("exact reviewed target-source profit fixture required")
     src=source.decode("utf-8")
     start="                target_source_ref=None\n"

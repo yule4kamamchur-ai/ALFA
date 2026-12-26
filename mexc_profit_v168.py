@@ -1862,6 +1862,21 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                             market['entry'],market['stop'],market['tp'],market.get('target_kind'))
                         if is_retest and mk in seen:market=None;mkt_why=why='SAME_EVENT_NATIVE_MARKET_GEOMETRY'
                         else:seen.add(mk)
+                # Native detector-owned LIMIT alternative only. The frozen
+                # generic pre-cap seam above is unchanged; never replace its
+                # baseline, reuse the private B scope, or bypass final gates.
+                if (name==early.CONTINUATION and c.get('order_type')=='LIMIT'
+                        and any(rawc is r for r in early_new)
+                        and _primary_budget_enabled() and cat_a.guards_enabled()
+                        and dna.detector_continuation_retest_enabled()
+                        and replaceable is None and not book.get(slot(sym)+'_active')):
+                    proposal=dna.detector_continuation_retest_proposal(sc,c,series,smc_zones,now,
+                        base=base,consumed=book['consumed_signals'],spec=specs[sym])
+                    if (proposal['status']=='NATIVE_ORIGIN_CANDIDATE_ONLY'
+                            and proposal['baseline']==entry_variants and proposal['baseline_reason']==why):
+                        entry_variants=entry_variants+[{**x,'v178_context':{
+                            **(x.get('v178_context') or {}),'entry_model':dna.CONTINUATION_RETEST_MODEL}}
+                            for x in proposal['additional']]
                 if audit.market_cycle is not None:audit.dna_variant(audit_id,entry_variants,market,mkt_why)
                 if market is not None:entry_variants.append(market)
                 if not entry_variants:
@@ -2065,7 +2080,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     # hypothetical enrollment. Keep actual native orders/history and the
     # ordinary legacy probe/pair policy unchanged; filter before quota rank.
     def legacy_enrollment(c):
-        return (c.get('v178_context') or {}).get('entry_model') != early.BREAK_RETEST
+        return (c.get('v178_context') or {}).get('entry_model') not in (early.BREAK_RETEST,dna.CONTINUATION_RETEST_MODEL)
     legacy_watch_pool=[c for c in watch_pool if legacy_enrollment(c)]
     # Fair bounded probe allocation: one per policy per symbol and no duplicate episode.
     for c in quota.fair_candidates(legacy_watch_pool,RESEARCH_ROUTES):
