@@ -5,7 +5,7 @@ from collections import Counter
 import math,re
 
 VERSION="ALFA_PRIMARY_ALT_ORIGIN_COUNTS_V2"
-from alfa_primary_alt_horizon import BASE_STATUS
+from alfa_primary_alt_horizon import base_statuses
 MAX_ROWS=10000
 ALT_REASON="ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN"
 ORIGINS=("NATIVE_DETECTOR","NATIVE_BASE","ALTERNATIVE_BASE","ALTERNATIVE_EXT","MISSING","OTHER")
@@ -80,6 +80,7 @@ def summarize(rows,reasons,now,*,include_unsealed=False,source_observer=None,his
     try:
         if len(rows)!=len(reasons) or len(rows)>MAX_ROWS or any(r is None for r in rows):
             raise ValueError("DIAGNOSTIC_COVERAGE")
+        base_status=base_statuses()
         if history_statuses is None:
             # Explicit offline callers without a same-cycle issuance sidecar do
             # not imply that a BASE was categorically rejected or evaluated.
@@ -87,8 +88,8 @@ def summarize(rows,reasons,now,*,include_unsealed=False,source_observer=None,his
                 'NOT_EVALUATED_BY_CATEGORICAL_GATE' if r[0]=='ALTERNATIVE_EXT' else
                 'NATIVE_NOT_APPLICABLE' if r[0] in ('NATIVE_DETECTOR','NATIVE_BASE') else
                 'NOT_EVALUATED_INVALID_ORIGIN' for r in rows]
-            allowed_base=BASE_STATUS+('BASE_DIAGNOSTIC_NOT_OBSERVED',)
-        else:allowed_base=BASE_STATUS
+            allowed_base=base_status+('BASE_DIAGNOSTIC_NOT_OBSERVED',)
+        else:allowed_base=base_status
         if len(history_statuses)!=len(rows):raise ValueError('HORIZON_DIAGNOSTIC_COVERAGE')
         if include_unsealed is True:
             from alfa_market_receipt_provenance import sha
@@ -132,8 +133,8 @@ def summarize(rows,reasons,now,*,include_unsealed=False,source_observer=None,his
             known_unique_refused_events=len(events),unknown_event_identity_observations=unknown_event,
             known_unique_refused_variants=len(variants),unknown_variant_identity_observations=unknown_variant,
             history_status=dict(history),base_horizon_status=dict(base_counts),base_horizon_refused_status=dict(base_refused),
-            base_attempted_observations=sum(base_counts[k] for k in BASE_STATUS if not k.startswith('NOT_ATTEMPTED_')),
-            base_unattempted_observations=sum(base_counts[k] for k in BASE_STATUS if k.startswith('NOT_ATTEMPTED_')),
+            base_attempted_observations=sum(base_counts[k] for k in base_status if not k.startswith('NOT_ATTEMPTED_')),
+            base_unattempted_observations=sum(base_counts[k] for k in base_status if k.startswith('NOT_ATTEMPTED_')),
             base_verified_observations=base_counts['VERIFIED_CONDITIONAL_PRICE_PATH'],
             base_unknown_observations=sum(base_counts.values())-base_counts['VERIFIED_CONDITIONAL_PRICE_PATH'],
             known_unique_base_events=len(base_events),known_unique_base_variants=len(base_variants),

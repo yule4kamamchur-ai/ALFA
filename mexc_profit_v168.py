@@ -510,7 +510,7 @@ def _valid_primary_leverage_record(a,z):
         if c['entry']!=a['entry'] or c['stop']!=a['initial_stop']:return False
         if c[PRIMARY_TARGET_ORIGIN]!=a.get(PRIMARY_TARGET_ORIGIN):return False
         if c[PRIMARY_TARGET_ORIGIN]=='ALTERNATIVE_BASE':
-            if legacy_rr or c.get(alt_horizon.DIGEST)!=a.get(alt_horizon.DIGEST) or not alt_horizon.historical_verified(c,now):return False
+            if legacy_rr or c.get(alt_horizon.DIGEST)!=a.get(alt_horizon.DIGEST) or not alt_horizon.historical_verified(c,now,opposing_zone=True):return False
         elif c[PRIMARY_TARGET_ORIGIN] not in ('NATIVE_DETECTOR','NATIVE_BASE'):return False
         frozen=[c.get(k) for k in PRIMARY_TARGET_ID_FIELDS]
         if c[PRIMARY_TARGET_FROZEN]!=frozen or a.get(PRIMARY_TARGET_FROZEN)!=frozen:return False
@@ -1631,8 +1631,8 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
     return selected
 
 
-def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None):
-    with alt_horizon.cycle(state['updated_ts'],state['instruments'],_primary_budget_enabled()):
+def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None,*,opposing_zone=False):
+    with alt_horizon.cycle(state['updated_ts'],state['instruments'],_primary_budget_enabled(),opposing_zone=opposing_zone):
         return _update(sc,book,state,inputs,transfers,allow_new,manual_requests,flow)
 
 def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None):
