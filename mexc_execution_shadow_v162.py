@@ -7,6 +7,7 @@ import math
 from collections import defaultdict
 from mexc_opportunity import cost_r
 from mexc_evidence import SHADOW_FAMILIES
+from alfa_research_ttl import limit_ttl_minutes
 
 M=60_000; HORIZON=18*60*M; MAX_AGE=20*60*M
 FIELDS=('signal_id','signal_event_key','family','side','trigger_tf','order_type','entry','stop','tp','risk','tick','rank_score','regime','signal_known_ts','limit_ttl_min','fee_rate','slippage_rate','entry_fee_rate','exit_fee_rate','entry_slip_rate','exit_slip_rate','spread_cost_rate')
@@ -27,10 +28,13 @@ def route_pairs(candidates):
         groups[c['signal_id']].setdefault(c['order_type'],c)
     return [g for g in groups.values() if set(g)=={'MARKET','LIMIT'} and g['MARKET']['signal_event_key']==g['LIMIT']['signal_event_key'] and g['MARKET']['side']==g['LIMIT']['side'] and g['MARKET']['family']==g['LIMIT']['family']]
 
-def arm(c,symbol,now):
+def arm(c,symbol,now,*,max_ttl_min=None):
     if not ready(c): raise ValueError('Non-ready arm')
     d={k:c[k] for k in FIELDS if k in c}; market=c['order_type']=='MARKET'
-    d.update(symbol=symbol,decision_ts=now,cursor=now,expires_ts=now+int(c.get('limit_ttl_min') or 8)*M,filled=market,opened_ts=now if market else None,result=None)
+    ttl=limit_ttl_minutes(c,max_ttl_min=max_ttl_min,limit=not market)
+    d.update(symbol=symbol,decision_ts=now,cursor=now,expires_ts=now+ttl*M,filled=market,opened_ts=now if market else None,result=None)
+    if max_ttl_min is not None and not market:
+        d.update(limit_ttl_min=ttl,research_ttl_cap_min=max_ttl_min)
     return d
 
 def finish(a,ts,why,px=None,quality='OBSERVED_M1'):

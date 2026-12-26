@@ -12,12 +12,13 @@ from statistics import mean
 from mexc_replay_v154 import read_bars,iso_ms,download
 import mexc_multi_scanner as sc
 from mexc_opportunity import SOFT,cost_r
+from alfa_research_ttl import limit_ttl_minutes
 M=60000; DAY=1440*M
 FAMILIES=('LIQUIDITY_SWEEP','TREND_PULLBACK','BREAKOUT_RETEST','MOMENTUM','FAILED_BREAKOUT','EXHAUSTION','EARLY_STRUCTURE_SHIFT','COUNTERTREND_WAVE','STRUCTURE_CONTINUATION')
 DEVELOPMENT_END=iso_ms('2026-11-28')
 
 
-def label(d,raw,idx,end,horizon=1080):
+def label(d,raw,idx,end,horizon=1080,*,max_ttl_min=None):
     """Causal, fixed bracket; unknown M1 sequence flagged, no pre-decision prices.
     LIMIT needs a tick penetration, stop-first, no same-bar favorable take.
     An unfilled order is not a win or loss; report zero opportunity R separately.
@@ -25,10 +26,14 @@ def label(d,raw,idx,end,horizon=1080):
     e,st,tp,tick,risk=[float(d[k]) for k in ('entry','stop','tp','tick','risk')]; side=d['side']; decision=d['decision_ts']
     if side not in (-1,1) or not all(math.isfinite(v) and v>0 for v in (e,st,tp,tick,risk)) or side*(e-st)<=0 or side*(tp-e)<=0: raise ValueError('invalid bracket')
     filled=d['order_type']=='MARKET'; opened=decision if filled else None
-    expiry=decision+int(d.get('limit_ttl_min') or 8)*M; cursor=decision; quality='OBSERVED_M1'; mfe=mae=0.
+    ttl=limit_ttl_minutes(d,max_ttl_min=max_ttl_min,limit=not filled)
+    expiry=decision+ttl*M; cursor=decision; quality='OBSERVED_M1'; mfe=mae=0.
     def done(reason,t,px=None):
-        return {'filled':filled,'opened_ts':opened,'closed_ts':t,'exit':px,'reason':reason,'quality':quality,'net_r':side*(px-e)/risk-cost_r(d,px,partial=False) if px is not None else 0. if reason in ('UNFILLED','UNFILLED_TARGET') else None,'mfe_r':mfe if filled else None,'mae_r':mae if filled else None}
-    for b in raw[idx:idx+horizon+int(d.get('limit_ttl_min') or 8)+2]:
+        result={'filled':filled,'opened_ts':opened,'closed_ts':t,'exit':px,'reason':reason,'quality':quality,'net_r':side*(px-e)/risk-cost_r(d,px,partial=False) if px is not None else 0. if reason in ('UNFILLED','UNFILLED_TARGET') else None,'mfe_r':mfe if filled else None,'mae_r':mae if filled else None}
+        if max_ttl_min is not None and d['order_type']=='LIMIT':
+            result.update(research_ttl_cap_min=max_ttl_min,effective_limit_ttl_min=ttl)
+        return result
+    for b in raw[idx:idx+horizon+ttl+2]:
         t=b.ts+M
         if t>end: break
         if b.ts!=cursor:
