@@ -4,7 +4,7 @@ import os
 
 
 # One-change release flag. Environment can veto, never authorize.
-ALFA_PAPER_ALPHA_RANKING = False
+ALFA_PAPER_ALPHA_RANKING = True
 
 
 def enabled():
