@@ -250,7 +250,7 @@ def flow_check(c, snap, book, cfg=None):
 
 
 # ------------------------------------------------------------------ the gate
-def check(c, snap, book, now, cfg=None):
+def check(c, snap, book, now, cfg=None, *, defer_flow=False):
     cfg = cfg or settings()
     verdict = dict(ok=True, reason=None)
     if freshness_enabled():
@@ -259,7 +259,11 @@ def check(c, snap, book, now, cfg=None):
         if not f['ok']:
             return {**verdict, 'ok': False, 'reason': f['reason']}
     if flow_enabled():
-        fl = flow_check(c, snap, book, cfg)
+        # Phase1 blocks all ticker/age gates and defers only unknown live
+        # microstructure. Full native flow runs at actual phase2 decision.
+        fl = flow_check(c, {} if defer_flow is True else snap, book,
+                        {**cfg,'flow_required':False} if defer_flow is True else cfg)
+        if defer_flow is True and fl['ok']:fl['status']='DEFERRED_PHASE2'
         verdict.update({k: v for k, v in fl.items() if k not in ('ok', 'reason')})
         if not fl['ok']:
             return {**verdict, 'ok': False, 'reason': fl['reason']}
@@ -284,7 +288,7 @@ def _append_log(st, row):
     del log[:-LOG_CAP]
 
 
-def filter_pool(pool, snaps, book, now):
+def filter_pool(pool, snaps, book, now, *, defer_flow=False):
     """Return (admitted candidates, per-symbol report). Pure w.r.t. the pool order."""
     if not enabled():
         return list(pool), {}
@@ -293,18 +297,19 @@ def filter_pool(pool, snaps, book, now):
     stats = st.setdefault('stats', dict(checked=0, passed=0, rejected={}))
     kept, report, seen = [], {}, set()
     for c in pool:
-        verdict = check(c, (snaps or {}).get(c.get('symbol')) or {}, book, now, cfg)
+        verdict = check(c, (snaps or {}).get(c.get('symbol')) or {}, book, now, cfg,
+                        **({'defer_flow':True} if defer_flow is True else {}))
         marker = (c.get('symbol'), c.get('signal_event_key') or c.get('signal_id'), verdict['reason'])
         fresh_marker = marker not in seen
         seen.add(marker)
-        if fresh_marker:
+        if fresh_marker and not (defer_flow is True and verdict['ok']):
             stats['checked'] += 1
         if verdict['ok']:
             # In place on purpose: v168 later tests `c is not selected` to avoid
             # starting a shadow probe that duplicates the admitted order.
             c['v176_gate'] = verdict
             kept.append(c)
-            if fresh_marker:
+            if fresh_marker and defer_flow is not True:
                 stats['passed'] += 1
             continue
         if fresh_marker:
@@ -315,6 +320,18 @@ def filter_pool(pool, snaps, book, now):
     for sym in report:
         report[sym] = report[sym][:8]
     return kept, report
+
+
+def record_phase2(book, pick, verdict, now):
+    """Count the actual complete flow verdict, never phase1 provisional pass."""
+    st=book.setdefault(KEY,{})
+    stats=st.setdefault("stats",dict(checked=0,passed=0,rejected={}))
+    stats["checked"]+=1
+    if verdict["ok"]:stats["passed"]+=1
+    else:
+        reason=verdict.get("reason") or "PHASE2_FLOW_UNKNOWN"
+        stats["rejected"][reason]=stats["rejected"].get(reason,0)+1
+        _append_log(st,_log_row(pick,verdict,now))
 
 
 def record_pick(book, pick, now):

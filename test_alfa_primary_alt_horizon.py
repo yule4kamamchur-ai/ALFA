@@ -1502,7 +1502,9 @@ class FirstPassagePassiveDiagnostic(unittest.TestCase):
                     return stock.fixture(url)
                 with patch.dict(os.environ,env,clear=True),patch('time.time',return_value=now/1000),patch('time.time_ns',return_value=now*1000000),patch('time.monotonic',return_value=1.),patch.object(MarketSession,'__call__',new=collect):
                     if i:
-                        with patch.object(sys,'argv',['alfa_runtime.py','--atlas-native','--state-dir',str(root)]),patch('os.umask'):
+                        # Isolate PR153 observer parity from the separately
+                        # tested, intentionally different Two-Phase request roster.
+                        with patch.object(sys,'argv',['alfa_runtime.py','--atlas-native','--atlas-two-phase-off','--state-dir',str(root)]),patch('os.umask'):
                             self.assertEqual(rt.main(),0)
                     else:
                         rt.run_one(root,**rt._ordinary_atlas_cli(root,False),jit_deals_refresh=True)

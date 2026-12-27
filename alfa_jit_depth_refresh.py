@@ -13,6 +13,7 @@ import re
 import time
 
 import alfa_primary_depth_gate as ordinary
+import alfa_depth_fallback as fallback
 import alfa_primary_alt_horizon as alt
 import mexc_microstructure_v164 as micro
 import mexc_signal_gate_v176 as gate
@@ -135,6 +136,7 @@ class Result:
     sizing: dict | None
     verdict: dict | None
     trade_capture: tuple | None = None
+    fallback_receipt: fallback.Receipt | None = None
 
     @property
     def ready(self):
@@ -148,7 +150,7 @@ def refreshed_pass(c):
 
 
 class Cycle:
-    def __init__(self, fetcher, nominal_ms, *, clock=_clock, trade_flow_diagnostics=False, jit_deals_refresh=False, candidate_authority=None):
+    def __init__(self, fetcher, nominal_ms, *, clock=_clock, trade_flow_diagnostics=False, jit_deals_refresh=False, candidate_authority=None, depth_fallback=False, two_phase=False, phase2_authority=None):
         self.fetcher = fetcher
         self.nominal = nominal_ms
         self.clock = clock
@@ -161,8 +163,135 @@ class Cycle:
         self._trade_flow_diagnostics=trade_flow_diagnostics is True
         self._jit_deals_refresh=jit_deals_refresh is True
         self._candidate_authority=candidate_authority
+        self._depth_fallback=depth_fallback is True
+        self._fallback_issued={}
+        self._two_phase=two_phase is True
+        self._phase2_authority=phase2_authority
+        self._phase2_observations={}
+        self._phase2_verdicts={}
+
+    def needs_fallback(self,c,age):
+        # A stale-but-bounded observation may only proceed to actual PR150.
+        return (self._depth_fallback and type(age) is int and
+                ordinary.MAX_AGE_MS<age<=fallback.candidate_cap(c))
+
+    def register_fallback(self,c,receipt,scope):
+        # Called only after authentic native PR150 recovery and atomic
+        # candidate replacement. No externally supplied candidate flag.
+        import atlas_intraday as pilot
+        if (self._depth_fallback and type(receipt) is fallback.Receipt
+                and pilot._SCOPE.get() is scope and scope.get("nominal_ms")==self.nominal
+                and receipt.variant==ordinary.variant_id(c)):
+            self._fallback_issued[id(c)]=(c,receipt,scope)
+            return True
+        return False
+
+    def authorized_age_limit(self,c,result,actual):
+        import atlas_intraday as pilot
+        if self._depth_fallback and result is not None and type(result.fallback_receipt) is fallback.Receipt:
+            rec=result.fallback_receipt
+            issued=self._fallback_issued.get(id(c))
+            snap=result.snapshot
+            row=result.row.get("requote") or {}
+            if (issued is not None and issued[0] is c and issued[1] is rec
+                    and issued[2] is pilot._SCOPE.get()
+                    and issued[2].get("nominal_ms")==self.nominal==result.nominal_ms
+                    and result.variant==rec.variant==result.row.get("variant_sha256")
+                    and row.get("original_variant")==rec.original_variant
+                    and row.get("decision_ms")==rec.decision==result.decision_ms
+                    and isinstance(snap,dict) and fallback.receipt_valid(c,rec.as_dict(),actual,
+                        source=snap["depth_ts"],receive=snap["depth_received_ts"],decision=result.decision_ms,
+                        digest=_depth_snapshot_hash(c["symbol"],snap))):
+                return fallback.candidate_cap(c)
+        return ordinary.MAX_AGE_MS
+
+    def creation_fallback_check(self,c,result,witness,actual):
+        # Authenticate the same PR150 receipt after the prior native gates.
+        # Sample the last cheap wall AFTER digest/authority calculations.
+        if result.fallback_receipt is None:
+            return None
+        limit=self.authorized_age_limit(c,result,actual)
+        ts=witness.get("source_ts")
+        checked=witness.get("checked_ms")
+        known=c.get("signal_known_ts")
+        valid=(limit>ordinary.MAX_AGE_MS and witness.get("status")=="PASS"
+               and witness.get("fresh_bbo_recheck")==result.fallback_receipt.as_dict()
+               and all(type(v) is int for v in (ts,checked,actual,known))
+               and 0<ts<=checked<=actual and _fresh_quote(c,result.snapshot,actual)
+               and self._valid_trade(result.snapshot,actual)
+               and (not gate.freshness_enabled() or gate.freshness(c,actual)["ok"])
+               and 0<=actual-known<trigger_age_limit(c.get("trigger_tf"))
+               and c.get("quote_valid") is True
+               and c.get("sizing") is result.sizing
+               and (result.trade_capture is None or self._deals_allowed(c,result.nominal_ms,actual)))
+        wall=time.time_ns()//1000000
+        # No hash/authority work remains after this cheap creation check.
+        if valid:
+            valid=(actual<=wall and wall//60000==actual//60000
+                   and 0<=wall-result.fallback_receipt.quote<=ordinary.MAX_AGE_MS
+                   and _fresh_quote(c,result.snapshot,wall) and self._valid_trade(result.snapshot,wall)
+                   and 0<=wall-known<trigger_age_limit(c.get("trigger_tf"))
+                   and (not gate.freshness_enabled() or gate.freshness(c,wall)["ok"]))
+        reason=None if valid and wall-ts<=limit else ordinary.STALE if valid else ordinary.UNKNOWN
+        status="PASS" if reason is None else "STALE" if reason==ordinary.STALE else "UNKNOWN"
+        result.row.update(status=status,reason=reason,after=self._timing(ts,witness.get("receive_ts"),wall))
+        if result.trade_capture is not None:
+            tape_source=result.trade_capture[1]
+            result.row["trade_refresh"].update(final_status=status,creation_checked_ms=wall,
+                    creation_depth_age_ms=wall-ts if type(ts) is int else None,
+                    creation_tape_age_ms=wall-tape_source)
+        if reason is not None:witness.update(status=status,reason=reason)
+        else:witness.update(checked_ms=wall,age_ms=wall-ts)
+        return reason
+
+    def phase2_record(self,c,snap,verdict,decision):
+        # No account writes from the network boundary. Authentic observations
+        # and evaluated verdicts are transferred to the native book afterward.
+        if not self._two_phase:return
+        sym=c.get('symbol')
+        if type(snap) is dict and self._timing(snap.get('depth_ts'),snap.get('depth_received_ts'),decision) is not None:
+            self._phase2_observations[sym]=dict(snap)
+        if type(verdict) is dict and type(verdict.get('ok')) is bool:
+            self._phase2_verdicts[sym]=(c,dict(verdict),decision)
+
+    def finish_phase2(self,book):
+        if not self._two_phase:return
+        if self._phase2_observations:
+            # These BBOs were received after t0; record their real receive
+            # clock, not the nominal scan clock. No missing-flow sample.
+            received=max(s['depth_received_ts'] for s in self._phase2_observations.values())
+            gate.observe(book,self._phase2_observations,received)
+        for c,verdict,decision in self._phase2_verdicts.values():
+            gate.record_phase2(book,c,verdict,decision)
+
+    def phase2_report(self,selected=()):
+        rows=self._rows
+        timings=[r['after'] for r in rows if type(r.get('after')) is dict]
+        receive=[t['source_to_receive_ms'] for t in timings]
+        ages=[t['total_age_ms'] for t in timings]
+        def span(values):
+            v=sorted(values)
+            return {'n':len(v),'median':v[(len(v)-1)//2] if v else None,
+                    'p95':v[max(0,math.ceil(.95*len(v))-1)] if v else None,'max':v[-1] if v else None}
+        return dict(status='OBSERVED' if rows else 'NO_FINALIST_REQUEST',
+                    attempted_symbols=sorted(self._attempted),attempts=len(rows),selected=len(selected),
+                    standard_pass=sum(r.get('status')=='PASS' and r.get('depth_policy_tag') in (None,fallback.STANDARD) for r in rows),
+                    fallback_market_pass=sum(r.get('status')=='PASS' and r.get('depth_policy_tag')==fallback.MARKET for r in rows),
+                    fallback_limit_pass=sum(r.get('status')=='PASS' and r.get('depth_policy_tag')==fallback.LIMIT for r in rows),
+                    deals_fetch_attempts=sum('trade_refresh' in r for r in rows),
+                    depth_fetch_attempts=sum(r.get('depth_fetch_attempted') is True for r in rows),
+                    ticker_recheck_attempts=sum(r.get('pr150_ticker_fetch_attempted') is True for r in rows),
+                    valid_depth_observations=len(timings),unmeasured_depth=sum(r.get('depth_fetch_attempted') is True for r in rows)-len(timings),
+                    source_to_receive_ms=span(receive),total_age_ms=span(ages),age_boundary='FINAL_CREATION_OR_REFUSAL',
+                    received_le_2000=sum(a<=2000 for a in receive),decided_le_2000=sum(a<=2000 for a in ages),
+                    decided_market_le_3000=sum(r.get('order_type')=='MARKET' and r['after']['total_age_ms']<=3000 for r in rows if type(r.get('after')) is dict),
+                    decided_limit_le_3500=sum(r.get('order_type')=='LIMIT' and r['after']['total_age_ms']<=3500 for r in rows if type(r.get('after')) is dict),
+                    rate_limited=self._rate_limited)
 
     def _deals_allowed(self,c,nominal,wall):
+        if self._two_phase:
+            try:return callable(self._phase2_authority) and self._phase2_authority(c,nominal,wall) is True
+            except Exception:return False
         if not self._jit_deals_refresh:return False
         if self._candidate_authority is None:return True # explicit detached fixture
         try:return self._candidate_authority(c,nominal,wall) is True
@@ -217,7 +346,12 @@ class Cycle:
             return skip("CLOCK_OR_QUOTE_EXPIRED")
         before = ordinary.check(c, old, nominal, before_clock)
         # UNKNOWN is not proof of a formerly valid native observation.
-        if before["status"] != "STALE":
+        if self._two_phase:
+            # The absent original snapshot is deliberate, not a fabricated
+            # stale book. All new flow comes from actual phase2 public GETs.
+            if before['status']!='UNKNOWN' or old:return skip('PHASE2_UNEXPECTED_BASELINE')
+            old={}
+        elif before["status"] != "STALE":
             return skip("BASELINE_NOT_STALE")
         # Never start a GET without a fresh frozen native quote/mark.
         # A missing/invalid retained tape is still a hard rejection unless
@@ -228,16 +362,18 @@ class Cycle:
             return skip("SYMBOL_UNKNOWN")
         if not _fresh_quote(c, {"best_bid": c.get("bid"), "best_ask": c.get("ask")}, before_clock):
             return skip("BBO_OR_MARK_INVALID")
-        needs_tape=not self._valid_trade(old,before_clock)
+        needs_tape=self._two_phase or not self._valid_trade(old,before_clock)
         targeted=self._deals_allowed(c,nominal,before_clock)
         detail=None
         if needs_tape:
-            if self._trade_flow_diagnostics or self._jit_deals_refresh:
+            if self._two_phase:
+                detail={'status':'DEFERRED_PHASE2'}
+            elif self._trade_flow_diagnostics or self._jit_deals_refresh:
                 try:detail=micro.trade_flow_preflight_diagnostic(old,before_clock)
                 except Exception:detail={'status':'OBSERVER_ERROR'}
             if not targeted:return skip("TRADE_FLOW_INVALID",detail)
         # The unchanged gate also protects signal age & existing spread/flow.
-        if not gate.check(c,old,book,before_clock)["ok"]:
+        if not gate.check(c,old,book,before_clock,**({'defer_flow':True} if self._two_phase else {}))["ok"]:
             return skip("FLOW_GATE_REJECTED")
         if callable(allowed) and not allowed():
             return skip("COOLDOWN")
@@ -251,7 +387,7 @@ class Cycle:
                     or not _fresh_quote(c,{"best_bid":c.get("bid"),"best_ask":c.get("ask")},request_clock)):
                 return skip("JIT_DEALS_CLOCK_OR_QUOTE_CHANGED",detail)
             if not self._deals_allowed(c,nominal,request_clock):return skip("JIT_DEALS_SCOPE_EXPIRED",detail)
-            if not gate.check(c,old,book,request_clock)["ok"]:return skip("FLOW_GATE_REJECTED",detail)
+            if not gate.check(c,old,book,request_clock,**({'defer_flow':True} if self._two_phase else {}))["ok"]:return skip("FLOW_GATE_REJECTED",detail)
             if callable(allowed) and not allowed():return skip("COOLDOWN")
         self._attempted.add(symbol)
         row = dict(identity(), status="ERROR", reason="JIT_ERROR",
@@ -281,7 +417,7 @@ class Cycle:
                 # the shared monotonic budget or owner cutoff, including pool
                 # and limiter waits. Detached test fetchers remain callable.
                 scoped=getattr(self.fetcher,"fetch_jit_scoped",None)
-                if needs_tape and self._candidate_authority is not None and callable(scoped):
+                if needs_tape and (self._candidate_authority is not None or self._two_phase) and callable(scoped):
                     def authorize():
                         wall=self.clock()
                         return (type(wall) is int and nominal<=wall and wall//60000==nominal//60000
@@ -323,6 +459,7 @@ class Cycle:
                 trade={**old,**new_tape}
                 verdict=gate.check(c,trade,book,tape_rcv)
                 if not verdict["ok"]:
+                    self.phase2_record(c,None,verdict,tape_rcv)
                     return failed(verdict.get("reason") or "JIT_DEALS_FLOW_BLOCKED",tape_rcv)
                 if callable(allowed) and not allowed():
                     self._rate_limited=True
@@ -351,7 +488,7 @@ class Cycle:
                 return failed("JIT_INVALID_RESPONSE", rcv)
             d = payload["data"]
             ts = d.get("timestamp")
-            if type(ts) is not int or not 0 < ts <= rcv or rcv < depth_start_clock or ts < before["source_ts"] or (c.get("primary_target_origin")=="ALTERNATIVE_BASE" and ts<nominal):
+            if type(ts) is not int or not 0 < ts <= rcv or rcv < depth_start_clock or (before["source_ts"] is not None and ts < before["source_ts"]) or (c.get("primary_target_origin")=="ALTERNATIVE_BASE" and ts<nominal):
                 return failed("JIT_INVALID_SOURCE_CLOCK", rcv)
             for side in ("asks", "bids"):
                 # Actual REST contracts/order counts; reject malformed, duplicate,
@@ -362,7 +499,7 @@ class Cycle:
                                for r in levels)
                         or len({r[0] for r in levels}) != len(levels)):
                     return failed("JIT_INCOMPLETE_DEPTH", rcv)
-            if rcv-ts > ordinary.MAX_AGE_MS:
+            if rcv-ts > ordinary.MAX_AGE_MS and not self.needs_fallback(c,rcv-ts):
                 snap = dict(depth_ts=ts, depth_received_ts=rcv)
                 return failed(ordinary.STALE, rcv, "STALE", snap)
             snap = micro.parse_depth(payload, rcv)
@@ -374,12 +511,18 @@ class Cycle:
             if needs_tape and not self._deals_allowed(c,nominal,decision):
                 return failed("JIT_DEALS_SCOPE_EXPIRED",decision,snap=snap)
             if decision-ts > ordinary.MAX_AGE_MS:
+                if self.needs_fallback(c,decision-ts):
+                    # Return the parsed observation only as a failed attempt,
+                    # never as a ready Result. PR150 owns authentic recheck.
+                    return failed(fallback.RECHECK_REQUIRED,decision,snap=snap)
                 return failed(ordinary.STALE, decision, "STALE", snap)
+            if self._two_phase:self.phase2_record(c,snap,None,decision)
             if not _fresh_quote(c, snap, decision):
                 return failed("JIT_BBO_OR_MARK_CHANGED", decision, snap=snap)
             if not self._valid_trade(snap, decision):
                 return failed("JIT_TRADE_FLOW_STALE", decision, snap=snap)
             verdict = gate.check(c, snap, book, decision)
+            self.phase2_record(c,snap,verdict,decision)
             if not verdict["ok"]:
                 return failed(verdict.get("reason") or "JIT_FLOW_BLOCKED", decision, snap=snap)
             if capture is not None:capture=(*capture,_depth_snapshot_hash(symbol,snap))
@@ -454,7 +597,15 @@ class Cycle:
             proof.update(age_ms=actual-ts, snapshot_sha256=ordinary._hash(
                 [c["symbol"], ts, rcv, snap["best_bid"], snap["best_ask"], micro.REST_DEPTH_LAYOUT,
                  snap["depth_count_imbalance"], snap["depth_qty_imbalance"]]))
-            proof.update(status="PASS", reason=None) if proof["age_ms"] <= ordinary.MAX_AGE_MS else proof.update(status="STALE", reason=ordinary.STALE)
+            limit=self.authorized_age_limit(c,result,actual)
+            if proof["age_ms"]<=limit and (result.fallback_receipt is None or limit>ordinary.MAX_AGE_MS):
+                proof.update(status="PASS",reason=None)
+                if self._depth_fallback or getattr(self,"_two_phase",False):
+                    proof["depth_policy_tag"]=fallback.STANDARD
+                    if limit>ordinary.MAX_AGE_MS:
+                        proof.update(depth_policy_tag=fallback.tag(c),fresh_bbo_recheck=result.fallback_receipt.as_dict())
+                    result.row["depth_policy_tag"]=proof["depth_policy_tag"]
+            else:proof.update(status="STALE",reason=ordinary.STALE)
         result.row.update(status=proof["status"], reason=proof["reason"])
         if result.trade_capture is not None:
             result.row["trade_refresh"].update(final_status="PRE_CREATION_PASS" if proof["status"]=="PASS" else proof["status"],
@@ -484,7 +635,7 @@ class Cycle:
                 and tape.get("snapshot_sha256")==result.trade_capture[-2]):
             reason=ordinary.UNKNOWN
         elif not self._deals_allowed(c,result.nominal_ms,actual):reason="JIT_DEALS_SCOPE_EXPIRED"
-        elif actual-ts>ordinary.MAX_AGE_MS:reason=ordinary.STALE
+        elif actual-ts>self.authorized_age_limit(c,result,actual):reason=ordinary.STALE
         elif actual-tape_source>micro.MAX_AGE_MS:reason="JIT_TRADE_FLOW_STALE"
         elif (not 0<=actual-known<trigger_age_limit(c.get("trigger_tf"))
               or c.get("quote_valid") is not True or not _fresh_quote(c,snap,actual)
@@ -507,7 +658,12 @@ class Cycle:
                     jit_skip_counts=dict(self._skip_counts),jit_skip_records=list(self._skips),
                     jit_skip_omitted=max(0,sum(self._skip_counts.values())-len(self._skips)),
                     jit_records=[dict(r,selected=r["variant_sha256"] in {ordinary.variant_id(c) for c in selected}) for r in self._rows])
-        if self._jit_deals_refresh:
+        if self._depth_fallback or getattr(self,"_two_phase",False):
+            out.update(depth_fallback_enabled=self._depth_fallback,
+                       depth_policy_pass_counts={t:sum(r.get("depth_policy_tag")==t and r.get("status")=="PASS"
+                            for r in self._rows) for t in (fallback.STANDARD,fallback.MARKET,fallback.LIMIT)},
+                       depth_fallback_recheck_attempts=sum(r.get("fallback_recheck_attempted") is True for r in self._rows))
+        if self._jit_deals_refresh or self._two_phase:
             tapes=[r["trade_refresh"] for r in self._rows if "trade_refresh" in r]
             out.update(jit_deals_attempts=len(tapes),
                        jit_depth_fetch_calls=sum(r.get("depth_fetch_attempted") is True for r in self._rows),

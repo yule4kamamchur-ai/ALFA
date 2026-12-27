@@ -61,7 +61,7 @@ def update_latency(root,state):
     return {'expected_sec':expected,'last_interval_sec':interval,'samples':n,'median_sec':rows[n//2] if n else None,
             'p95_sec':rows[max(0,math.ceil(.95*n)-1)] if n else None,'over_180_sec':sum(x>180 for x in rows),'last_scan_sec':d.get('last_scan_sec')}
 
-def update(sc,root,state,inputs,flow,allow_new=True,legacy_ledger=(),primary_profit=False,manual_requests=(),allow_new_primary=None,*,jit_depth_fetcher=None,opposing_zone=False,jit_deals_refresh=False):
+def update(sc,root,state,inputs,flow,allow_new=True,legacy_ledger=(),primary_profit=False,manual_requests=(),allow_new_primary=None,*,jit_depth_fetcher=None,opposing_zone=False,jit_deals_refresh=False,two_phase=False,depth_fallback=False):
     """root is a transactional copy owned by caller. No writes to main slots."""
     now=int(state['updated_ts']);books=root.setdefault('books',{});latency=update_latency(root,state);result={};observations={}
     # Use a fixed hypothetical $100 per account. Parent sizing defaults may be
@@ -116,7 +116,9 @@ def update(sc,root,state,inputs,flow,allow_new=True,legacy_ledger=(),primary_pro
                     **({"manual_requests":manual_requests} if primary_profit and manual_requests else {}),
                     **({"jit_depth_fetcher":jit_depth_fetcher} if primary_profit and v168_on and ab_source is None and not manual_requests and jit_depth_fetcher is not None else {}),
                     **({"jit_deals_refresh":True} if ordinary and jit_deals_refresh is True else {}),
-                    **({"opposing_zone":True} if primary_profit and v168_on and ab_source is None and not manual_requests and opposing_zone is True else {}))
+                    **({"opposing_zone":True} if primary_profit and v168_on and ab_source is None and not manual_requests and opposing_zone is True else {}),
+                    **({"two_phase":True} if ordinary and two_phase is True else {}),
+                    **({"depth_fallback":True} if ordinary and depth_fallback is True and two_phase is True else {}))
                 if ab_source is not None:
                     try:ab_source_finish(ab_source,prior_primary,summary)
                     except Exception:pass
@@ -143,6 +145,10 @@ def update(sc,root,state,inputs,flow,allow_new=True,legacy_ledger=(),primary_pro
         is_st=profile in v166.PROFILES
         is_new=profile in v165.CONFIGS or is_st
         profile_allow=st_on if is_st else allow_new and (not is_new or (risk5_on if profile.startswith('EQ5') else new_on))
+        # Flow-dependent comparison variants cannot claim a same-feed new
+        # nomination when phase1 intentionally has no live microstructure.
+        flow_unavailable=two_phase is True and profile in ('REGIME_FLOW','EQ3_FLOW')
+        if flow_unavailable:profile_allow=False
         if not profile_allow and profile not in books:continue
         try:
             book=deepcopy(books.get(profile,{}));book.setdefault('started_ts',now)
@@ -215,6 +221,7 @@ def update(sc,root,state,inputs,flow,allow_new=True,legacy_ledger=(),primary_pro
                 cutoff=now-7*86400000;weekly=sum((book.get(k+'_history',[]) for k in SLOTS),[]);weekly=[h for h in weekly if h['closed_ts']>=cutoff]
                 covered=book.get('archived_last_closed_ts',0)<cutoff
                 summary.update(st166=st_diagnostics,allow_new=profile_allow,extra_spread_bps=4,route='SUPERTREND_PLUS_LEGACY' if profile=='ST_M15_HYBRID' else 'SUPERTREND_ONLY',weekly_closed_usdt=round(sum(h['net_usd'] for h in weekly),4) if covered else None,weekly_full=covered and book['started_ts']<=cutoff)
+            if flow_unavailable:summary['microstructure_status']='UNAVAILABLE_TWO_PHASE_NO_SHARED_FEED'
             book['last_summary']=summary;books[profile]=book;result[profile]=summary
         except Exception as exc:
             logging.exception('v16.4 independent PAPER failed: %s',profile);result[profile]={'mode':'ERROR','error':type(exc).__name__,'previous':books.get(profile,{}).get('last_summary')}

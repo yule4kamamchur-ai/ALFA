@@ -1505,6 +1505,11 @@ def _observed_rejection_codes(candidate):
     return codes if isinstance(codes,(tuple,list)) else ()
 
 
+def _phase2_cooling(book,c,now):
+    from atlas_cooldown import cooling
+    return cooling(book,c,now)
+
+
 def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=None,*,primary_depth_required=False,primary_depth_snapshot=None):
     """PAPER transaction: stage real scanner admission; commit cancellation
     only if an independently eligible MARKET actually opens. No global risk bypass.
@@ -1566,6 +1571,7 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=N
 def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,final_rejections=None,*,primary_depth_required=False,primary_depth_snapshots=None,primary_depth_refresh=None):
     if is_quiet_hours(now):return []
     selected=[];depth_ordinal=0
+    phase2=primary_depth_refresh is not None and getattr(primary_depth_refresh,'_two_phase',False) is True
     if primary_depth_required:
         # No candidate may inherit an earlier final check. Same native
         # per-symbol observation is carried to the actual creation boundary.
@@ -1579,10 +1585,19 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
         return primary_depth_snapshots.get(pick['symbol']) if isinstance(primary_depth_snapshots,dict) else None
     for pick in ranked_candidates(eligible):
         k=slot(pick['symbol'])
+        if phase2 and _phase2_cooling(book,pick,now):
+            _record_final_rejection(final_rejections,pick,'PHASE2_SYMBOL_SIDE_COOLDOWN')
+            continue
         cap=budget(book)
         free=risk_slots(book,now,cap)['free_slots']
         if not free:
             if replaceable is None or selected:break
+            if phase2:
+                # Adaptive currently cannot nominate with an active position.
+                # Never introduce a delayed cancellation of another pending
+                # order from a t0 observation without a causal fill recheck.
+                _record_final_rejection(final_rejections,pick,'PHASE2_PENDING_REPLACEMENT_UNPROVEN')
+                continue
             if not market_beats_pending(pick,replaceable):break
             record=admit_market_replacement(sc,book,replaceable,pick,now,cap,diag,final_rejections,
                 **({'primary_depth_required':True,'primary_depth_snapshot':snapshot(pick)} if primary_depth_required else {}))
@@ -1617,6 +1632,8 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
                 if is_quiet_hours(decision_ms) or not _primary_funded_preview_money_ok(candidate,candidate.get('sizing')):
                     return None
                 if decision_ms-candidate.get('signal_known_ts',0)>=sc.trigger_age_limit(candidate.get('trigger_tf')):
+                    return None
+                if phase2 and (_phase2_cooling(book,candidate,decision_ms) or not risk_slots(book,decision_ms,cap)['free_slots']):
                     return None
                 # The primary leverage receipt historically binds verified_ts
                 # to placed_ts. Re-run native sizing, not timestamp rewriting.
@@ -1671,17 +1688,19 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
     return selected
 
 
-def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None,*,opposing_zone=False,jit_depth_fetcher=None,jit_deals_refresh=False):
+def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None,*,opposing_zone=False,jit_depth_fetcher=None,jit_deals_refresh=False,two_phase=False,depth_fallback=False):
     with alt_horizon.cycle(state['updated_ts'],state['instruments'],_primary_budget_enabled(),opposing_zone=opposing_zone):
         return _update(sc,book,state,inputs,transfers,allow_new,manual_requests,flow,jit_depth_fetcher=jit_depth_fetcher,
-                       **({'jit_deals_refresh':True} if jit_deals_refresh is True else {}))
+                       **({'jit_deals_refresh':True} if jit_deals_refresh is True else {}),
+                       **({'two_phase':True} if two_phase is True else {}),
+                       **({'depth_fallback':True} if depth_fallback is True else {}))
 
-def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None,*,jit_depth_fetcher=None,jit_deals_refresh=False):
+def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None,*,jit_depth_fetcher=None,jit_deals_refresh=False,two_phase=False,depth_fallback=False):
     private_policy=independent_shadow.current_policy()
     if private_policy is None:independent_shadow.observe_feed(sc,book,state,inputs,flow)
     elif manual_requests:raise ValueError('Manual requests forbidden in independent Shadow')
     now=int(state['updated_ts']);book.setdefault('started_ts',now)
-    jit_cycle=None
+    jit_cycle=None;phase2=False
     if (jit_depth_fetcher is not None and private_policy is None and _primary_budget_enabled()
             and allow_new and not manual_requests and not candidate_v2.enabled()):
         from alfa_jit_depth_refresh import Cycle
@@ -1689,12 +1708,17 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         from mexc_microstructure_v164 import TRADE_FLOW_DIAGNOSTIC_VERSION
         import atlas_intraday as pilot
         native_scope=pilot._SCOPE.get()
+        phase2=(two_phase is True and native_scope is not None and native_scope.get('book') is book
+                and native_scope.get('two_phase') is True and native_scope.get('nominal_ms')==now
+                and (state.get('health') or {}).get('microstructure_schedule')=='TWO_PHASE')
         deals=(jit_deals_refresh is True and native_scope is not None
                and native_scope.get('book') is book and native_scope.get('jit_deals_refresh') is True
                and native_scope.get('coexistence') is True and native_scope.get('nominal_ms')==now)
         jit_cycle=Cycle(jit_depth_fetcher,now,**({'trade_flow_diagnostics':True}
             if type(tape_report) is dict and tape_report.get('version')==TRADE_FLOW_DIAGNOSTIC_VERSION else {}),
-            **({'jit_deals_refresh':True,'candidate_authority':pilot.legacy_deals_authorized} if deals else {}))
+            **({'jit_deals_refresh':True,'candidate_authority':pilot.legacy_deals_authorized} if deals else {}),
+            **({'two_phase':True,'phase2_authority':pilot.phase_two_authorized} if phase2 else {}),
+            **({'depth_fallback':True} if phase2 and depth_fallback is True else {}))
     audit=CycleAudit(now,origin_diagnostics=_primary_budget_enabled(),market_diagnostics=_primary_budget_enabled(),base_context_diagnostics=_primary_budget_enabled(),
         native_ab_session=(book.get(paper_session.KEY) or {}).get('id') if private_policy is None and _primary_budget_enabled() else None,
         native_ab_build=os.getenv('GITHUB_SHA'))
@@ -1726,7 +1750,9 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         cap_night_limit(active)
     # v17.6: fresh public order-flow snapshots (spread / book / trade imbalance), same freshness rule as the research flow.
     flow_snaps={sym:flow_fresh((flow or {}).get(sym),now) for sym in data}
-    gate.observe(book,flow_snaps,now)
+    # No fabricated spread history for deferred symbols. Only actual phase2
+    # BBOs can enter the rolling history, after their decision is complete.
+    if not phase2:gate.observe(book,flow_snaps,now)
     selected_manual,manual_results=manual.prepare_requests(book,manual_requests,now,positions(book),rows(book,'_history')) if manual_requests else ({},{})
     # Advance OPENs before PENDING_LIMIT, regardless of symbol order.
     for sym in sorted(data,key=lambda sym:bool((book.get(slot(sym)+'_active') or {}).get('phase')=='PENDING_LIMIT')):
@@ -2101,7 +2127,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     audit_available=list(eligible);audit_after_gate=list(eligible)
     # v17.6: signal freshness + order-flow veto, main account only. Shadow probes keep the unfiltered candidates.
     if eligible:
-        eligible,gate_report=gate.filter_pool(eligible,flow_snaps,book,now)
+        eligible,gate_report=gate.filter_pool(eligible,flow_snaps,book,now,**({'defer_flow':True} if phase2 else {}))
         for sym,items in gate_report.items():diag.setdefault(sym,{})['v176_gate']=items
         audit_after_gate=list(eligible)
         eligible,p_report=v175.filter_pool(eligible,state.get('btc_macro'),book,now)
@@ -2143,6 +2169,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     selected=admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable,final_rejections,
         **({'primary_depth_required':True,'primary_depth_snapshots':flow_snaps} if native_depth_required else {}),
         **({'primary_depth_refresh':jit_cycle} if native_depth_required and jit_cycle is not None else {}))
+    if phase2:jit_cycle.finish_phase2(book)
     if adaptive_plan is not None:
         try:
             if jit_cycle is not None:
@@ -2212,6 +2239,11 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
             'relative_opposed':cfg.enable_relative_opposed_guard,'counts':deepcopy(book.get('cat_a_counts',{}))}
         if _primary_budget_enabled():summary['cat_a_entry_audit'].update(max_net_rr=PRIMARY_MAX_NET_RR,min_gross_rr=PRIMARY_MIN_GROSS_RR)
     if measure_depth:summary['depth_target_freshness']=depth_target_counts
+    if (state.get('health') or {}).get('microstructure_schedule')=='TWO_PHASE':
+        summary['two_phase_scan']={**(state['health'].get('two_phase_scan') or {}),
+            'stage1_targets':len(audit.targets),'stage1_funded_pool':len(pool),
+            'stage1_ranked_pool':len(eligible),'stage2_enabled':phase2,
+            'stage2':jit_cycle.phase2_report(selected) if phase2 else {'status':'NO_AUTHORIZED_FINALISTS_OR_DRAIN'}}
     if native_depth_required:
         from alfa_primary_depth_gate import report as final_depth_report
         summary['primary_depth_final_gate']=final_depth_report(eligible,selected)

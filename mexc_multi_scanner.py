@@ -1207,7 +1207,7 @@ def _advance_single_slot(
             if primary_depth_required and primary_depth_refresh is not None and primary_depth_resizer is not None:
                 jit_result=primary_depth_refresh.try_refresh(pick,memory,primary_depth_snapshot,now_ms,
                                                             size_for_time=primary_depth_resizer)
-                if jit_result is not None and not jit_result.ready and jit_result.row.get('reason')=='JIT_BBO_OR_MARK_CHANGED':
+                if jit_result is not None and not jit_result.ready and jit_result.row.get('reason') in ('JIT_BBO_OR_MARK_CHANGED','JIT_DEPTH_FALLBACK_RECHECK_REQUIRED'):
                     from atlas_requote import recover
                     jit_result=recover(primary_depth_refresh,jit_result,pick,memory,primary_depth_snapshot,budget)
                 if jit_result is not None and jit_result.ready:
@@ -1299,8 +1299,15 @@ def _advance_single_slot(
                 if primary_depth_required:
                     from alfa_primary_depth_gate import check as _depth_check
                     checked=time.time_ns()//1000000
-                    witness=(primary_depth_refresh.final_check(pick,jit_result,primary_depth_snapshot,checked)
-                             if jit_result is not None else _depth_check(pick,primary_depth_snapshot,now_ms,checked))
+                    # Deferred native admission MUST carry an actual phase2
+                    # result with its authentic fresh tape receipt. A skipped
+                    # attempt can never fall back to an injected old snapshot.
+                    phase2=getattr(primary_depth_refresh,'_two_phase',False) is True
+                    if phase2 and (jit_result is None or not jit_result.ready or jit_result.trade_capture is None):
+                        witness=_depth_check(pick,None,now_ms,checked)
+                    else:
+                        witness=(primary_depth_refresh.final_check(pick,jit_result,primary_depth_snapshot,checked)
+                                 if jit_result is not None else _depth_check(pick,primary_depth_snapshot,now_ms,checked))
                     pick["primary_depth_admission"]=witness
                     if witness["status"]!="PASS":
                         pick.update(status="WATCH",status_ua="DEPTH НЕСВІЖИЙ АБО НЕПІДТВЕРДЖЕНИЙ",
@@ -1361,11 +1368,13 @@ def _advance_single_slot(
                             # The additional scoped authorization is after
                             # native Depth proof/hash work. Recheck final
                             # wall, but never rewrite a successful JIT hash.
+                            depth_limit=(primary_depth_refresh.authorized_age_limit(pick,jit_result,final_wall)
+                                         if jit_ready else MAX_AGE_MS)
                             if (final_wall<wall or final_wall<witness["checked_ms"] or
                                     (jit_ready and final_wall//60000!=admission_now//60000)
-                                    or final_wall-witness["source_ts"]>MAX_AGE_MS):
+                                    or final_wall-witness["source_ts"]>depth_limit):
                                 reason=STALE if (final_wall>=witness["checked_ms"] and
-                                                   final_wall-witness["source_ts"]>MAX_AGE_MS) else UNKNOWN
+                                                   final_wall-witness["source_ts"]>depth_limit) else UNKNOWN
                                 witness.update(status="STALE" if reason==STALE else "UNKNOWN",reason=reason)
                                 if jit_ready:
                                     jit_result.row.update(status=witness["status"],reason=reason,
@@ -1394,6 +1403,16 @@ def _advance_single_slot(
                     final_wall=time.time_ns()//1000000
                     reason=primary_depth_refresh.creation_recheck(pick,jit_result,witness,final_wall,
                         minimum_wall=coexist_checked_wall)
+                    if reason is not None:
+                        pick.update(status="WATCH",alpha_execution_reason=reason)
+                        pick.setdefault("rejection_codes",[]).append(reason)
+                        pick["sizing"]=prior_sizing
+                        if prior_flow is None:pick.pop("v176_gate",None)
+                        else:pick["v176_gate"]=prior_flow
+                        active=None
+                if active is not None and jit_result is not None and jit_result.fallback_receipt is not None:
+                    final_wall=time.time_ns()//1000000
+                    reason=primary_depth_refresh.creation_fallback_check(pick,jit_result,witness,final_wall)
                     if reason is not None:
                         pick.update(status="WATCH",alpha_execution_reason=reason)
                         pick.setdefault("rejection_codes",[]).append(reason)
@@ -1645,7 +1664,7 @@ def refresh_boundary_rows(data, counts, cut, sync_cut, fetcher, denied, on_error
 
 
 def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_pct=3., max_leverage=5.,
-             memory=None, apply_locks=True, primary_profit=False, trade_flow_diagnostics=False) -> dict[str, Any]:
+             memory=None, apply_locks=True, primary_profit=False, trade_flow_diagnostics=False, two_phase=False) -> dict[str, Any]:
     """Bounded parallel data collection, independent failures, quote fetched last."""
     started=time.monotonic(); cut=now_ms if now_ms is not None else int(time.time()*1000)
     provenance=market_receipts.current()
@@ -1749,13 +1768,16 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
                 errors=[e for e in errors if not e.startswith(f"{sym}/{dst}:")]
     timings["candles_s"]=round(time.monotonic()-started,3)
     micro={};research_inputs={}
-    deals_diagnostics={} if primary_profit is True and trade_flow_diagnostics is True else None
+    # Phase 1 contains no Depth/deals calls. Closed bars, ticker and contract
+    # metadata are the real data used to establish native setup and economics.
+    phase1=two_phase is True and primary_profit is True
+    deals_diagnostics={} if primary_profit is True and trade_flow_diagnostics is True and not phase1 else None
     deals_diag_kw={'deals_diagnostics':deals_diagnostics} if deals_diagnostics is not None else {}
     # Freeze the original request roster/eligibility at the original call site.
     # No added query, cache, or change to funding histories or rate limiter.
     depth_last=primary_profit and os.getenv('ALFA_PRIMARY_DEPTH_LAST','false').strip().lower()=='true'
     late_depth=False
-    if parallel.flow_enabled() and not skipped and not denied:
+    if parallel.flow_enabled() and not skipped and not denied and not phase1:
         try:
             from mexc_microstructure_v164 import collect
             micro_start=time.monotonic()
@@ -1911,6 +1933,11 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
             logging.exception('Optional v16.4 public microstructure collection failed')
     if late_depth:now=now_ms if now_ms is not None else int(time.time()*1000)
     trade_flow_report={}
+    if phase1:
+        trade_flow_report['two_phase_scan']={'status':'PHASE1_DEFERRED_FLOW','stage1_assets':len(results),
+            'expected_assets':len(scan_specs),'initial_depth_gets':0,'initial_deals_gets':0,
+            'unobserved_flow_symbols':[x['symbol'] for x in scan_specs]}
+        trade_flow_report['trade_flow_diagnostics']={'status':'DEFERRED_TO_NATIVE_FINALIST'}
     if deals_diagnostics is not None:
         try:
             from mexc_microstructure_v164 import trade_flow_diagnostic_report
@@ -1928,7 +1955,7 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
     timings["scan_s"]=round(time.monotonic()-started,3)
     return {"version":SCANNER_VERSION,"exchange":"MEXC","updated_ts":now,"scan_started_ts":cut,
         "updated_kyiv":datetime.fromtimestamp(now/1000,tz=timezone.utc).astimezone(KYIV_TZ).strftime("%d.%m.%Y %H:%M"),
-        "health":{"microstructure_schedule":"DEPTH_LAST" if late_depth else "ORIGINAL","status":"DEGRADED" if errors or any(r.get("status_ua")=="ДАНІ НЕСВІЖІ" or not r.get("candles_1m") for r in results) else "OK","timings":timings,"expected_interval_sec":int(os.getenv("MEXC_SCAN_INTERVAL_SEC","180")),"assets":len(results),"expected_assets":len(scan_specs),"errors":len(errors),"recovered":recovered,"derived":derived,"source":"GITHUB_ACTIONS" if os.getenv("GITHUB_RUN_ID") else "WORKER_OR_LOCAL","run_id":os.getenv("GITHUB_RUN_ID"),"run_attempt":os.getenv("GITHUB_RUN_ATTEMPT"),"api_base":MEXC_BASE,"api_http_statuses":http_statuses,"access_denied":bool(denied),"fanout_skipped":skipped,**trade_flow_report},
+        "health":{"microstructure_schedule":"TWO_PHASE" if phase1 else "DEPTH_LAST" if late_depth else "ORIGINAL","status":"DEGRADED" if errors or any(r.get("status_ua")=="ДАНІ НЕСВІЖІ" or not r.get("candles_1m") for r in results) else "OK","timings":timings,"expected_interval_sec":int(os.getenv("MEXC_SCAN_INTERVAL_SEC","180")),"assets":len(results),"expected_assets":len(scan_specs),"errors":len(errors),"recovered":recovered,"derived":derived,"source":"GITHUB_ACTIONS" if os.getenv("GITHUB_RUN_ID") else "WORKER_OR_LOCAL","run_id":os.getenv("GITHUB_RUN_ID"),"run_attempt":os.getenv("GITHUB_RUN_ATTEMPT"),"api_base":MEXC_BASE,"api_http_statuses":http_statuses,"access_denied":bool(denied),"fanout_skipped":skipped,**trade_flow_report},
         "defaults":{"deposit_usdt":deposit,"risk_pct":risk_pct,"max_leverage":max_leverage},
         "btc_macro":btc_macro,"top_pick":top,"instruments":ranked,"ready_count":sum(r["status"]=="READY" for r in ranked),
         "watch_count":sum(r["status"]=="WATCH" for r in ranked),"errors":errors, **({"_v164_inputs":research_inputs,"_v164_flow":micro} if parallel_on or memory.get(parallel.KEY) else {})}
@@ -2106,13 +2133,17 @@ def publish_h4_chart(state, output):
 
 
 @archival_cycle
-def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_json, manual_requests=(), allow_new=True, jit_depth=False, opposing_zone=False, trade_flow_diagnostics=False, jit_deals_refresh=False):
+def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_json, manual_requests=(), allow_new=True, jit_depth=False, opposing_zone=False, trade_flow_diagnostics=False, jit_deals_refresh=False, two_phase=False, depth_fallback=False):
     from alfa_public_market_session import MarketSession
     if jit_depth is True and type(fetcher) is not MarketSession:
         raise ValueError('ALFA JIT requires one owned market session with shared limiter/cooldown')
     if jit_deals_refresh is True and not (jit_depth is True and opposing_zone is True
             and trade_flow_diagnostics is True and allow_new is True and not manual_requests):
         raise ValueError('ALFA JIT deals refresh is only for explicit ordinary combined new entries')
+    if two_phase is True and not (jit_depth is True and opposing_zone is True and trade_flow_diagnostics is True and allow_new is True and not manual_requests):
+        raise ValueError("ALFA two-phase requires ordinary native JIT context")
+    if depth_fallback is True and two_phase is not True:
+        raise ValueError("ALFA fallback requires native two-phase context")
     output.parent.mkdir(parents=True,exist_ok=True); memory_path.parent.mkdir(parents=True,exist_ok=True)
     with open(str(memory_path)+".lock","a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -2134,7 +2165,8 @@ def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_js
         prepared_book = (deepcopy(mem.get(parallel_key,{}))
                          if jit_depth is True and allow_new and not manual_requests else None)
         state=run_scan(fetcher=fetcher,deposit=deposit,risk_pct=risk,max_leverage=lev,memory=mem,apply_locks=False,primary_profit=True,
-                       **({'trade_flow_diagnostics':True} if trade_flow_diagnostics is True and jit_depth is True and not manual_requests else {}))
+                       **({'trade_flow_diagnostics':True} if trade_flow_diagnostics is True and jit_depth is True and not manual_requests else {}),
+                       **({'two_phase':True} if two_phase is True else {}))
         # Isolated challenger accounts use pre-lock market rows, never primary history or slots.
         inputs=state.pop('_v164_inputs',{}); micro=state.pop('_v164_flow',{})
         # Primary V168 runs independently of optional research toggles.
@@ -2145,7 +2177,9 @@ def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_js
             result=parallel_update(sys.modules[__name__],book,state,inputs,micro,allow_new=parallel_enabled() and allow_entries,primary_profit=True,legacy_ledger=mem.get("opportunity_ledger",{}).get("resolved",[]),allow_new_primary=allow_entries,**({"manual_requests":manual_requests} if manual_requests else {}),
                 **({"jit_depth_fetcher":fetcher} if jit_depth is True and not manual_requests else {}),
                 **({"jit_deals_refresh":True} if jit_deals_refresh is True and allow_entries and not manual_requests else {}),
-                **({"opposing_zone":True} if opposing_zone is True and not manual_requests else {}))
+                **({"opposing_zone":True} if opposing_zone is True and not manual_requests else {}),
+                **({"two_phase":True} if two_phase is True else {}),
+                **({"depth_fallback":True} if depth_fallback is True else {}))
             json.dumps(book,allow_nan=False);json.dumps(result,allow_nan=False)
             mem[parallel_key]=book;state['parallel_v164']=result
         except Exception as exc:

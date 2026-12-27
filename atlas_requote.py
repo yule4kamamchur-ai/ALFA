@@ -5,6 +5,7 @@ import math
 import time
 
 import alfa_jit_depth_refresh as jit
+import alfa_depth_fallback as fallback
 import alfa_primary_liquidation as liquidation
 from mexc_geometry import directional_round
 from mexc_opportunity import cost_r
@@ -110,17 +111,22 @@ def recover(cycle, result, pick, book, old, budget):
     scope=pilot._SCOPE.get()
     wire=cycle.fetcher
     if (not isinstance(wire,Capture) or not scope or scope.get('book') is not book
-            or result is None or result.ready or result.row.get('reason')!='JIT_BBO_OR_MARK_CHANGED'
+            or result is None or result.ready or result.row.get('reason') not in ('JIT_BBO_OR_MARK_CHANGED',fallback.RECHECK_REQUIRED)
             or not cycle.confirmed(pick) or pick.get('primary_target_origin') not in ('NATIVE_DETECTOR','NATIVE_BASE')):
         return result
     nominal=result.nominal_ms
     symbol=pick['symbol']
     row=result.row
+    fallback_requested=row.get('reason')==fallback.RECHECK_REQUIRED
+    if fallback_requested and not cycle.needs_fallback(pick,(row.get('after') or {}).get('total_age_ms')):
+        return result
     def allowed():
         now=cycle.clock()
         if not (nominal<=result.decision_ms<=now and nominal//60000==now//60000
                 and 0<=now-pick['signal_known_ts']<jit.trigger_age_limit(pick.get('trigger_tf'))
                 and scope.get('nominal_ms')==nominal and wire.can_request()):
+            return False
+        if getattr(cycle,'_two_phase',False) and not cycle._deals_allowed(pick,nominal,now):
             return False
         if pilot.coexistence_active():
             return pilot.final_coexistence_model(pick,nominal,now,now) is not None
@@ -131,7 +137,7 @@ def recover(cycle, result, pick, book, old, budget):
         received=result.decision_ms-row['after']['receive_to_target_ms']
         snap=jit.micro.parse_depth(depth,received)
         snap['symbol']=symbol
-        _require((snap['best_bid'],snap['best_ask'])!=(pick['bid'],pick['ask']),'UNCHANGED')
+        _require(fallback_requested or (snap['best_bid'],snap['best_ask'])!=(pick['bid'],pick['ask']),'UNCHANGED')
         note=row.get('trade_refresh')
         capture=None
         if note:
@@ -146,12 +152,17 @@ def recover(cycle, result, pick, book, old, budget):
         deadline=start+jit.TIMEOUT_SECONDS
         remaining=deadline-time.monotonic()
         _require(remaining>0 and allowed() and cycle._valid_trade(snap,cycle.clock()),'EXPIRED')
+        if fallback_requested:row["fallback_recheck_attempted"]=True
+        row["pr150_ticker_fetch_attempted"]=True
         payload=wire.session.fetch_jit_scoped(TICKERS,timeout=remaining,deadline=deadline,authorize=allowed)
+        if cycle._depth_fallback and type(payload) is dict and payload.get("code") in (429,"429"):
+            cycle._rate_limited=True
+            return result
         decision=cycle.clock()
         _require(jit._successful_response(payload) and type(payload.get('data')) is list,'TICKER')
         rows=[x for x in payload['data'] if type(x) is dict and x.get('symbol')==symbol]
         _require(len(rows)==1 and result.decision_ms<=decision and allowed()
-                 and 0<=decision-snap['depth_ts']<=2000 and cycle._valid_trade(snap,decision),'CLOCK')
+                 and 0<=decision-snap['depth_ts']<= (fallback.candidate_cap(pick) if cycle._depth_fallback and (fallback_requested or cycle.needs_fallback(pick,decision-snap['depth_ts'])) else 2000) and cycle._valid_trade(snap,decision),'CLOCK')
         candidate=_geometry(pick,snap,rows[0],decision)
         adaptive=pilot.marked(pick)
         if adaptive:
@@ -170,16 +181,39 @@ def recover(cycle, result, pick, book, old, budget):
         z=_fund(candidate,book,budget,decision)
         vid=jit.ordinary.variant_id(candidate)
         _require(vid and allowed() and time.monotonic()<=deadline,'DEADLINE')
+        fallback_receipt=None
+        if decision-snap['depth_ts']>jit.ordinary.MAX_AGE_MS:
+            _require(cycle.needs_fallback(candidate,decision-snap['depth_ts']),'CLOCK')
+            fallback_receipt=fallback.Receipt(vid,result.variant,snap['depth_ts'],snap['depth_received_ts'],
+                            decision,candidate['quote_ts'],jit._depth_snapshot_hash(symbol,snap),
+                            jit.ordinary._hash(candidate['liquidation_mark']))
+            _require(fallback.receipt_valid(candidate,fallback_receipt.as_dict(),decision,
+                       source=snap['depth_ts'],receive=snap['depth_received_ts'],decision=decision,
+                       digest=jit._depth_snapshot_hash(symbol,snap)),'FALLBACK_RECEIPT')
         receipt=dict(original_variant=result.variant,original_entry=pick['entry'],
                      original_quote_ms=pick['quote_ts'],decision_ms=decision,entry=candidate['entry'])
         if adaptive:
             scope['issued'][pick['signal_id']]=(nominal,pilot.identity(candidate))
-        pick.update(candidate)
+        if fallback_receipt is not None:
+            # Register only the exact in-memory candidate identity carried to
+            # native creation, never a candidate-supplied fallback assertion.
+            old_candidate=deepcopy(pick)
+            pick.update(candidate)
+            if not cycle.register_fallback(pick,fallback_receipt,scope):
+                pick.clear();pick.update(old_candidate)
+                raise ValueError('FALLBACK_SCOPE')
+        else:
+            pick.update(candidate)
         row.update(requote=receipt,variant_sha256=vid,status='READY',reason=None)
+        phase2_record=getattr(cycle,'phase2_record',None)
+        if callable(phase2_record):phase2_record(pick,snap,verdict,decision)
         if note:
             note.pop('outcome',None)
             note.update(status='VALID_AT_T1',decision_ms=decision)
-        return jit.Result(snap,nominal,decision,vid,row,z,verdict,capture)
+        return jit.Result(snap,nominal,decision,vid,row,z,verdict,capture,fallback_receipt)
     except Exception as exc:
+        if cycle._depth_fallback and (getattr(exc,"code",None) in (429,"429")
+                or getattr(exc,"status",None) in (429,"429") or type(exc).__name__=="RateLimited"):
+            cycle._rate_limited=True
         row['requote_reject']=str(exc) if type(exc) is ValueError and str(exc).isidentifier() and str(exc).isupper() else type(exc).__name__
         return result
