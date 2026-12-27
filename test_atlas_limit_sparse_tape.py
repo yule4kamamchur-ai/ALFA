@@ -238,3 +238,53 @@ class SparseLimitTests(TestCase):
             finally:pilot._SCOPE.reset(token)
         self.assertEqual(book_on,book_off)
         self.assertFalse(any(absence.KEY in row for row in p.positions(book_on)))
+
+    def test_optimizer_native_sparse_roundtrip(self):
+        import atlas_limit_optimizer as opt
+        import alfa_limit_tape_absence as absence
+        self.assertFalse(opt.LIMIT_ENTRY_OPTIMIZER)
+        for side in (1, -1):
+            baseline = self.run_case(side=side)
+            with patch.object(opt, 'LIMIT_ENTRY_OPTIMIZER', True):
+                selected, book, cycle, calls, old, pick = self.run_case(side=side)
+            self.assertTrue(selected, cycle.report())
+            active, = p.positions(book)
+            self.assertEqual(calls, baseline[3])
+            self.assertEqual(active['entry'], 100 + side * .01, cycle.report())
+            self.assertEqual(active['stop'], old['stop'])
+            self.assertEqual(active['tp'], old['tp'])
+            self.assertEqual(active['phase'], 'PENDING_LIMIT')
+            self.assertEqual(active['expires_ts'] - active['placed_ts'], 900000)
+            self.assertEqual(active[absence.KEY]['variant_sha256'], jit.ordinary.variant_id(pick))
+            log = cycle.report()['jit_records'][0]['limit_optimizer']
+            self.assertEqual(log['shift_ticks'], 1)
+            self.assertGreaterEqual(log['gross_rr'], 2)
+            self.assertGreaterEqual(log['net_tp'], 10)
+            self.assertLessEqual(log['net_rr'], 5)
+            self.assertLessEqual(log['risk_usd'], 7.5)
+
+    def test_optimizer_preserves_original_on_missing_proof(self):
+        import atlas_limit_optimizer as opt
+        with patch.object(opt, 'LIMIT_ENTRY_OPTIMIZER', True), patch.object(
+                opt, '_stage', side_effect=ValueError('unavailable')):
+            selected, book, cycle, calls, old, pick = self.run_case()
+            self.assertTrue(selected, cycle.report())
+            self.assertEqual(pick['entry'], old['entry'])
+            self.assertEqual(len(calls), 2)
+
+    def test_optimizer_grid(self):
+        from atlas_limit_optimizer import grid
+        from decimal import Decimal as D
+        for side in (1, -1):
+            for distance in range(1, 101):
+                c = dict(entry=100., side=side, stop=100-side, tp=100+side*2.15, tick=.01)
+                mid = D('100') + side * D('.01') * distance
+                levels = {name: [[mid + sign * i * D('.01'), 10, 1] for i in range(1, 11)]
+                          for name, sign in [('bids', -1), ('asks', 1)]}
+                prices, _, _ = grid(c, levels)
+                self.assertEqual(prices, sorted(set(prices), reverse=side == 1))
+                for price in prices:
+                    self.assertEqual(price % D('.01'), 0)
+                    self.assertGreaterEqual(side*(D(str(c['tp']))-price),
+                                            2*side*(price-D(str(c['stop']))))
+                    self.assertGreaterEqual(side*(mid+side*D('.01')-price), D('.01'))

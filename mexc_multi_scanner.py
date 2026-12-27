@@ -1213,6 +1213,8 @@ def _advance_single_slot(
                     from atlas_requote import recover
                     jit_result=recover(primary_depth_refresh,jit_result,pick,memory,primary_depth_snapshot,budget)
                 if jit_result is not None and jit_result.ready:
+                    from atlas_limit_optimizer import optimize
+                    jit_result=optimize(primary_depth_refresh,jit_result,pick,memory,budget)
                     admission_now=jit_result.decision_ms
                     pick["sizing"]=jit_result.sizing
                     pick["v176_gate"]=jit_result.verdict
