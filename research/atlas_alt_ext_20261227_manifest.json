@@ -1,0 +1,1667 @@
+{
+  "anchor": "46ec973a835afb31201fda628d9f380eef5b5e48",
+  "start": 1798070400,
+  "step_seconds": 1200,
+  "selection": "first commit on/after 20-minute UTC grid; terminal anchor outcome-only",
+  "rows": [
+    {
+      "sha": "eef1ed53df409ac4635aeb1fffb8747bd21d67c4",
+      "blob": "10d36ae1f74f664cfc996139359a5d63283e0531",
+      "epoch": 1798070511,
+      "grid": 1798070400,
+      "candidates": true
+    },
+    {
+      "sha": "072b5fd370b2f779987421101fd22c8200b1357f",
+      "blob": "36b861816dd2822d06b32b5c2d6ddce93d47feff",
+      "epoch": 1798071708,
+      "grid": 1798071600,
+      "candidates": true
+    },
+    {
+      "sha": "10e2bb9794600c75aa56ac8b7371a33e49dad1bc",
+      "blob": "9cda8229c0921828df889e1daa62ef9ae8f1169e",
+      "epoch": 1798072908,
+      "grid": 1798072800,
+      "candidates": true
+    },
+    {
+      "sha": "ba85f53c50f24c23c0efeacc566aba34b5e6f8da",
+      "blob": "e82565db26f544a115b82a44468bd134a8d666a0",
+      "epoch": 1798074108,
+      "grid": 1798074000,
+      "candidates": true
+    },
+    {
+      "sha": "97eedc8c647fdc8316cf42a663f5c72e4fa0bae9",
+      "blob": "9747a6a59728565b3c024c75d3220dec92f38e35",
+      "epoch": 1798075312,
+      "grid": 1798075200,
+      "candidates": true
+    },
+    {
+      "sha": "0e915b00c299df6b341634f6df2504db5da7bb99",
+      "blob": "63a72ad6970e7a192499fd191f822e561022a96a",
+      "epoch": 1798076508,
+      "grid": 1798076400,
+      "candidates": true
+    },
+    {
+      "sha": "afebc71b0b37bb8b385aa8b2d7a2aea1b906cc6d",
+      "blob": "3d6fefca9613556743aaf427af7bf2b368f8d1e7",
+      "epoch": 1798077709,
+      "grid": 1798077600,
+      "candidates": true
+    },
+    {
+      "sha": "0fc9258be9536f16633d49df9e53ae915f9bb0cd",
+      "blob": "eacac438d96db0189d57c77d398b1b5a70cdbdea",
+      "epoch": 1798078901,
+      "grid": 1798078800,
+      "candidates": true
+    },
+    {
+      "sha": "3ccf80360d865188b91d66b13549241720ab3b6b",
+      "blob": "51ab40e0779a2d50afeb901fae9aaaed1fca2e50",
+      "epoch": 1798080107,
+      "grid": 1798080000,
+      "candidates": true
+    },
+    {
+      "sha": "df70f02238a0971d87cf1418bc356d0fbb4f8fdd",
+      "blob": "411e7f9a8e6e5ebd5fe771ed78cd457257b59306",
+      "epoch": 1798081310,
+      "grid": 1798081200,
+      "candidates": true
+    },
+    {
+      "sha": "273eb7a4d6e04a1991951050729c438846891f07",
+      "blob": "c8a8a28c3d6931f0aa3d39b22d7fd54c88e266f6",
+      "epoch": 1798082510,
+      "grid": 1798082400,
+      "candidates": true
+    },
+    {
+      "sha": "bf95065ffa1ea786c2b2fb05aeeaabad6bfe2908",
+      "blob": "83a7ca2323fbd5212738cab5bdd5bd697a7dab51",
+      "epoch": 1798083709,
+      "grid": 1798083600,
+      "candidates": true
+    },
+    {
+      "sha": "941baae283fc076a079eea777c4e2f65651eec06",
+      "blob": "67f2aa6f83a31d16587bd542f270e347c781216e",
+      "epoch": 1798084913,
+      "grid": 1798084800,
+      "candidates": true
+    },
+    {
+      "sha": "a64684d39d7b8f7220c6f820110fecec2d0ac84b",
+      "blob": "2d576b45a4d108c4cfc650555341376efb3a348a",
+      "epoch": 1798086103,
+      "grid": 1798086000,
+      "candidates": true
+    },
+    {
+      "sha": "e576795289a82e8636570faf6d2e4bffc64ee399",
+      "blob": "d70baf04f0172ee89fb1ce4be07e6c1aa87cbb92",
+      "epoch": 1798087309,
+      "grid": 1798087200,
+      "candidates": true
+    },
+    {
+      "sha": "a151300d4b8d171a6d25843a0440585cd8b0dcea",
+      "blob": "cbbf5345112991107240d591c838ac24b2403a3c",
+      "epoch": 1798088509,
+      "grid": 1798088400,
+      "candidates": true
+    },
+    {
+      "sha": "5f87fbf26b1b139d166826942112272cb7cbe97d",
+      "blob": "af1a9a9f5c90bfe4f9e9f1287dfa922a6c43bba9",
+      "epoch": 1798089642,
+      "grid": 1798089600,
+      "candidates": true
+    },
+    {
+      "sha": "39ed47ee1b4f850c168d5cc33f72164d218c203f",
+      "blob": "e0f45fcc79aaaf3c1792d7c6c19a93db531f1b74",
+      "epoch": 1798090906,
+      "grid": 1798090800,
+      "candidates": true
+    },
+    {
+      "sha": "da0802252dff15c901eb1e07018fd1951fb1f904",
+      "blob": "61e12d5aa9777c696d219b5dbb1f23e59c09bff5",
+      "epoch": 1798092108,
+      "grid": 1798092000,
+      "candidates": true
+    },
+    {
+      "sha": "7547af6b0d32550a03c7366fc9d7c8390bd63c9f",
+      "blob": "e468b4a047d0db952aedb2e9a31774f8a60d103c",
+      "epoch": 1798093308,
+      "grid": 1798093200,
+      "candidates": true
+    },
+    {
+      "sha": "a37566e6834528c058c7ab4180a15a92dcc74fa7",
+      "blob": "8a166957aafc48bea52144a704023a15bbbe0926",
+      "epoch": 1798094508,
+      "grid": 1798094400,
+      "candidates": true
+    },
+    {
+      "sha": "cfdef7ffdf562fd50558e7ca985a229690cadacc",
+      "blob": "7c4342c048e180b618d02f7ba359c92d8fa79d2d",
+      "epoch": 1798095706,
+      "grid": 1798095600,
+      "candidates": true
+    },
+    {
+      "sha": "f67e3a1379676284cb8584afa322479f283cc819",
+      "blob": "7bdf2ebc1a1ba5d694a0bae898548e8c182ed9d5",
+      "epoch": 1798096908,
+      "grid": 1798096800,
+      "candidates": true
+    },
+    {
+      "sha": "089c118a42a169b1afa7ac1f50ab4028b8361e6f",
+      "blob": "f5942cbc28ce5a379e18a80688e92967fcdd9c8d",
+      "epoch": 1798098105,
+      "grid": 1798098000,
+      "candidates": true
+    },
+    {
+      "sha": "945636eb4f7c3a774c36772a9f44408e1d58e9ef",
+      "blob": "462e5a1166163189d5ce3c794c3ddef663566f95",
+      "epoch": 1798099305,
+      "grid": 1798099200,
+      "candidates": true
+    },
+    {
+      "sha": "a4f4a08b20910ed5e5e8f66f8ed313cf209f7dc5",
+      "blob": "44671aff425c71775b94ed3477fbe9ee7356bd53",
+      "epoch": 1798100509,
+      "grid": 1798100400,
+      "candidates": true
+    },
+    {
+      "sha": "8a2ff87593418c1a6b247deb209a6964cd8fa6cf",
+      "blob": "2885ccbfb4a5a1316fcbbc1590f812755a6e4759",
+      "epoch": 1798101705,
+      "grid": 1798101600,
+      "candidates": true
+    },
+    {
+      "sha": "c642df21a1dd9a92cdec07dad454bc50b26fec28",
+      "blob": "b980db9c50a7be783c570d66dc7fc7bc1ce66914",
+      "epoch": 1798102909,
+      "grid": 1798102800,
+      "candidates": true
+    },
+    {
+      "sha": "66fb44361613c0a903a59bfb3d0c5fa901219bd4",
+      "blob": "11bd796c769b43f6c65bedaadfa21e20f052dbd5",
+      "epoch": 1798104107,
+      "grid": 1798104000,
+      "candidates": true
+    },
+    {
+      "sha": "4e2a142cdf34bc9940729b064a0c56e4c2dd5d3b",
+      "blob": "1e7e997423027d3b10187855477594da70729388",
+      "epoch": 1798105306,
+      "grid": 1798105200,
+      "candidates": true
+    },
+    {
+      "sha": "e7f07a75e2230a83c190d0c97503821762c87136",
+      "blob": "b75e0b95dab2be0e5a2593998b60af44b0f9541a",
+      "epoch": 1798106506,
+      "grid": 1798106400,
+      "candidates": true
+    },
+    {
+      "sha": "880ff7658751a82eb8846537aad8cc018ba598d6",
+      "blob": "d50d24f07f7fb1c44ecfd96076a20cd1e864fd16",
+      "epoch": 1798107711,
+      "grid": 1798107600,
+      "candidates": true
+    },
+    {
+      "sha": "8a4a67cc245fefe122f60f31eb9c225b0b94f597",
+      "blob": "8466c78a2a667c5a4d025b58446bd8cc7d1c986a",
+      "epoch": 1798108909,
+      "grid": 1798108800,
+      "candidates": true
+    },
+    {
+      "sha": "4d355d5550112a75f1e9972fb5d5430f2adeb358",
+      "blob": "e065d9376eb14383c50143f4b8d40e68324b9d95",
+      "epoch": 1798110110,
+      "grid": 1798110000,
+      "candidates": true
+    },
+    {
+      "sha": "cb99703a1d8ba335dd9c41a6ba1e9f78be4c433d",
+      "blob": "abe3cc62bee4002319d0882556248b5285938be0",
+      "epoch": 1798111311,
+      "grid": 1798111200,
+      "candidates": true
+    },
+    {
+      "sha": "b1a71829083c1430524ccd9e92351e6c6124b93e",
+      "blob": "e29331ba89851dae93047a3e40d33d1bf62ab804",
+      "epoch": 1798112508,
+      "grid": 1798112400,
+      "candidates": true
+    },
+    {
+      "sha": "337a179a5eab022dd297ef2f8560ff4003c96b73",
+      "blob": "72bff3e8a71d64533dbce19fd36365b41ab929b8",
+      "epoch": 1798113716,
+      "grid": 1798113600,
+      "candidates": true
+    },
+    {
+      "sha": "6cc62fc8db053aa6d3b542becc3e9bd15cfabaef",
+      "blob": "82910237cd21973509a441406b0b8c44a0bacdc3",
+      "epoch": 1798114910,
+      "grid": 1798114800,
+      "candidates": true
+    },
+    {
+      "sha": "cfbeff40de075f9625282542d8eb7dfb20c7a726",
+      "blob": "3fe350e2a403f4ae0b3fbe9d258bbfc859568685",
+      "epoch": 1798116106,
+      "grid": 1798116000,
+      "candidates": true
+    },
+    {
+      "sha": "8bb0092809c192e3016cd26a1c6f1bb4f12074b3",
+      "blob": "278bb44d948895aec423cb1e62fcb8cf9bf3b245",
+      "epoch": 1798117313,
+      "grid": 1798117200,
+      "candidates": true
+    },
+    {
+      "sha": "213b1f9ae8c281aec858549b0908eaddfa00e9d0",
+      "blob": "7b7756dfb81267d9b2eaeb31cbcdea5a0c2a1d28",
+      "epoch": 1798118511,
+      "grid": 1798118400,
+      "candidates": true
+    },
+    {
+      "sha": "a2e67875342e58d62e0b0c32588bd934a9481f9c",
+      "blob": "c7c08905b5a750dc0777584fe08dc9463ce3282d",
+      "epoch": 1798119707,
+      "grid": 1798119600,
+      "candidates": true
+    },
+    {
+      "sha": "23752ac36fb6903b1bef7876fa661bea3d59b77a",
+      "blob": "f0b7b7f0a0a14a84fca370d7126cc6518330a18c",
+      "epoch": 1798120910,
+      "grid": 1798120800,
+      "candidates": true
+    },
+    {
+      "sha": "269643e8d392885f342270c10b77a6c91706bc3a",
+      "blob": "b610439a2452a5d8b1924b15513c0c255f0866c5",
+      "epoch": 1798122109,
+      "grid": 1798122000,
+      "candidates": true
+    },
+    {
+      "sha": "84b0845e559931d4c296569c9d46d56e015ad6a8",
+      "blob": "fc28d3e03d03d247e64d4cd705dc2151593652a1",
+      "epoch": 1798123308,
+      "grid": 1798123200,
+      "candidates": true
+    },
+    {
+      "sha": "c75043f9d18d1bb2615b6552565611172167494a",
+      "blob": "0c3a76e422e45ec078e025ca37223ffb5d65915e",
+      "epoch": 1798124505,
+      "grid": 1798124400,
+      "candidates": true
+    },
+    {
+      "sha": "a9d0bed29baf0f493ce37be7d26c2ae36e4cfcd9",
+      "blob": "a656bbcbe806f3b507b960bb4384f1b1b44aae4b",
+      "epoch": 1798125701,
+      "grid": 1798125600,
+      "candidates": true
+    },
+    {
+      "sha": "3b8f50530ffc641d6fe0d33e3ca84e8fd8ac44e4",
+      "blob": "3768a90db8b02facc3db9ba6c8d6b052a45f56fa",
+      "epoch": 1798126903,
+      "grid": 1798126800,
+      "candidates": true
+    },
+    {
+      "sha": "cc9b3aac8b083dde56aa2e6278217979aaca9b6e",
+      "blob": "d68a789b4b0a786b60dd732a225a6e805353c2ec",
+      "epoch": 1798128108,
+      "grid": 1798128000,
+      "candidates": true
+    },
+    {
+      "sha": "71cf5f95c096811417210f1b6c7cd14522ca3269",
+      "blob": "7304e2f39019d6e3bf378b1f37c8a0b11c75ffce",
+      "epoch": 1798129304,
+      "grid": 1798129200,
+      "candidates": true
+    },
+    {
+      "sha": "e48ca36b6c6955da48d30bbe6fd593287fc099b8",
+      "blob": "06e357c044ad5e79b10bdb985a6bdb49ca4eab71",
+      "epoch": 1798130512,
+      "grid": 1798130400,
+      "candidates": true
+    },
+    {
+      "sha": "f10d557a7a2fce04a74b3e92c863e2cd3fc4d26f",
+      "blob": "e415ae9580c8bec4f18e9c23c6961b9388b40b22",
+      "epoch": 1798131708,
+      "grid": 1798131600,
+      "candidates": true
+    },
+    {
+      "sha": "085867f9d9bc371778c8b32133858d61e2c91b78",
+      "blob": "fb82b89af884cfd69975326443281927688a898d",
+      "epoch": 1798132911,
+      "grid": 1798132800,
+      "candidates": true
+    },
+    {
+      "sha": "8ef3ff104531421cf8a47dce70addf03c44e90f5",
+      "blob": "dac3a64bff19786f0ab2fe863fafd7220f29afae",
+      "epoch": 1798134110,
+      "grid": 1798134000,
+      "candidates": true
+    },
+    {
+      "sha": "cf822b574a4ef33ebf597bc8b1e239e01fd29836",
+      "blob": "07fdb8fc78e581797feb3421958da7da99724c89",
+      "epoch": 1798135312,
+      "grid": 1798135200,
+      "candidates": true
+    },
+    {
+      "sha": "a52b63af46f43dac9093a483a144d6335dd29be7",
+      "blob": "6d365016d85f32273be7f65cf28b4a33c195198c",
+      "epoch": 1798136507,
+      "grid": 1798136400,
+      "candidates": true
+    },
+    {
+      "sha": "d63b8b31f9ac5f2bb2a1f8c907246eea888d332c",
+      "blob": "736825224756b8cee45c0b034246aaa636425dc7",
+      "epoch": 1798137707,
+      "grid": 1798137600,
+      "candidates": true
+    },
+    {
+      "sha": "9a9b8ef286b31c40d2b9ceee9fd95d78d3bca641",
+      "blob": "a8fd5ec9889646fe2fce431286f0336935c8ab21",
+      "epoch": 1798138910,
+      "grid": 1798138800,
+      "candidates": true
+    },
+    {
+      "sha": "b8618ebed8bd16e4370ae447a4cb5d360ae7bf23",
+      "blob": "d85f9a129d61ec4faa97ba0c7134676c6245939f",
+      "epoch": 1798140108,
+      "grid": 1798140000,
+      "candidates": true
+    },
+    {
+      "sha": "492e90c179b8de822d3f3e98a9d86d9257f74943",
+      "blob": "0bbd04ba73db2196f5600505a018d23ee62d1932",
+      "epoch": 1798141309,
+      "grid": 1798141200,
+      "candidates": true
+    },
+    {
+      "sha": "ff1b68795a70483f64c70b2ef0f68df0748ed3c4",
+      "blob": "d608683cd0edb1c23e268faca90c6f9ab5b47066",
+      "epoch": 1798142510,
+      "grid": 1798142400,
+      "candidates": true
+    },
+    {
+      "sha": "b48454853e691bd0e455f0bdff6c7850bda8c7db",
+      "blob": "9841fcd627bbae4e864872dbfe7f48abdbbe10b2",
+      "epoch": 1798143710,
+      "grid": 1798143600,
+      "candidates": true
+    },
+    {
+      "sha": "dca8141a8d2ea4a6dfaf0cf2f2791bcd4a489f72",
+      "blob": "f065e84eb7d13e609907bfdcaa8a416733bbbe56",
+      "epoch": 1798144913,
+      "grid": 1798144800,
+      "candidates": true
+    },
+    {
+      "sha": "45bc4adcd3c4a16ea46ee795821ca3376617d068",
+      "blob": "6a24fa00139aef44e3845df9aaa522f19e7972ac",
+      "epoch": 1798146106,
+      "grid": 1798146000,
+      "candidates": true
+    },
+    {
+      "sha": "fb7440a79bb1d6f5bb2d811b66dba3c914c2b13c",
+      "blob": "10887a04c4f6e65bbc9b092a47ec85e989855599",
+      "epoch": 1798147307,
+      "grid": 1798147200,
+      "candidates": true
+    },
+    {
+      "sha": "c27f074d2e89e2659058748b3dd1016a68f8b6c2",
+      "blob": "ade9011a905763620e830b4a322057abb8aeff6a",
+      "epoch": 1798148501,
+      "grid": 1798148400,
+      "candidates": true
+    },
+    {
+      "sha": "0fab089671bf948a4e2b9b010fb54c89fd1d831c",
+      "blob": "bd38c14e81d2f75d2a90f574a5f487a3b6e41e53",
+      "epoch": 1798149710,
+      "grid": 1798149600,
+      "candidates": true
+    },
+    {
+      "sha": "469d7fd7137f39f63d8658e3a7a0c040fa0a4c46",
+      "blob": "206b89c5e7c8c7ef294cfd3d7443fb28a9321a10",
+      "epoch": 1798150908,
+      "grid": 1798150800,
+      "candidates": true
+    },
+    {
+      "sha": "746376879a019cb1017b1c8c82fb0b24c9040038",
+      "blob": "e3aa7946ba9ecd008a30ab1d3adf22eb8f24bf39",
+      "epoch": 1798152111,
+      "grid": 1798152000,
+      "candidates": true
+    },
+    {
+      "sha": "425cacc51267ae3ea569b7ec845e683dfc9d8a96",
+      "blob": "1474445bd5715d8e4a65b17181139f8318a5d6dc",
+      "epoch": 1798153309,
+      "grid": 1798153200,
+      "candidates": true
+    },
+    {
+      "sha": "93bf7a2fa9c92a64f81a74724eab1c5f7c2f0d5a",
+      "blob": "c7289f4cfd898c863e7d80b035e1392d39b206f4",
+      "epoch": 1798154510,
+      "grid": 1798154400,
+      "candidates": true
+    },
+    {
+      "sha": "f50f55037ffdcefe25cfd3a21798bbb3a6172377",
+      "blob": "053ed96e5edde367722f8da3434e1bcc9c3b2f99",
+      "epoch": 1798155707,
+      "grid": 1798155600,
+      "candidates": true
+    },
+    {
+      "sha": "62b5d908584859a4ce9c084d3310b29411564c39",
+      "blob": "1840926fe4fdf3976d469bd0fbc40545480ba5fb",
+      "epoch": 1798156910,
+      "grid": 1798156800,
+      "candidates": true
+    },
+    {
+      "sha": "252ce2943520aa1a6b3f0e8236961343f2f5dcf3",
+      "blob": "c7a822ceb31d96fcc19ee08663af181de8a024b0",
+      "epoch": 1798158107,
+      "grid": 1798158000,
+      "candidates": true
+    },
+    {
+      "sha": "f2faff8130f9b8d9f40d852baf2073b514184680",
+      "blob": "d0d4c090fdd5f80724d101afdea30c2238873d25",
+      "epoch": 1798159303,
+      "grid": 1798159200,
+      "candidates": true
+    },
+    {
+      "sha": "d10fbc248295bd464deb781541047e9224c39c33",
+      "blob": "414a1f5aec41cb0c6b8459aff0f2fef2f5be05ff",
+      "epoch": 1798160511,
+      "grid": 1798160400,
+      "candidates": true
+    },
+    {
+      "sha": "c3bbc88a676dc0a724094ea5d6fdf5415bce810a",
+      "blob": "1c5b5f9ca7c8063bcf5a9b8bb52e5feb6d4aa04b",
+      "epoch": 1798161707,
+      "grid": 1798161600,
+      "candidates": true
+    },
+    {
+      "sha": "ec83e7575356c61a3cd4d2ffa23e27e34b29c8dc",
+      "blob": "fc3869693d52ee30ac60dc9a61e502a59b80b501",
+      "epoch": 1798162906,
+      "grid": 1798162800,
+      "candidates": true
+    },
+    {
+      "sha": "ee62a7f72fd6f7ce7a02e61a832f04de4cd9720f",
+      "blob": "1c9e7cb77a2c75c125ff5e295363ea1b4db432e0",
+      "epoch": 1798164112,
+      "grid": 1798164000,
+      "candidates": true
+    },
+    {
+      "sha": "0dfebfa52ba74b305b069cff2b4c7fb9a8d51654",
+      "blob": "1cff95205a650686078ddc6bdd78b3eb19a9d146",
+      "epoch": 1798165312,
+      "grid": 1798165200,
+      "candidates": true
+    },
+    {
+      "sha": "0a3e85e7f5fb9c26beb7b42f2054d8a91786a7c5",
+      "blob": "0a0932db42edaf2c54582edd038090cad3bbb39b",
+      "epoch": 1798166512,
+      "grid": 1798166400,
+      "candidates": true
+    },
+    {
+      "sha": "e8b7e26d883d38d21237959d9561841842e4998c",
+      "blob": "7a47f96081622a73140c9f53938183daba37588f",
+      "epoch": 1798167709,
+      "grid": 1798167600,
+      "candidates": true
+    },
+    {
+      "sha": "f99447383b8e9403da655c991aeead1c981e1cb4",
+      "blob": "80224c078541866c3218d10bdc3dc4e8bd5a8841",
+      "epoch": 1798168910,
+      "grid": 1798168800,
+      "candidates": true
+    },
+    {
+      "sha": "ec18de5f001fe69d5a67728a6b0d0083e5f0ce9a",
+      "blob": "8c4a5500b903cad67a1c8a9f62e22f76de469baf",
+      "epoch": 1798170110,
+      "grid": 1798170000,
+      "candidates": true
+    },
+    {
+      "sha": "eddfb40869494f0fe11c427d0b2b88fae3ea1f29",
+      "blob": "0529e77a0cdda940735916baa8599e030d293adb",
+      "epoch": 1798171314,
+      "grid": 1798171200,
+      "candidates": true
+    },
+    {
+      "sha": "4e9bb6d9ed08931b8e46b70a132e9782a5e0e254",
+      "blob": "ca9a8e5542de2cbe092bf2bb91f028fd5acae2a3",
+      "epoch": 1798172506,
+      "grid": 1798172400,
+      "candidates": true
+    },
+    {
+      "sha": "8d361b5c7b606b6fdfb1842b937875089c4e30fc",
+      "blob": "a7323dae58d1550b9a3e821042abffe5bd359e30",
+      "epoch": 1798173711,
+      "grid": 1798173600,
+      "candidates": true
+    },
+    {
+      "sha": "8c7dd895f589b79074869ee0da0f8c7d77feb7a0",
+      "blob": "d7c0ff519b9901890716ffdc029ec22f35215b8d",
+      "epoch": 1798174914,
+      "grid": 1798174800,
+      "candidates": true
+    },
+    {
+      "sha": "46a8f9d23c6e3e4dbcfdc3345d79c4f9ab14e6f4",
+      "blob": "3b176f3f0e96751ea33efc5e81712995418502fd",
+      "epoch": 1798176107,
+      "grid": 1798176000,
+      "candidates": true
+    },
+    {
+      "sha": "7e2e8953b0fd7799eabaa90c19e9481ddfd02ed4",
+      "blob": "e3b1c5583b6d66cb70066be85a729ec998ac79f7",
+      "epoch": 1798177308,
+      "grid": 1798177200,
+      "candidates": true
+    },
+    {
+      "sha": "96a74c37a661569f3e5457d67579da356f83ef49",
+      "blob": "8eac70cbc5cc537674bf89bc836849d4e6a7efa8",
+      "epoch": 1798178512,
+      "grid": 1798178400,
+      "candidates": true
+    },
+    {
+      "sha": "9bbccab0226e22de57077f0184b6ee9eaec4edd3",
+      "blob": "c502a3d301aaff0914aa00f5b1f11f7c51a930fa",
+      "epoch": 1798179709,
+      "grid": 1798179600,
+      "candidates": true
+    },
+    {
+      "sha": "e719029bbdf0e2ff53ec46b60e4b367dc1c38495",
+      "blob": "f22ed26e9adc565fe3884a1fd5890862b086dade",
+      "epoch": 1798180903,
+      "grid": 1798180800,
+      "candidates": true
+    },
+    {
+      "sha": "0b0fc9aa333c37bfb8360c527a6d7c176c8b27df",
+      "blob": "30ac2420c5f74c93624cc84bb6ad7c357274a95a",
+      "epoch": 1798182112,
+      "grid": 1798182000,
+      "candidates": true
+    },
+    {
+      "sha": "4d74ed5864ec27af82962da536412b1b579db6c5",
+      "blob": "10839a959da067c9190f9f890d4aefa41c2ed4d1",
+      "epoch": 1798183306,
+      "grid": 1798183200,
+      "candidates": true
+    },
+    {
+      "sha": "e3a95b0acadc8d9299aec24337bce3130d1ed5ef",
+      "blob": "8194c2c83922caf313a7245d261e3c2b27d503d8",
+      "epoch": 1798184511,
+      "grid": 1798184400,
+      "candidates": true
+    },
+    {
+      "sha": "8b95fcb9ef148b7dfb9abfa00378699c8d3382c8",
+      "blob": "63cc6da2fa9bdc688a0b2174d0bd0de920f747e4",
+      "epoch": 1798185713,
+      "grid": 1798185600,
+      "candidates": true
+    },
+    {
+      "sha": "f99064d406ef35fbafe835e890201561fc68239c",
+      "blob": "c7ed20e7eb6cd7ce9a4078f838de273dd38f870f",
+      "epoch": 1798186911,
+      "grid": 1798186800,
+      "candidates": true
+    },
+    {
+      "sha": "20f251482ca6c0962e29bf7d850c16c34f96a20d",
+      "blob": "cfb38fa2aab1e666720e7a07a54b0cb01e44d871",
+      "epoch": 1798188111,
+      "grid": 1798188000,
+      "candidates": true
+    },
+    {
+      "sha": "ec7d77905761767ea4caeae139543847d77f26ff",
+      "blob": "f67391fec93d26cd423e2475ea11f4a68a34081e",
+      "epoch": 1798189316,
+      "grid": 1798189200,
+      "candidates": true
+    },
+    {
+      "sha": "e010271861a147e9a02d9aead036918bdb782dc0",
+      "blob": "c1c064a70acbdf408b583f7b76ccb13469f50cc8",
+      "epoch": 1798190512,
+      "grid": 1798190400,
+      "candidates": true
+    },
+    {
+      "sha": "a374a10312e8af3b16d8957d9b1029b18175d4f4",
+      "blob": "f46b2a56a7bb747266984220d3b4f7408eb87834",
+      "epoch": 1798191705,
+      "grid": 1798191600,
+      "candidates": true
+    },
+    {
+      "sha": "6aac8e32f63d5c64f60e93e08ee00e0dcada4a20",
+      "blob": "2225879833d010d43116b9c6549214e8276fa168",
+      "epoch": 1798192915,
+      "grid": 1798192800,
+      "candidates": true
+    },
+    {
+      "sha": "35f3ab1ed14752474133cd78b548ee051424cb97",
+      "blob": "a70d12c9437441afa307f7fae3e8b9882812b426",
+      "epoch": 1798194113,
+      "grid": 1798194000,
+      "candidates": true
+    },
+    {
+      "sha": "5c02f43063d9687e737523b7af86747892f4e2aa",
+      "blob": "4d6f7865430d9e9d8294569e3d147e93feed86b6",
+      "epoch": 1798195312,
+      "grid": 1798195200,
+      "candidates": true
+    },
+    {
+      "sha": "515c8c5858399bfc060bd34f61a4c01ed4a6e68a",
+      "blob": "439bee4ea1513cbf97c2dc026dace10cabf80b63",
+      "epoch": 1798196513,
+      "grid": 1798196400,
+      "candidates": true
+    },
+    {
+      "sha": "40ab399be91810c01eb58194f24353e793a940a3",
+      "blob": "a5fb958a0bf4fa3d46f5796d43098232dc06e2f7",
+      "epoch": 1798197711,
+      "grid": 1798197600,
+      "candidates": true
+    },
+    {
+      "sha": "0fd179f0de3a4ce21d6398ad76013c1a3704abe0",
+      "blob": "3e46435eb0b5565753f006400d65657cc6668d2b",
+      "epoch": 1798198911,
+      "grid": 1798198800,
+      "candidates": true
+    },
+    {
+      "sha": "dd83f455ad1a672edc40dbdd96fbe125fb6e71b7",
+      "blob": "603960840bdb0a8572d645fbd61fa2fe65b90924",
+      "epoch": 1798200115,
+      "grid": 1798200000,
+      "candidates": true
+    },
+    {
+      "sha": "ee76f9856b63b8a882742790ea22a2bcba5756a6",
+      "blob": "1cf347ff7be31caf4a221dd18d4196b3f807eedf",
+      "epoch": 1798201308,
+      "grid": 1798201200,
+      "candidates": true
+    },
+    {
+      "sha": "cbc2c712f60867b0463201cc4d3c54291c69ae18",
+      "blob": "df7446bafc7708b8e0d65d193917fee505255e46",
+      "epoch": 1798202513,
+      "grid": 1798202400,
+      "candidates": true
+    },
+    {
+      "sha": "54bceda9e81b1fb8995d1e1ede9952552cdbfa53",
+      "blob": "fdcf7a4767d66f398f353b597e06e8367495cadf",
+      "epoch": 1798203712,
+      "grid": 1798203600,
+      "candidates": true
+    },
+    {
+      "sha": "593b866a58968bfb77c23f725b94ed427ae18ae0",
+      "blob": "44e2a2c3d4613219bae2aa23a36df0f5ed058c55",
+      "epoch": 1798204908,
+      "grid": 1798204800,
+      "candidates": true
+    },
+    {
+      "sha": "102a132ae590e6fc55a5adce594a24d7973e5563",
+      "blob": "3105e2a1963152a25aecec676395b05d01ade9dc",
+      "epoch": 1798206109,
+      "grid": 1798206000,
+      "candidates": true
+    },
+    {
+      "sha": "9af1f3ddb9b797be83b1702d9d59e70f27b1ae28",
+      "blob": "d805566a3c58fa92a46cb92cc7b1391aa836d8fd",
+      "epoch": 1798207314,
+      "grid": 1798207200,
+      "candidates": true
+    },
+    {
+      "sha": "c9cf2e9e9cb136390bc819a00598b9beace60c0b",
+      "blob": "977192dbc981d1932ee8195498fa587d408a5bec",
+      "epoch": 1798208512,
+      "grid": 1798208400,
+      "candidates": true
+    },
+    {
+      "sha": "17bc63a26918f5befd4239fe6d059a5fff43699c",
+      "blob": "210e5dcbb61489db3b87b64e0600045d140e6bb7",
+      "epoch": 1798209720,
+      "grid": 1798209600,
+      "candidates": true
+    },
+    {
+      "sha": "8138b6b7c23c8190248a746b88652e1e3e5718f5",
+      "blob": "f3f891840e564c738092320861e8ec04398845f4",
+      "epoch": 1798210804,
+      "grid": 1798210800,
+      "candidates": true
+    },
+    {
+      "sha": "11c3c980f2da5c30a5624628d5f88dbb13cb8d22",
+      "blob": "e68ce05234fa8c80c496e5d7eeb9b461e1acef53",
+      "epoch": 1798212121,
+      "grid": 1798212000,
+      "candidates": true
+    },
+    {
+      "sha": "905c6378dac4dac8323944ce967b4e01d233baa1",
+      "blob": "8742758d6909688a13b5242087ca37675d9be426",
+      "epoch": 1798213305,
+      "grid": 1798213200,
+      "candidates": true
+    },
+    {
+      "sha": "217ad5f69e4091cbd9dc06744e2be6e26bfd78a0",
+      "blob": "aa6108aab207184c9cc215125cdfd6bb7a4bc837",
+      "epoch": 1798214511,
+      "grid": 1798214400,
+      "candidates": true
+    },
+    {
+      "sha": "11f2e39cd6f367a343f2b0859096d66f38fa7976",
+      "blob": "bf731c191728a7bf5c1df4ff8855a8da5e238232",
+      "epoch": 1798215707,
+      "grid": 1798215600,
+      "candidates": true
+    },
+    {
+      "sha": "f0db297f42911140611913d08a06a65e73d33856",
+      "blob": "4e5c7e95e7557376cca96653e5cc15c02bab7ff4",
+      "epoch": 1798216910,
+      "grid": 1798216800,
+      "candidates": true
+    },
+    {
+      "sha": "12d5ecde81c75e81f50412e1bf1a3a4cfa25b307",
+      "blob": "8d9a9de0aa10d0df53f3256ed2158e911e2c9bfe",
+      "epoch": 1798218114,
+      "grid": 1798218000,
+      "candidates": true
+    },
+    {
+      "sha": "173640c42f42d5bfca163f73e656d3aa9a1f00a5",
+      "blob": "d35348400389dc7216c9eec9139641d179f7cb92",
+      "epoch": 1798219314,
+      "grid": 1798219200,
+      "candidates": true
+    },
+    {
+      "sha": "111b0ef708728a5b37e998381bf807ea67ce720c",
+      "blob": "6582f8d710a8c5b85039b4e997f8b100c0d06b0a",
+      "epoch": 1798220508,
+      "grid": 1798220400,
+      "candidates": true
+    },
+    {
+      "sha": "4037f3d630d0565a975a800dd066b1978d2036ed",
+      "blob": "64047c2d6a04c7c9ac0d87fba803b1ce3d30a057",
+      "epoch": 1798221713,
+      "grid": 1798221600,
+      "candidates": true
+    },
+    {
+      "sha": "d2186acb2534250cf68302fdc1bd01143eb87c62",
+      "blob": "af51d124b3bec3d6213eda77771baa88d2acb82e",
+      "epoch": 1798222905,
+      "grid": 1798222800,
+      "candidates": true
+    },
+    {
+      "sha": "fa328d5336149a8c707c2ba3a349ded59ce1924d",
+      "blob": "5d0276891572219ae609df4a175e9226822c8eff",
+      "epoch": 1798224111,
+      "grid": 1798224000,
+      "candidates": true
+    },
+    {
+      "sha": "ca26bace133c12a69124bad07f2f14a59551dafd",
+      "blob": "f297d5cacac4dbce7b1e7dfbb6c0c035e92df2bf",
+      "epoch": 1798225312,
+      "grid": 1798225200,
+      "candidates": true
+    },
+    {
+      "sha": "dba00cb3e10bd156ce821aba3c3f4cc4158b7c2b",
+      "blob": "26a449e53b85cc010266a0fed8c69565238b4725",
+      "epoch": 1798226507,
+      "grid": 1798226400,
+      "candidates": true
+    },
+    {
+      "sha": "80ccd57652afb42c08b8e7f0249c2b1d91e5ba2f",
+      "blob": "dc1d2c72e3bdced79964ed3a2c5924c79d8f5df3",
+      "epoch": 1798227710,
+      "grid": 1798227600,
+      "candidates": true
+    },
+    {
+      "sha": "8768f527efa78fbeaad5b7006ec56a093b5611a0",
+      "blob": "dfe7166547b85c5d886388abe3b200592e8c6466",
+      "epoch": 1798228909,
+      "grid": 1798228800,
+      "candidates": true
+    },
+    {
+      "sha": "e86b18fb2eef1251abaa9e6e24671015c3c6f174",
+      "blob": "fd3fb3bf7ed3fd792d08e7ce22799522d7247a4a",
+      "epoch": 1798230103,
+      "grid": 1798230000,
+      "candidates": true
+    },
+    {
+      "sha": "9240161d4b2ad4197eab2b073fba22964ca77e3c",
+      "blob": "93b25034b4afb3be699f22df3686f32e8a174846",
+      "epoch": 1798231307,
+      "grid": 1798231200,
+      "candidates": true
+    },
+    {
+      "sha": "86e8c0137e636c42667a87e84c4f87585807d636",
+      "blob": "7495683d293a9fc008343441e579adbe04df55be",
+      "epoch": 1798232511,
+      "grid": 1798232400,
+      "candidates": true
+    },
+    {
+      "sha": "9b789d9ca3d05c3773bbe68978d218e4fa9da180",
+      "blob": "2db447cfda40bdcd911177ba65252aa1b286e88b",
+      "epoch": 1798233716,
+      "grid": 1798233600,
+      "candidates": true
+    },
+    {
+      "sha": "8f07068495d1600ab7b1509dfb833b2810bbf3a6",
+      "blob": "0048c370bd4282ceac0760727642e37f92d8e443",
+      "epoch": 1798234909,
+      "grid": 1798234800,
+      "candidates": true
+    },
+    {
+      "sha": "19883bacdf3b2e3700b48df730371ac40a240de5",
+      "blob": "b1713946ccdbfb079f135e98633d2540c3be5d6e",
+      "epoch": 1798236120,
+      "grid": 1798236000,
+      "candidates": true
+    },
+    {
+      "sha": "d7aba2059a2962e9f9c251c38955f1592d718adb",
+      "blob": "fe4f6506943e85ccaa6cfba010773cd29c96f499",
+      "epoch": 1798237308,
+      "grid": 1798237200,
+      "candidates": true
+    },
+    {
+      "sha": "b70af23adfb75bd788ede56d3d87295e3be73ff6",
+      "blob": "f7b80c3dd7e6060dedd2ec212a66ae326be14244",
+      "epoch": 1798238512,
+      "grid": 1798238400,
+      "candidates": true
+    },
+    {
+      "sha": "7a480ca754d09822be18e540c9bdade948a28305",
+      "blob": "af397db3fd7e3ece44a90a4aee1f6ffa8895daed",
+      "epoch": 1798239713,
+      "grid": 1798239600,
+      "candidates": true
+    },
+    {
+      "sha": "1b0b5a820bc2b4057d019f3a1c0c1a7343f1686e",
+      "blob": "a65ba909fa405332670aca496e193207c0b7a2b1",
+      "epoch": 1798240910,
+      "grid": 1798240800,
+      "candidates": true
+    },
+    {
+      "sha": "fc662dd9edc098f61dddc61623fbe32295123b42",
+      "blob": "78eef14478d09408f9881fcab864293a3065479c",
+      "epoch": 1798242107,
+      "grid": 1798242000,
+      "candidates": true
+    },
+    {
+      "sha": "5f132f823ac6695211b60bad2df241f7bc460470",
+      "blob": "14f6acca934784c7cb654ba891fd8455d353d84e",
+      "epoch": 1798243312,
+      "grid": 1798243200,
+      "candidates": true
+    },
+    {
+      "sha": "eb1c8e6d8d56a163fb62439fe7c708118057de3f",
+      "blob": "ee451e1919356919bd2a75e31770fdff1588e24d",
+      "epoch": 1798244513,
+      "grid": 1798244400,
+      "candidates": true
+    },
+    {
+      "sha": "0f33c52df402055c1dc149a9a52d6dba507fd7a2",
+      "blob": "94987ef0c17ad669220c6f351d3bcd9057d7b16e",
+      "epoch": 1798245714,
+      "grid": 1798245600,
+      "candidates": true
+    },
+    {
+      "sha": "ed8e0f1a80fae0befc9dafa22c1b0af618aac9ff",
+      "blob": "499dd639c52a619f7bf4f05b213b568e7da80f38",
+      "epoch": 1798246915,
+      "grid": 1798246800,
+      "candidates": true
+    },
+    {
+      "sha": "e05c82b74b68c7e600f59c4ca5f7e5684bbeec24",
+      "blob": "eb50ca19ffac9841e8c6ad8b5bbc3798071b6ca5",
+      "epoch": 1798248109,
+      "grid": 1798248000,
+      "candidates": true
+    },
+    {
+      "sha": "9677471e67fa7186fc13ad858481b4825bd2e131",
+      "blob": "8632ee68086b753c692dc6b95156a3e63d1a58f4",
+      "epoch": 1798249309,
+      "grid": 1798249200,
+      "candidates": true
+    },
+    {
+      "sha": "00cf512051b9c3baeb5177764e053671b7c7eb92",
+      "blob": "bcaa282c78a7a7d44edac6a0098b272f1ff89647",
+      "epoch": 1798250508,
+      "grid": 1798250400,
+      "candidates": true
+    },
+    {
+      "sha": "f300da1ff120c3650b1bd11fa70bbce2b5da70b8",
+      "blob": "4dba57200a75d4d4af8a948da01972667ee44a02",
+      "epoch": 1798251710,
+      "grid": 1798251600,
+      "candidates": true
+    },
+    {
+      "sha": "1a269e514d66ba317828426e3afb85b1ce4133e6",
+      "blob": "2f74af6a071b0c988b7cef50ee5d61a838ff7cd9",
+      "epoch": 1798252908,
+      "grid": 1798252800,
+      "candidates": true
+    },
+    {
+      "sha": "fd981a1b99084d77d0b84f82e9f16521aca122d2",
+      "blob": "ccd4183b4e98c20fb2d8bdc29d512b26ab20716c",
+      "epoch": 1798254110,
+      "grid": 1798254000,
+      "candidates": true
+    },
+    {
+      "sha": "bc70cfa030aa90361f42e31d9565ddfd0952d459",
+      "blob": "6737195b9b5dd48de81ce6a3249ded804a0701a3",
+      "epoch": 1798255309,
+      "grid": 1798255200,
+      "candidates": true
+    },
+    {
+      "sha": "0b294cdb071d7900d5fb5b89798e9646b99f0716",
+      "blob": "a3f0423d35c347149ee1f39b8cbb1c7414a60047",
+      "epoch": 1798256508,
+      "grid": 1798256400,
+      "candidates": true
+    },
+    {
+      "sha": "848130d184b0723616298e74f6d35a98db103b88",
+      "blob": "cf2963ee8af5ab6e42af685afbd99279fd46305b",
+      "epoch": 1798257712,
+      "grid": 1798257600,
+      "candidates": true
+    },
+    {
+      "sha": "ffe5519bc08bedc7b41fad5c9592d624abd26e52",
+      "blob": "4916a1eac9f2fa414a8ab4d0db7361a33992983b",
+      "epoch": 1798258910,
+      "grid": 1798258800,
+      "candidates": true
+    },
+    {
+      "sha": "7b5fdc3fe822f50aab33438590d6174b19ccf6c2",
+      "blob": "b17b9ec5724a1b668d7abb201fcfb145a48337bc",
+      "epoch": 1798260107,
+      "grid": 1798260000,
+      "candidates": true
+    },
+    {
+      "sha": "fece0ff26a7f57e5ef8559590a14aa0df8583344",
+      "blob": "f45edd6122d55d280b22564888faf812e6876d95",
+      "epoch": 1798261315,
+      "grid": 1798261200,
+      "candidates": true
+    },
+    {
+      "sha": "3468156926729ea9414d727b0bb0235d7b8936c8",
+      "blob": "b8bd37bb4b73ae8bfc14eee555ebae3401a95622",
+      "epoch": 1798262508,
+      "grid": 1798262400,
+      "candidates": true
+    },
+    {
+      "sha": "94a1814dc341d932536c5c141edd6f10f07d3cbf",
+      "blob": "ec02430ee2516cca3d11536a5d037eff2eca0ad4",
+      "epoch": 1798263711,
+      "grid": 1798263600,
+      "candidates": true
+    },
+    {
+      "sha": "ef9684ad6f09f111e0cd6ad37982dd6f4dccc91e",
+      "blob": "a6959deff172b9015cee19fe01fbc2da502491cc",
+      "epoch": 1798264910,
+      "grid": 1798264800,
+      "candidates": true
+    },
+    {
+      "sha": "88f6fe50f9462fec8da76a3928d0f18803c2cee8",
+      "blob": "adacfa5585569581b2a5cf9e793b387544bea4cf",
+      "epoch": 1798266111,
+      "grid": 1798266000,
+      "candidates": true
+    },
+    {
+      "sha": "1bfc2b16e7fd7507668d88b45015e1fe12f92a0d",
+      "blob": "494f6c2ecef1cda39025ef177aba5eb872ac0c39",
+      "epoch": 1798267304,
+      "grid": 1798267200,
+      "candidates": true
+    },
+    {
+      "sha": "a9e8df242e2a001c3dcb7a6c5e75c79640fbe644",
+      "blob": "4da41a068a3023152c756144655da719b3b7e328",
+      "epoch": 1798268505,
+      "grid": 1798268400,
+      "candidates": true
+    },
+    {
+      "sha": "4f3d67e425dbdf342bcd95b20464d47ac63ae9fa",
+      "blob": "3a2c1062d84dbfe575d336dfe3cc55d9a3282b8c",
+      "epoch": 1798269710,
+      "grid": 1798269600,
+      "candidates": true
+    },
+    {
+      "sha": "ea458e693ef4eafdd1a733f2cbec6fe9e7069f28",
+      "blob": "0feeca96b70364269c6c699f6e2c3e17f0c1f622",
+      "epoch": 1798270906,
+      "grid": 1798270800,
+      "candidates": true
+    },
+    {
+      "sha": "c109386f64df1f28c9a4981f985791548ebdfbfa",
+      "blob": "0f0b4f90ccf433552c8f3c061622ddda12365c33",
+      "epoch": 1798272110,
+      "grid": 1798272000,
+      "candidates": true
+    },
+    {
+      "sha": "300ce9327d593b8cf32557e271a2a2380583aaf3",
+      "blob": "72a2fec701c1ddc391dfcae1b2d7c25489897af9",
+      "epoch": 1798273308,
+      "grid": 1798273200,
+      "candidates": true
+    },
+    {
+      "sha": "b4336965e81cd1bb7b7d8ea8d75942de8adfb75c",
+      "blob": "b47fc94c6a1def76155dc3a0ceeb3dac1537c703",
+      "epoch": 1798274508,
+      "grid": 1798274400,
+      "candidates": true
+    },
+    {
+      "sha": "17b00753e3a99a3cebf7a413eaaf75a767e58d76",
+      "blob": "e021724af48f2e620adbb274f37b0363767c5b6a",
+      "epoch": 1798275712,
+      "grid": 1798275600,
+      "candidates": true
+    },
+    {
+      "sha": "1b89076a2af3c45a04a9d6f4f0518a57a94716bb",
+      "blob": "6e2907215b6ded3a74e0a1d2b8e81a1bbd90631a",
+      "epoch": 1798276911,
+      "grid": 1798276800,
+      "candidates": true
+    },
+    {
+      "sha": "3c089fa0a321035aa86b70e63cc2558d3322a5cc",
+      "blob": "ab45364d753c5f874fc5c73d6248779d8d3c53ef",
+      "epoch": 1798278104,
+      "grid": 1798278000,
+      "candidates": true
+    },
+    {
+      "sha": "4d94390c08b04beaef1bb23dc9013bbc9829f2d6",
+      "blob": "383652fdfb3b1dd1e1344e192de23416a5e9e00b",
+      "epoch": 1798279308,
+      "grid": 1798279200,
+      "candidates": true
+    },
+    {
+      "sha": "90eebbd35d2e8fd4025c69ff1850ce24ef01ea70",
+      "blob": "9423855ad6a588e48d4cb0757fcc771308ddb0b7",
+      "epoch": 1798280512,
+      "grid": 1798280400,
+      "candidates": true
+    },
+    {
+      "sha": "9153aa6eb6e06db18aba8528100509767d175217",
+      "blob": "d64c95f892338b9971324cc71dc19772d45fbbdd",
+      "epoch": 1798281707,
+      "grid": 1798281600,
+      "candidates": true
+    },
+    {
+      "sha": "605fbbdb91dcb92c73e5c483425182bb31310f3b",
+      "blob": "5cf06e4184955fa8a4e56503f42963bfa88b3ebb",
+      "epoch": 1798282911,
+      "grid": 1798282800,
+      "candidates": true
+    },
+    {
+      "sha": "610db01e4ab0adc4b4555c443e690085d19325f6",
+      "blob": "a2e9356162ba1d7bc5f82d46b459b108b8e2e788",
+      "epoch": 1798284108,
+      "grid": 1798284000,
+      "candidates": true
+    },
+    {
+      "sha": "4277d24a9e2df6339ac0ddd75abe19e7a65779c6",
+      "blob": "359b0e66c424962585d263c8ac15c6f1152b04e2",
+      "epoch": 1798285308,
+      "grid": 1798285200,
+      "candidates": true
+    },
+    {
+      "sha": "def32d524a955936a5174951a91620c7b9470c10",
+      "blob": "8478a0009a100ec4a09919c106c5364aec5ba97c",
+      "epoch": 1798286511,
+      "grid": 1798286400,
+      "candidates": true
+    },
+    {
+      "sha": "6530f19a419e5a651e0c4a817d30ba6ebb0a6157",
+      "blob": "4e6e884d2ed751e526896610661f2746b9c17be5",
+      "epoch": 1798287711,
+      "grid": 1798287600,
+      "candidates": true
+    },
+    {
+      "sha": "7813de382ec543acdfe52eeeed846de82eeb13f8",
+      "blob": "f74cc393f633220ee071c06c48215e7347987181",
+      "epoch": 1798288908,
+      "grid": 1798288800,
+      "candidates": true
+    },
+    {
+      "sha": "6f74a440f28279d53ea2056692e49e0766f76f8c",
+      "blob": "2a246823e3a80adef5c0a55a9e42ac302f934060",
+      "epoch": 1798290110,
+      "grid": 1798290000,
+      "candidates": true
+    },
+    {
+      "sha": "b192e51e82a61a4415ba6380f72d1deffa93a59d",
+      "blob": "d1b4411e36dca7c9bf6e30d9bcd43fad004e8e5d",
+      "epoch": 1798291304,
+      "grid": 1798291200,
+      "candidates": true
+    },
+    {
+      "sha": "d58bdccaba18b45d5485e60144585eafaf012ea9",
+      "blob": "3a01c6446367e491d8eb2150b36fea87023340d8",
+      "epoch": 1798292415,
+      "grid": 1798292400,
+      "candidates": true
+    },
+    {
+      "sha": "238ea416ce1a4a112a68918dd1bde9881c907d31",
+      "blob": "6f839d788266145b6469aa18330f2ddd91fd75aa",
+      "epoch": 1798293711,
+      "grid": 1798293600,
+      "candidates": true
+    },
+    {
+      "sha": "b4d55e7567ca851603c9f4789b1696775ca84c3d",
+      "blob": "ede2f66a07c0f853d9ea78fd27f6bee8901352e6",
+      "epoch": 1798294908,
+      "grid": 1798294800,
+      "candidates": true
+    },
+    {
+      "sha": "64899befc84c924dca1c51f7556c858a4945283c",
+      "blob": "98cec7b6a0874feb121f110a6e5b649172b6c5df",
+      "epoch": 1798296110,
+      "grid": 1798296000,
+      "candidates": true
+    },
+    {
+      "sha": "2a847c954bb6aaff17a5494c059d105495efed15",
+      "blob": "eded041fe66e1ffa9ae0cca499f248d2e8bfae83",
+      "epoch": 1798297311,
+      "grid": 1798297200,
+      "candidates": true
+    },
+    {
+      "sha": "9115502819f3f06101ea431b4ba3c3c0cdd8d89f",
+      "blob": "1ba3ac9f79441e3afe48d398b0190b9279418747",
+      "epoch": 1798298512,
+      "grid": 1798298400,
+      "candidates": true
+    },
+    {
+      "sha": "ec51622bf8cf2e77979233c990f6e741a0400c88",
+      "blob": "2af14323138e45b31c553b6d1f527b57f2b7a023",
+      "epoch": 1798299707,
+      "grid": 1798299600,
+      "candidates": true
+    },
+    {
+      "sha": "7a27c0f6aa24d4bc0be985870c0e242733195e87",
+      "blob": "3823e48cf63bd6df0759fa4b4c4ff945f459dee0",
+      "epoch": 1798300912,
+      "grid": 1798300800,
+      "candidates": true
+    },
+    {
+      "sha": "59e95c23c03674fbdfd3fe2758e262341d7890cc",
+      "blob": "bf176b08ecc647ca573d4ea128ecde4561014779",
+      "epoch": 1798302114,
+      "grid": 1798302000,
+      "candidates": true
+    },
+    {
+      "sha": "c09799e9958e1b605a0c18505a8b038ff798620e",
+      "blob": "4421915690fdac3814b358c819f602c071ec6afb",
+      "epoch": 1798303310,
+      "grid": 1798303200,
+      "candidates": true
+    },
+    {
+      "sha": "cb8202f0a20ccbcb66a699fd4fb97ef5366de125",
+      "blob": "65cdf0d87355c0e597ef3c1a90d987e28528ebcd",
+      "epoch": 1798304513,
+      "grid": 1798304400,
+      "candidates": true
+    },
+    {
+      "sha": "a21abc044c2de47ff61e7bc07e591f6932e60bc1",
+      "blob": "6e5ee4c3e6dd541c4a9fdf8238d8ccfc1c7db8a0",
+      "epoch": 1798305711,
+      "grid": 1798305600,
+      "candidates": true
+    },
+    {
+      "sha": "d4a8cf8a9ea3783ff3406d25300dc829724eceab",
+      "blob": "3a7f35eab0e555eaeda8bdae648d711d3012578b",
+      "epoch": 1798306910,
+      "grid": 1798306800,
+      "candidates": true
+    },
+    {
+      "sha": "1295d38c4717647b08d0b800a7769068aa2a7b03",
+      "blob": "0d938eb3bcf7390e6cddd22bae44d464aa6618fc",
+      "epoch": 1798308113,
+      "grid": 1798308000,
+      "candidates": true
+    },
+    {
+      "sha": "b8a133819c8f399f9185ee2f06ed8a1037e24fc7",
+      "blob": "012278cff171132eba44aeac389e7cf4550b695f",
+      "epoch": 1798309311,
+      "grid": 1798309200,
+      "candidates": true
+    },
+    {
+      "sha": "fd173c3a872615f3f9ea16576dcbb6bc6d5f1ce9",
+      "blob": "68f623b6bb627c8be49cefe383edd353ae081885",
+      "epoch": 1798310504,
+      "grid": 1798310400,
+      "candidates": true
+    },
+    {
+      "sha": "8e86080df4de593da0511bc66e0cd335d617e2ae",
+      "blob": "4175a3a0e3b2688109f9b1576301546277c71aab",
+      "epoch": 1798311740,
+      "grid": 1798311600,
+      "candidates": true
+    },
+    {
+      "sha": "b8333cd332cb6dbfe123253ec4cbb99496213a81",
+      "blob": "4aa6d367c344c48d42b577e07910dc01bda0e2cf",
+      "epoch": 1798312919,
+      "grid": 1798312800,
+      "candidates": true
+    },
+    {
+      "sha": "0226181941b315bf3c4ecd223c1538bda60a6d00",
+      "blob": "82aeced6a73f6430ced8b0101353c717fd9525ae",
+      "epoch": 1798314114,
+      "grid": 1798314000,
+      "candidates": true
+    },
+    {
+      "sha": "c91cdf5bb56972f4f7189b8b9fcff997e826b2de",
+      "blob": "887f8ab455a441eea9f3e3f03476e5bd25bd2d3f",
+      "epoch": 1798315315,
+      "grid": 1798315200,
+      "candidates": true
+    },
+    {
+      "sha": "9ffa07efa3aa33af8971ddc066b4c8b19eba3c0a",
+      "blob": "b4e5758cb6dc8a317cd97f7332eae0872bead3f0",
+      "epoch": 1798316518,
+      "grid": 1798316400,
+      "candidates": true
+    },
+    {
+      "sha": "3ab916c812c97b8215d1b70c761d31734ebe7cbf",
+      "blob": "233eebc9c49513f9dc640cd93894ae7d060f6470",
+      "epoch": 1798317713,
+      "grid": 1798317600,
+      "candidates": true
+    },
+    {
+      "sha": "a60a776dcabc04449ef478e48f2ded258a7f9e76",
+      "blob": "7b802617b952cb6df275e85ef0bb98e3a8122480",
+      "epoch": 1798318921,
+      "grid": 1798318800,
+      "candidates": true
+    },
+    {
+      "sha": "272ec2bff8e70b563fc92051aa3fb9e66b5fb81f",
+      "blob": "e402a6b9297c66d2ab379499705c7cc2dbecdb8b",
+      "epoch": 1798320114,
+      "grid": 1798320000,
+      "candidates": true
+    },
+    {
+      "sha": "fc8c56a8793de3d3e933e2996ad5bb4c6936e01b",
+      "blob": "5d95eaff5bfaa75f6ee0d026818519ac04c493da",
+      "epoch": 1798321314,
+      "grid": 1798321200,
+      "candidates": true
+    },
+    {
+      "sha": "29c8a600613e07cb2f0857e6f0649c81429d945f",
+      "blob": "ae8b222269fd15bd3a7eaf95dd22146ab0114457",
+      "epoch": 1798322520,
+      "grid": 1798322400,
+      "candidates": true
+    },
+    {
+      "sha": "a9547c226e5510f21a3d941ec72f42ed5c0bc74c",
+      "blob": "89c016cc9289f999cdc8ed47354b45c8480f019d",
+      "epoch": 1798323719,
+      "grid": 1798323600,
+      "candidates": true
+    },
+    {
+      "sha": "b127806dad649af82f8037ca6eb0c6cf468fd272",
+      "blob": "5e428ed927019172836122cd0957fb6b3dcdc6eb",
+      "epoch": 1798324914,
+      "grid": 1798324800,
+      "candidates": true
+    },
+    {
+      "sha": "a3828262a27ea3e5893a189f839b9f106cac7fdd",
+      "blob": "0b180255e851404846d4ed1efbfec67bb7417daa",
+      "epoch": 1798326123,
+      "grid": 1798326000,
+      "candidates": true
+    },
+    {
+      "sha": "a6313182bac93aeb8c50a8ffc13180fb148c540d",
+      "blob": "215c11ebff44fed473fc6f2071392377461a7a68",
+      "epoch": 1798327320,
+      "grid": 1798327200,
+      "candidates": true
+    },
+    {
+      "sha": "3dad6be071092cc8bc1ef8e0fefa3e660916de6c",
+      "blob": "b6e16d87d33bbf49c6095f6ec2fb4c043295bdc2",
+      "epoch": 1798328513,
+      "grid": 1798328400,
+      "candidates": true
+    },
+    {
+      "sha": "601147d5012dbc962c6f35e15573cdfaa0b2d4c2",
+      "blob": "fd4696868e851187fd1974696af187fa0bdb5c18",
+      "epoch": 1798329716,
+      "grid": 1798329600,
+      "candidates": true
+    },
+    {
+      "sha": "5677136ce6d1487148c3d965579e238fa53a8dac",
+      "blob": "d74c04fcbead2cc8e65853c1cf80ac1caeddc19c",
+      "epoch": 1798330915,
+      "grid": 1798330800,
+      "candidates": true
+    },
+    {
+      "sha": "d7d7e9e42ffb6a6e2d74cb0366f25ac738f8a8cf",
+      "blob": "fe263af939dcd81e1b5fdc7c941de7e527e320e4",
+      "epoch": 1798332113,
+      "grid": 1798332000,
+      "candidates": true
+    },
+    {
+      "sha": "c8bd146902b4862979ce9c5a63fe5e1efffebf08",
+      "blob": "aa89bad39170ce0351f57bd8e647f2703eb5aa92",
+      "epoch": 1798333315,
+      "grid": 1798333200,
+      "candidates": true
+    },
+    {
+      "sha": "934d539f3fe49f65080ecd2ef3aa389645f3fb63",
+      "blob": "3551f346d57fca89c6d41e870c126d2459d1a9b4",
+      "epoch": 1798334515,
+      "grid": 1798334400,
+      "candidates": true
+    },
+    {
+      "sha": "317bdcf621ad7dfa03d245238558010cf4ae485a",
+      "blob": "612470a28bf834c84e701b13a57e6a42178008b6",
+      "epoch": 1798335601,
+      "grid": 1798335600,
+      "candidates": true
+    },
+    {
+      "sha": "645d35bc83c3fdf979bf37779e395cf2ec2dc678",
+      "blob": "4e92d379ade2f556176c9e00efe784a4829c803d",
+      "epoch": 1798336912,
+      "grid": 1798336800,
+      "candidates": true
+    },
+    {
+      "sha": "f5f6a8378f4f9738d76b433e0ba296a135cf71f6",
+      "blob": "d77209e7534461368927083364c5eeb79c5f77ab",
+      "epoch": 1798338114,
+      "grid": 1798338000,
+      "candidates": true
+    },
+    {
+      "sha": "1e6b12da990f7b24e17f345332c88be30432050e",
+      "blob": "be74cdc6ba036d6b6bae7da774847beda7ef7317",
+      "epoch": 1798339317,
+      "grid": 1798339200,
+      "candidates": true
+    },
+    {
+      "sha": "7ee024e609f0d8cab32f098d35955fce0397869c",
+      "blob": "3e849845cf518da3b30fcf6d74c330bfe620a650",
+      "epoch": 1798340524,
+      "grid": 1798340400,
+      "candidates": true
+    },
+    {
+      "sha": "312bc598f113f0ffb1ce89ff9a7037fe494dc06a",
+      "blob": "866cbf56eb9406034dd90335e7caedfad729b105",
+      "epoch": 1798341600,
+      "grid": 1798341600,
+      "candidates": true
+    },
+    {
+      "sha": "a13ef3c370e08e7523e08292a976e57aebca6761",
+      "blob": "1b246db57c7990697d490aef859adf776e33bdcc",
+      "epoch": 1798342917,
+      "grid": 1798342800,
+      "candidates": true
+    },
+    {
+      "sha": "f8ae824cf7a1cc126a0488511f15dbb3c9659c50",
+      "blob": "4128384f160e478132eef666483238ded9bc2dfb",
+      "epoch": 1798344140,
+      "grid": 1798344000,
+      "candidates": true
+    },
+    {
+      "sha": "d49dab48a4823eb833e6bf86905676f60bf12bff",
+      "blob": "2dc2492f7c6d8c5971e6332087f33fda196d5889",
+      "epoch": 1798345316,
+      "grid": 1798345200,
+      "candidates": true
+    },
+    {
+      "sha": "3e0b21fdf93754fe34796b26a3296c4a1128e7cd",
+      "blob": "b81499da02e66c3417909b93029ef97fd944f2ff",
+      "epoch": 1798346536,
+      "grid": 1798346400,
+      "candidates": true
+    },
+    {
+      "sha": "5f3a52babc942abd8e6a7617ca815c0e5dfa1e23",
+      "blob": "f8895d8290464009700678db0ff0d15213c949be",
+      "epoch": 1798347724,
+      "grid": 1798347600,
+      "candidates": true
+    },
+    {
+      "sha": "04112170b25702412f753bdd45783dd644296fb7",
+      "blob": "76bc13b042a6155832b15c16f23ba6a75fd7f604",
+      "epoch": 1798348923,
+      "grid": 1798348800,
+      "candidates": true
+    },
+    {
+      "sha": "adb66f064b373e2893ab8224d6ea8798a98da7f8",
+      "blob": "b70cbfb2cdf82c3e8caa06b8790a048bd89facb7",
+      "epoch": 1798350119,
+      "grid": 1798350000,
+      "candidates": true
+    },
+    {
+      "sha": "5d4e122706f24326f3e3a0808b1d6619c21f8732",
+      "blob": "ab127c19a2cfa05bb01aff82259727b9235f9d7b",
+      "epoch": 1798351315,
+      "grid": 1798351200,
+      "candidates": true
+    },
+    {
+      "sha": "a91aca4e1cfe70b1fbf25118aa2712468996617d",
+      "blob": "7aa7c60841811857f166ec039c009b6bdc66f51e",
+      "epoch": 1798352403,
+      "grid": 1798352400,
+      "candidates": true
+    },
+    {
+      "sha": "46ec973a835afb31201fda628d9f380eef5b5e48",
+      "blob": "830783766ee43c09a5ffa3297db8dd0f8354ff64",
+      "epoch": 1798352776,
+      "grid": null,
+      "candidates": false
+    }
+  ]
+}
