@@ -23,7 +23,7 @@ causes UNKNOWN/no proposals. No write/rounding of any real position.
 ## Predeclared chart models (not optimized)
 All arms start with the frozen original SL, common 24h horizon after actual
 fill, full closed M1 path only, no partial exits and no new filters. Omit
-the partial entry minute explicitly. Reject missing/conflicting post-fill
+the partial entry minute explicitly **only if the entire observed minute cannot touch the initial SL, original TP or +1R arm threshold**; otherwise ordering is UNKNOWN and there is no continued modeled path. Reject missing/conflicting post-fill
 bars; resample full M5/M15 from M1, causal closed prefix only. Any stop
 update activates after its bar; old stop/gap takes precedence and no favorable
 exit-bar wick is credited. Runner TP is not an automatic exit under these
@@ -64,5 +64,5 @@ MFE capture = positive gross exit / pre-exit favorable peak; giveback =
 peak minus gross exit. Earlier than fixed and subsequent original TP touch
 within common path are descriptive premature-exit/Runner-miss proxies,
 not missed actual profit. Return to loss after +1R is gross proxy. Actual
-settled paper ledger remains separate. Compare only a matched complete
+settled paper ledger remains separate. Deduplicate exact trade identity and exclude conflicting or missing identities. Report a separate matched complete-horizon terminal cohort and deltas versus fixed; unmatched per-arm totals are coverage only. Compare only a matched complete
 cohort; uncertainty does not justify changing production. No automatic promotion.

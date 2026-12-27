@@ -136,12 +136,12 @@ def _m1(rows, asof):
         if t+MINUTE>asof:
             continue
         require(t>0 and t%MINUTE==0, "BAR_ALIGNMENT")
-        o,h,l,c=(b.get(k) for k in "ohlc")
-        require(all(positive(v) for v in (o,h,l,c)) and l<=min(o,c)<=max(o,c)<=h, "BAR_OHLC")
         known=b.get("received_ms",t+MINUTE)
         require(clock(known) and known>=t+MINUTE, "BAR_RECEIPT")
         if known>asof:
-            continue
+            continue  # Malformed not-yet-known payload cannot change an earlier prefix.
+        o,h,l,c=(b.get(k) for k in "ohlc")
+        require(all(positive(v) for v in (o,h,l,c)) and l<=min(o,c)<=max(o,c)<=h, "BAR_OHLC")
         v=(t,o,h,l,c,known)
         require(t not in out or out[t]==v,"CONFLICTING_BAR")
         out[t]=v
@@ -250,8 +250,8 @@ def proposals(arm,t,witness,frames,ts,peak,price,old):
     return max(valid,key=lambda x:side*x) if valid else old
 
 
-def _unknown(reason):
-    return dict(status=reason,source=SOURCE,arms={a:{"status":reason,"gross_r_proxy":None,
+def _unknown(reason,identity=None):
+    return dict(status=reason,source=SOURCE,trade_id=identity,arms={a:{"status":reason,"gross_r_proxy":None,
         "net_r":None,"mfe_capture_proxy":None,"giveback_proxy":None} for a in ARMS})
 
 
@@ -272,8 +272,15 @@ def replay(trade,bars,witness,asof_ms):
         path=[m1.get(t) for t in range(first,end,MINUTE)]
         require(all(b is not None for b in path),"PATH_GAP")
         require(all(b[5]<=b[0]+MINUTE for b in path),"MISSING_CAUSAL_RECEIPT")
-        frames={m:_aggregate(m1,m) for m in (5,15)}
         side=trade["side"];e=trade["entry"];target=trade["tp"]
+        if first!=trade["opened_ts"]:
+            part=m1.get(first-MINUTE)
+            require(part is not None and part[5]<=first,"PARTIAL_ENTRY_UNOBSERVED")
+            could_stop=(part[3]<=trade["initial_stop"] if side==1 else part[2]>=trade["initial_stop"])
+            could_arm=side*((part[2] if side==1 else part[3])-e)>=risk-1e-12
+            could_target=side*((part[2] if side==1 else part[3])-target)>=0
+            require(not (could_stop or could_arm or could_target),"UNKNOWN_PARTIAL_ENTRY_ORDER")
+        frames={m:_aggregate(m1,m) for m in (5,15)}
         def favorable(b):return side*((b[2] if side==1 else b[3])-e)/risk
         full_peak=max(0.,max(favorable(b) for b in path))
         arms={}
@@ -318,33 +325,61 @@ def replay(trade,bars,witness,asof_ms):
         for a in arms.values():
             a["earlier_than_fixed_proxy"]=(a["exit_ts"]<baseline["exit_ts"]) if a["exit_ts"] and baseline["exit_ts"] else None
         return dict(status="CHART_PROXY_ONLY",source=SOURCE,trade_id=trade["id"],
+            bar_receipt_scope="SOURCE_RECEIPTS_OR_EXPLICIT_BAR_CLOSE_PROXY",
             first_complete_m1=first,partial_entry_excluded=first!=trade["opened_ts"],
             horizon_end=end,complete_horizon=end==(trade["opened_ts"]+HORIZON)//MINUTE*MINUTE,
             bar_count=len(path),full_path_mfe_proxy=full_peak,tick_verified=True,
             cost_status="MODEL_RESERVE_NOT_SETTLED",arms=arms)
     except (Unknown,KeyError,TypeError,ArithmeticError,ValueError,AttributeError) as e:
-        return _unknown(str(e) if isinstance(e,Unknown) else "UNKNOWN_INPUT")
+        identity=trade.get('id') if isinstance(trade,dict) and isinstance(trade.get('id'),str) else None
+        return _unknown(str(e) if isinstance(e,Unknown) else "UNKNOWN_INPUT",identity)
 
 
 def aggregate(results):
-    """Only chart-proxy outcomes; no ranking, net PF, deployment or claimed alpha."""
-    out={}
+    """Dedup identical trades, exclude conflicting or unknown identity rows.
+    Matched complete terminal cohort separate from per-arm terminal totals.
+    """
+    unique={};duplicate_n=unknown_identity_n=0;conflicts=set()
+    for row in results:
+        identity=row.get("trade_id")
+        if not isinstance(identity,str) or not identity:
+            unknown_identity_n+=1;continue
+        if identity in conflicts:duplicate_n+=1;continue
+        if identity in unique:
+            duplicate_n+=1
+            if unique[identity]!=row:
+                conflicts.add(identity);del unique[identity]
+        else:unique[identity]=row
+    kept=list(unique.values());out={}
+    common=[r for r in kept if r.get("complete_horizon") is True and all(
+        r["arms"][a]["status"]=="CHART_STOP_PROXY" for a in ARMS)]
+    base_sum=sum(r["arms"]["FIXED"]["gross_r_proxy"] for r in common) if common else None
+    def total(rows,k):
+        v=[r[k] for r in rows if number(r.get(k))]
+        return sum(v) if v else None
+    def capture(rows):
+        v=[r["mfe_capture_proxy"] for r in rows if number(r.get("mfe_capture_proxy"))]
+        return sum(v)/len(v) if v else None
     for arm in ARMS:
-        statuses=Counter(r["arms"][arm]["status"] for r in results)
-        terminal=[r["arms"][arm] for r in results if r["arms"][arm]["status"]=="CHART_STOP_PROXY"]
-        def total(k):
-            v=[r[k] for r in terminal if number(r.get(k))]
-            return sum(v) if v else None
-        caps=[r["mfe_capture_proxy"] for r in terminal if number(r.get("mfe_capture_proxy"))]
+        statuses=Counter(r["arms"][arm]["status"] for r in kept)
+        terminal=[r["arms"][arm] for r in kept if r["arms"][arm]["status"]=="CHART_STOP_PROXY"]
+        matched=[r["arms"][arm] for r in common]
+        matched_sum=total(matched,"gross_r_proxy")
         out[arm]=dict(status_counts=dict(statuses),terminal_proxy_n=len(terminal),
-            gross_r_proxy_sum=total("gross_r_proxy"),net_r=None,pf=None,
-            mean_mfe_capture_proxy=sum(caps)/len(caps) if caps else None,
-            giveback_proxy_sum=total("giveback_proxy"),
+            gross_r_proxy_sum=total(terminal,"gross_r_proxy"),net_r=None,pf=None,
+            mean_mfe_capture_proxy=capture(terminal),giveback_proxy_sum=total(terminal,"giveback_proxy"),
             earlier_than_fixed_proxy=sum(r.get("earlier_than_fixed_proxy") is True for r in terminal),
             later_native_target_touch_proxy=sum(r.get("later_native_target_touch_proxy") is True for r in terminal),
-            returned_to_loss_after_1R=sum(r.get("returned_to_loss_after_1R") is True for r in terminal))
-    return dict(source=SOURCE,n=len(results),arms=out,execution_pairs=0)
-
+            returned_to_loss_after_1R=sum(r.get("returned_to_loss_after_1R") is True for r in terminal),
+            matched=dict(n=len(matched),gross_r_proxy_sum=matched_sum,
+                gross_delta_vs_fixed_proxy=matched_sum-base_sum if matched_sum is not None else None,
+                giveback_proxy_sum=total(matched,"giveback_proxy"),mean_mfe_capture_proxy=capture(matched),
+                earlier_than_fixed=sum(r.get("earlier_than_fixed_proxy") is True for r in matched),
+                later_target_touch=sum(r.get("later_native_target_touch_proxy") is True for r in matched),
+                returned_to_loss=sum(r.get("returned_to_loss_after_1R") is True for r in matched)))
+    return dict(source=SOURCE,n=len(kept),input_n=len(results),duplicate_n=duplicate_n,
+                conflict_identity_n=len(conflicts),unknown_identity_n=unknown_identity_n,
+                matched_complete_terminal_n=len(common),arms=out,execution_pairs=0)
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)

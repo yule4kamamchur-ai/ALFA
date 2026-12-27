@@ -94,9 +94,12 @@ class ProfitLock(unittest.TestCase):
     def test_partial_entry_excluded_and_late_bar_refusal(self):
         t=trade();t['opened_ts']=START+15000
         b=bars([(100,150,80,100),(100,101,99,100),(100,101,99,100)])
+        self.assertEqual(r.replay(t,b,witness(),START+3*r.MINUTE)['status'],'UNKNOWN_PARTIAL_ENTRY_ORDER')
+        b[0].update(h=101,l=99)
         z=r.replay(t,b,witness(),START+3*r.MINUTE)
         self.assertTrue(z['partial_entry_excluded']);self.assertEqual(z['bar_count'],2)
         self.assertEqual(z['full_path_mfe_proxy'],.5)
+        self.assertEqual(r.replay(t,b[1:],witness(),START+3*r.MINUTE)['status'],'PARTIAL_ENTRY_UNOBSERVED')
         b[1]['received_ms']=START+2*r.MINUTE+1
         self.assertEqual(r.replay(t,b,witness(),START+3*r.MINUTE)['status'],'MISSING_CAUSAL_RECEIPT')
     def test_gap_executes_adverse_open_not_stop(self):
@@ -119,6 +122,18 @@ class ProfitLock(unittest.TestCase):
         self.assertEqual(z["status"],"CHART_PROXY_ONLY")
         self.assertLess(z["arms"]["AFTER_NATIVE_TP"]["last_stop"],100.)
         self.assertIsNone(z["arms"]["AFTER_NATIVE_TP"]["net_r"])
+    def test_known_future_malformed_payload_cannot_change_prefix(self):
+        b=bars([(100,101,99,100),(100,101,99,100)])
+        a=r.replay(trade(),b,witness(),START+2*r.MINUTE)
+        injected=dict(b[0],o='malformed',received_ms=START+3*r.MINUTE)
+        self.assertEqual(a,r.replay(trade(),b+[injected],witness(),START+2*r.MINUTE))
+    def test_identical_and_conflicting_trade_dedup(self):
+        b=bars([(100,103.5,99,103.2),(103.2,104,100,100.1)])
+        a=r.replay(trade(),b,witness(),START+2*r.MINUTE)
+        z=r.aggregate([a,a])
+        self.assertEqual(z['n'],1);self.assertEqual(z['duplicate_n'],1)
+        q=deepcopy(a);q['arms']['FIXED']['gross_r_proxy']=123
+        z=r.aggregate([a,q]);self.assertEqual(z['n'],0);self.assertEqual(z['conflict_identity_n'],1)
     def test_aggregate_financial_unknown(self):
         b=bars([(100,103.5,99,103.2),(103.2,104,100,100.1)])
         z=r.aggregate([r.replay(trade(),b,witness(),START+2*r.MINUTE)])
