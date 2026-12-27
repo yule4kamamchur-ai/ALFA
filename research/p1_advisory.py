@@ -25,8 +25,14 @@ def _recent_ok(x, old, start, now):
                      x['symbol'], now)
     for key, step in (('chart_candles_1m', MINUTE), ('candles_5m', M5), ('candles_15m', M15)):
         bars = _closed(x[key], step, start, now//step*step, x['symbol'], now)
-        if any(b['c'] != minute[t+step-MINUTE]['c'] for t,b in bars.items()):
-            return False
+        # The failed retest depends on the wick. Matching closes alone
+        # cannot establish that the market touched the original level.
+        for t,b in bars.items():
+            part = [minute[u] for u in range(t,t+step,MINUTE)]
+            if (b['o'] != part[0]['o'] or b['c'] != part[-1]['c']
+                    or b['h'] != max(v['h'] for v in part)
+                    or b['l'] != min(v['l'] for v in part)):
+                return False
         for b in old.get(key, []):
             t = b['t']*1000
             if t in bars and t+step <= old['asof'] and any(b[k] != bars[t][k] for k in 'ohlc'):

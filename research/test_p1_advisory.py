@@ -77,3 +77,13 @@ class Advisory(unittest.TestCase):
         alfa_runtime._display_p1(s,None,True)
         self.assertEqual(s.pop('p1_advisory')['positions'][0]['status'],'EXIT_RECOMMENDED')
         self.assertEqual(s,original)
+
+    def test_failed_retest_needs_consistent_intrabar_extremes(self):
+        for short in (False,True):
+            s=snap(20,short)
+            for b in s['instruments'][0]['chart_candles_1m'][15:20]:
+                if short:
+                    b['l']=101.5
+                else:
+                    b['h']=98.5
+            self.assertEqual(build(s,None)['positions'][0]['status'],'UNKNOWN')
