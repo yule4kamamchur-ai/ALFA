@@ -194,7 +194,8 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
                         and getenv('GITHUB_EVENT_NAME')=='workflow_dispatch')
     if passive_authorized:
         scope.update(passive_probation=getenv('ALFA_ATLAS_PASSIVE_PROBATION_ENABLED')=='true',
-                     passive_legacy_trend=getenv('ALFA_ATLAS_PASSIVE_LEGACY_TREND_ENABLED')=='true')
+                     passive_legacy_trend=getenv('ALFA_ATLAS_PASSIVE_LEGACY_TREND_ENABLED')=='true',
+                     sparse_limit_tape=phase2 and getenv('ALFA_ATLAS_LIMIT_SPARSE_TAPE_ENABLED')=='true')
     quiet_key = 'BZU_QUIET_HOURS_ENABLED'
     previous_quiet = getenv(quiet_key)
     token = _SCOPE.set(scope if enabled else None)
@@ -205,10 +206,10 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
             request = close_135(book,now)
             if request and not kwargs.get('manual_requests'):
                 kwargs.update(manual_requests=(request,),allow_new=False)
-                scope.update(passive_probation=False,passive_legacy_trend=False)
+                scope.update(passive_probation=False,passive_legacy_trend=False,sparse_limit_tape=False)
             if end-now <= 30*MINUTE and not coexist:
                 kwargs['allow_new'] = False
-                scope.update(passive_probation=False,passive_legacy_trend=False)
+                scope.update(passive_probation=False,passive_legacy_trend=False,sparse_limit_tape=False)
             previous = {(a.get('symbol'),a.get('placed_ts')) for a in engine.positions(book)}
         # Explicit permission belongs only to the already guarded native adaptive scope.
         with _capture_diagnostics(enabled and passive_diagnostics is True) as observer:

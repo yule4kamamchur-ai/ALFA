@@ -446,7 +446,8 @@ def diagnostic_fields(active,now,reason,details=None):
 
 def cancel_record(active,now,reason,**details):
     from atlas_passive_gates import copy_tag
-    base = {**copy_tag(active),**target10_audit.receipt(active,now),**({'atlas_admission_model':active['atlas_admission_model']} if 'atlas_admission_model' in active else {}),**{k:active.get(k) for k in ('symbol','side','signal_id','signal_event_key','family','model_schema','v167_route','entry','risk','stop','tp','placed_ts','order_type','v168_tp_band','v168_barrier_class','v1684_policy')},'ts':now,'reason':reason,'quality':QUALITY,**details}
+    from alfa_limit_tape_absence import copy_tag as copy_tape_tag
+    base = {**copy_tag(active),**copy_tape_tag(active),**target10_audit.receipt(active,now),**({'atlas_admission_model':active['atlas_admission_model']} if 'atlas_admission_model' in active else {}),**{k:active.get(k) for k in ('symbol','side','signal_id','signal_event_key','family','model_schema','v167_route','entry','risk','stop','tp','placed_ts','order_type','v168_tp_band','v168_barrier_class','v1684_policy')},'ts':now,'reason':reason,'quality':QUALITY,**details}
     if not diagnostics_enabled():return base
     record_eval_event(active, f'CANCEL:{reason}', now, now)
     diag=diagnostic_fields(active,now,reason,details)
