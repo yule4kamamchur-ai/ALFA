@@ -16,6 +16,18 @@ class Coexistence(unittest.TestCase):
                         (END+86400000,False),(True,False),(None,False)):
             self.assertIs(pilot.coexistence_window(ts),want)
 
+
+    def test_renewed_day_boundaries_and_prior_night(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        day_start=int(datetime(2026,12,27,7,tzinfo=ZoneInfo('Europe/Kyiv')).timestamp()*1000)
+        day_end=int(datetime(2026,12,27,23,45,tzinfo=ZoneInfo('Europe/Kyiv')).timestamp()*1000)
+        for ts,expected in ((START,END),(END-1,END),(END,None),
+                (day_start-1,None),(day_start,day_end),(day_end-1,day_end),
+                (day_end,None),(day_start+86400000,None),(True,None),(None,None)):
+            self.assertIs(pilot.coexistence_window(ts),expected is not None)
+            self.assertEqual(pilot.coexistence_end(ts),expected)
+
     def test_existing_native_routes_only(self):
         self.assertTrue(pilot.legacy_allowed(dict(v167_route='SMC_FVG',primary_target_origin='NATIVE_BASE')))
         for row in (dict(v167_route='MEMORY_RETEST'),dict(v167_route='NOT_NATIVE'),
@@ -130,6 +142,72 @@ class NativeAdmissions(unittest.TestCase):
             self.assertEqual(report['legacy_paper']['LIMIT']['orders'],1)
         finally:
             pilot._SCOPE.reset(token)
+
+
+    def test_renewed_native_scope_and_final_admission(self):
+        import os
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        import alfa_runtime as runtime
+        import mexc_profit_v168 as p
+        import mexc_multi_scanner as sc
+        now=int(datetime(2026,12,27,12,tzinfo=ZoneInfo('Europe/Kyiv')).timestamp()*1000)
+        end=int(datetime(2026,12,27,23,45,tzinfo=ZoneInfo('Europe/Kyiv')).timestamp()*1000)
+        a,b=self.fixtures(now)
+        env=dict(ALFA_PAPER_CAT_A_GUARDS='true',BZU_V171_ASSET_DNA='true',
+                 ALFA_CAT_A_MIN_NET_RR='disabled',ALFA_CAT_A_RELATIVE_OPPOSED='false',
+                 ALFA_ATLAS_NATIVE_ALLOWED='true',GITHUB_REPOSITORY='yule4kamamchur-ai/ALFA',
+                 GITHUB_REF='refs/heads/main',GITHUB_REF_PROTECTED='true',GITHUB_RUN_ATTEMPT='1')
+        with patch.dict(os.environ):
+            runtime._paper_environment()
+            os.environ.update(env)
+            book=self.fx.book
+            def admit(sc,book,state,**kw):
+                self.assertTrue(pilot.coexistence_active())
+                self.assertTrue(kw['two_phase'])
+                self.assertTrue(kw['depth_fallback'])
+                self.assertNotIn('jit_deals_refresh',kw)
+                pilot._SCOPE.get()['issued'][a['signal_id']]=(now,pilot.identity(a))
+                self.assertTrue(pilot.phase_two_authorized(a,now,now))
+                self.assertTrue(pilot.phase_two_authorized(b,now,now))
+                self.assertFalse(pilot.legacy_deals_authorized(b,now,now))
+                self.assertIsNone(pilot.final_coexistence_model(b,now,now,end))
+                self.assertIsNone(pilot.final_coexistence_model(b,now,END-1,now))
+                blocked=deepcopy(b);blocked['primary_target_origin']='ALTERNATIVE_EXT'
+                self.assertFalse(pilot.phase_two_authorized(blocked,now,now))
+                blocked=deepcopy(b);blocked['v167_route']='MEMORY_RETEST'
+                self.assertFalse(pilot.phase_two_authorized(blocked,now,now))
+                diag={c['symbol']:{'entry_routes':{}} for c in (a,b)}
+                selected=p.admit_ranked(sc,book,[a,b],now,diag,{},
+                    primary_depth_required=True,
+                    primary_depth_snapshots={c['symbol']:self.fx.snapshot(symbol=c['symbol']) for c in (a,b)})
+                self.assertEqual([c['symbol'] for c in selected],['LINK_USDT','SOL_USDT'],diag)
+                return {}
+            with patch('time.time_ns',return_value=now*1000000):
+                result=pilot.run(admit,True,sc,book,dict(updated_ts=now,health={'source':'GITHUB_ACTIONS'}),
+                    allow_new=True,two_phase=True,depth_fallback=True,jit_deals_refresh=True)
+            self.assertFalse(result['intraday_pilot']['exclusive'])
+            self.assertEqual(result['intraday_pilot']['coexistence_end_ms'],end)
+            self.assertEqual(result['intraday_pilot']['coexistence_model'],pilot.LEGACY_PAPER)
+            self.assertEqual({z[pilot.ADMISSION_MODEL] for z in p.positions(book)},{pilot.MODEL,pilot.LEGACY_PAPER})
+            self.assertLessEqual(p.reservations(book,now)[0],15)
+            for z in p.positions(book):
+                self.assertFalse(z['tp1_enabled'])
+                self.assertLessEqual(z['sizing']['v168_leverage'],10)
+                self.assertGreaterEqual(z['sizing']['v168_net_tp_usd'],10)
+                self.assertLessEqual(z['sizing']['portfolio_reserved_risk_usd'],7.5)
+                if z[pilot.ADMISSION_MODEL]==pilot.LEGACY_PAPER:
+                    self.assertEqual(z['expires_ts']-z['placed_ts'],900000)
+            for nominal,wall in ((end-1,end),(end,end),(now,now+60000),(now+86400000,now+86400000)):
+                with self.subTest(nominal=nominal,wall=wall):
+                    def probe(*args,**kw):
+                        self.assertFalse(pilot.coexistence_active())
+                        self.assertFalse(pilot.phase_two_authorized(b,nominal,wall))
+                        return {}
+                    with patch('time.time_ns',return_value=wall*1000000):
+                        status=pilot.run(probe,True,sc,{},dict(updated_ts=nominal,health={'source':'GITHUB_ACTIONS'}),
+                            allow_new=True,two_phase=True,depth_fallback=True,jit_deals_refresh=True)
+                    self.assertTrue(status['intraday_pilot']['exclusive'])
 
     def test_actual_wall_cutoff_and_depth_cross_boundary(self):
         import mexc_profit_v168 as p

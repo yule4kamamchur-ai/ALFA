@@ -24,14 +24,28 @@ COEXIST_END_MS = 1798321500000
 KYIV = ZoneInfo('Europe/Kyiv')
 NIGHT_START = int(datetime(2026,12,26,23,45,tzinfo=KYIV).timestamp()*1000)
 NIGHT_END = int(datetime(2026,12,27,7,tzinfo=KYIV).timestamp()*1000)
+# Owner acknowledgement 27 Dec 2026 09:18:59 Kyiv: renewed daytime session only.
+COEXIST_DAY_START_MS = NIGHT_END
+COEXIST_DAY_END_MS = int(datetime(2026,12,27,23,45,tzinfo=KYIV).timestamp()*1000)
 
 
 def night_window(ts):
     return type(ts) is int and NIGHT_START <= ts < NIGHT_END
 
 
+def coexistence_end(now):
+    # Retain the prior session for immutable historical model attribution.
+    if type(now) is not int:
+        return None
+    if COEXIST_START_MS <= now < COEXIST_END_MS:
+        return COEXIST_END_MS
+    if COEXIST_DAY_START_MS <= now < COEXIST_DAY_END_MS:
+        return COEXIST_DAY_END_MS
+    return None
+
+
 def coexistence_window(now):
-    return type(now) is int and COEXIST_START_MS <= now < COEXIST_END_MS
+    return coexistence_end(now) is not None
 
 def looks_adaptive(c):
     ctx = c.get('v178_context') or {}
@@ -50,9 +64,10 @@ def final_coexistence_model(c, nominal, decision, wall):
     # Actual create boundary. Scope authority comes only from run(), not a
     # candidate marker, and never from a replay or isolated Shadow.
     scope = _SCOPE.get()
+    end = coexistence_end(nominal)
     if (not scope or scope.get('coexistence') is not True
             or scope.get('nominal_ms') != nominal
-            or not all(coexistence_window(v) for v in (nominal,decision,wall))
+            or end is None or not all(coexistence_end(v)==end for v in (decision,wall))
             or not nominal <= decision <= wall):
         return None
     ctx=c.get('v178_context') or {}
@@ -60,7 +75,7 @@ def final_coexistence_model(c, nominal, decision, wall):
         return None
     if looks_adaptive(c):
         if (verified(c,nominal) and ctx.get('intraday_filter')==MODEL
-                and COEXIST_END_MS-wall > 30*MINUTE):
+                and end-wall > 30*MINUTE):
             return MODEL
         return None
     from alfa_alt_trend_pilot import MARKER, VERSION
@@ -77,6 +92,8 @@ def legacy_deals_authorized(c, nominal, wall):
     # the finalist. Adaptive and isolated Shadow never inherit it.
     scope=_SCOPE.get()
     return bool(scope and scope.get('jit_deals_refresh') is True
+                and coexistence_end(nominal)==COEXIST_END_MS
+                and coexistence_end(wall)==COEXIST_END_MS
                 and final_coexistence_model(c,nominal,nominal,wall)==LEGACY_PAPER)
 
 def phase_two_authorized(c, nominal, wall):
@@ -138,9 +155,10 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
     # A historical/future scan clock cannot activate the bounded exception.
     import time
     wall=time.time_ns()//1000000 if enabled else None
-    coexist = (enabled and coexistence_window(now) and coexistence_window(wall)
+    coexist = (enabled and coexistence_window(now) and coexistence_end(now)==coexistence_end(wall)
                and 0 <= wall-now < MINUTE)
     deals=(kwargs.pop('jit_deals_refresh',False) is True and coexist and
+           coexistence_end(now)==COEXIST_END_MS and
            kwargs.get('allow_new') is True and not kwargs.get('manual_requests'))
     if deals:kwargs['jit_deals_refresh']=True
     phase2=kwargs.pop('two_phase',False) is True and enabled and kwargs.get('allow_new') is True and not kwargs.get('manual_requests')
@@ -203,7 +221,7 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
             if overnight:
                 result['intraday_pilot']['overnight_until_ms'] = NIGHT_END
             if coexist:
-                result['intraday_pilot'].update(coexistence_end_ms=COEXIST_END_MS,
+                result['intraday_pilot'].update(coexistence_end_ms=coexistence_end(now),
                                                 coexistence_model=LEGACY_PAPER)
             if passive_diagnostics is True:
                 # Reporting failures cannot affect trade decisions or abort the cycle.
