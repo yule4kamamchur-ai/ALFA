@@ -256,3 +256,83 @@ class Phase1Collector(TestCase):
             self.assertEqual(new['two_phase_scan']['stage2']['attempts'],0)
             self.assertEqual(new['strategy_comparison']['status'],'UNPAIRED_PHASE2_FLOW_UNAVAILABLE')
             self.assertNotIn('depth_target_freshness',new)
+
+
+class AlphaRankingTests(TestCase):
+    def setUp(self):
+        import atlas_alpha_rank
+        self.rank = atlas_alpha_rank
+        self.a = dict(symbol='A', side=1, order_type='LIMIT', entry=100., stop=95.,
+                      sizing=dict(v168_net_tp_usd=12., portfolio_reserved_risk_usd=6.))
+        self.b = dict(self.a, symbol='B')
+        self.report = {}
+
+    def order(self, rows=()):
+        return self.rank.order([self.a, self.b], rows, self.report)
+
+    def test_default_off_and_non_mutating_stable_order(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with patch.object(self.rank, 'ALFA_PAPER_ALPHA_RANKING', False):
+                os.environ['ALFA_PAPER_ALPHA_RANKING'] = 'ON'
+                self.assertFalse(self.rank.enabled())
+            with patch.object(self.rank, 'ALFA_PAPER_ALPHA_RANKING', True):
+                self.assertTrue(self.rank.enabled())
+                os.environ['ALFA_PAPER_ALPHA_RANKING'] = 'OFF'
+                self.assertFalse(self.rank.enabled())
+        frozen = deepcopy([self.a, self.b])
+        self.assertEqual(self.order(), frozen)
+        self.b['sizing'] = dict(self.a['sizing'], v168_net_tp_usd=18.)
+        frozen = deepcopy([self.a, self.b])
+        ranked = self.order()
+        self.assertIs(ranked[0], self.b)
+        self.assertIs(ranked[1], self.a)
+        self.assertEqual([self.a, self.b], frozen)
+        self.assertEqual([3., 2.], [r['net_rr'] for r in self.report['top']])
+        self.assertEqual([2, 1], [r['baseline_rank'] for r in self.report['top']])
+        self.assertEqual(self.rank.order([self.a], [], {}), [self.a])
+        self.assertEqual(self.rank.order([], [], {}), [])
+
+    def test_funding_and_relative_reverse_for_short(self):
+        for data in [dict(funding_rate=-.0001),
+                     dict(relative_strength=dict(available=True, relative_atr=1.))]:
+            rows = [dict(symbol='B', **data)]
+            for side, first in [(1, self.b), (-1, self.a)]:
+                self.a['side'] = self.b['side'] = side
+                self.assertIs(self.order(rows)[0], first)
+
+    def test_zone_h4_nearest_barrier_and_net_tp(self):
+        self.b['primary_alt_horizon_proof'] = dict(source=dict(step=14400000, native_level=115.))
+        self.a['primary_alt_horizon_proof'] = dict(source=dict(
+            source_type='OPPOSING_ZONE', zone=dict(side=-1, low=110., high=111.)))
+        self.assertIs(self.order()[0], self.b)
+        self.b['v1684_barrier_levels'] = [90., 107., 105.]
+        self.assertIs(self.order()[0], self.a)
+        self.assertEqual([2., 1.], [r['room_r'] for r in self.report['top']])
+        self.b['sizing'] = dict(v168_net_tp_usd=15., portfolio_reserved_risk_usd=7.5)
+        self.assertIs(self.order()[0], self.b)
+
+    def test_missing_and_bad_auxiliary_data_neutral(self):
+        for bad in (None, True, {}, 'N/A', float('nan'), float('inf'), 10**400):
+            self.b.update(primary_alt_horizon_proof=bad, v1684_barrier_levels=bad)
+            self.assertIs(self.order([dict(symbol='B', relative_strength=bad, funding_rate=bad)])[0], self.a)
+            row = self.report['top'][1]
+            self.assertEqual([0., 0., 0.], [row['points'][k] for k in ('relative', 'funding', 'room')])
+            json.dumps(self.report, allow_nan=False)
+
+    def test_phase2_order_only_preserves_existing_cooldown(self):
+        from types import SimpleNamespace
+        self.b['sizing'] = dict(self.a['sizing'], v168_net_tp_usd=18.)
+        pool = [self.a, self.b]
+        for flag, expected in [('OFF', pool), ('ON', pool[::-1])]:
+            report = {}
+            with patch.object(self.rank, 'ALFA_PAPER_ALPHA_RANKING', flag == 'ON'), \
+                 patch.dict(os.environ, ALFA_PAPER_ALPHA_RANKING='ON'), \
+                 patch.object(profit, 'is_quiet_hours', return_value=False), \
+                 patch.object(profit, 'ranked_candidates', return_value=pool), \
+                 patch.object(profit, '_phase2_cooling', return_value=True) as cooling:
+                self.assertEqual([], profit.admit_ranked(
+                    None, {}, pool, 123, {}, {}, primary_depth_required=True,
+                    primary_depth_refresh=SimpleNamespace(_two_phase=True),
+                    alpha_context=([], report)))
+                self.assertEqual(expected, [call.args[1] for call in cooling.call_args_list])
+                self.assertEqual(bool(report), flag == 'ON')
