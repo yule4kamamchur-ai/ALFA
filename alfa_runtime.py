@@ -438,8 +438,9 @@ def main() -> int:
     logging.basicConfig(level=logging.WARNING)
     try:
         opts=dict(_ordinary_atlas_cli(args.state_dir,args.bootstrap,shadow=bool(args.shadow_dir or args.init_shadow))) if args.atlas_native else {}
-        # Owner-bounded Legacy PAPER capability. The guarded native wrapper
-        # strips it outside today's coexistence and authorizes each finalist.
+        # Owner-authorized Legacy PAPER capability. The guarded native
+        # wrapper strips it outside the current daytime admission window and
+        # authorizes each actual Legacy finalist.
         if args.atlas_native:
             opts['jit_deals_refresh']=True
             if not args.atlas_two_phase_off:

@@ -207,7 +207,7 @@ def primary_reports(book,start,asof):
     historically lack v171_entry). A row with an ambiguous or contradictory
     identity cannot silently disappear into the other cohort.
     """
-    from atlas_intraday import ADMISSION_MODEL, LEGACY_PAPER, MODEL, coexistence_window
+    from atlas_intraday import ADMISSION_MODEL, LEGACY_PAPER, MODEL, historical_legacy_window
     names=('adaptive_paper','legacy_paper')
     invalid={name:set() for name in names}
     def reject(kind):
@@ -253,7 +253,7 @@ def primary_reports(book,start,asof):
                 if encoded and model in (None,MODEL):
                     name='adaptive_paper'
                 elif (not encoded and not marked and not imarked and model==LEGACY_PAPER
-                        and coexistence_window(placed)):
+                        and historical_legacy_window(placed)):
                     # The native final creation marker survives both expiry
                     # and cancellation. Historical legacy rows without it
                     # never prove membership in this actual PAPER cohort.

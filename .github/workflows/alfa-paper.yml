@@ -159,6 +159,8 @@ jobs:
           # Independent switches only select explicit guarded native CLI flags.
           ALFA_ATLAS_PLAN_B_ENABLED: ${{ vars.ALFA_ATLAS_PLAN_B_ENABLED != 'false' }}
           ALFA_ATLAS_TWO_PHASE_ENABLED: ${{ vars.ALFA_ATLAS_TWO_PHASE_ENABLED != 'false' }}
+          # Persistent model coexistence; separate from daytime/quiet admission.
+          ALFA_ATLAS_PERSISTENT_COEXISTENCE_ENABLED: ${{ vars.ALFA_ATLAS_PERSISTENT_COEXISTENCE_ENABLED != 'false' }}
           # Owner-approved observational admission pilot, independent rollback.
           ALFA_ATLAS_PASSIVE_PROBATION_ENABLED: ${{ vars.ALFA_ATLAS_PASSIVE_PROBATION_ENABLED != 'false' }}
           ALFA_ATLAS_PASSIVE_LEGACY_TREND_ENABLED: ${{ vars.ALFA_ATLAS_PASSIVE_LEGACY_TREND_ENABLED != 'false' }}
