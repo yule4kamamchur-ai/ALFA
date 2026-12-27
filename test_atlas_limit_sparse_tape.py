@@ -282,9 +282,45 @@ class SparseLimitTests(TestCase):
                 levels = {name: [[mid + sign * i * D('.01'), 10, 1] for i in range(1, 11)]
                           for name, sign in [('bids', -1), ('asks', 1)]}
                 prices, _, _ = grid(c, levels)
+                prices = list(prices)
                 self.assertEqual(prices, sorted(set(prices), reverse=side == 1))
                 for price in prices:
                     self.assertEqual(price % D('.01'), 0)
                     self.assertGreaterEqual(side*(D(str(c['tp']))-price),
                                             2*side*(price-D(str(c['stop']))))
                     self.assertGreaterEqual(side*(mid+side*D('.01')-price), D('.01'))
+
+    def test_optimizer_regular_and_passive_trend(self):
+        import atlas_limit_optimizer as opt
+        scope = pilot._SCOPE
+
+        class PassiveScope:
+            def set(self, value):
+                return scope.set(dict(value, passive_legacy_trend=True))
+
+            get = scope.get
+            reset = scope.reset
+
+        tape = {'success': True, 'code': 0, 'data': [
+            dict(t=NOW+50-i, T=1+i%2, M=2, p=100., v=1.) for i in range(10)]}
+        with patch.object(opt, 'LIMIT_ENTRY_OPTIMIZER', True), patch.object(pilot, '_SCOPE', PassiveScope()):
+            for deals in (tape, raw_tape()):
+                selected, book, cycle, calls, old, pick = self.run_case(tape=deals)
+                self.assertTrue(selected, cycle.report())
+                self.assertEqual(pick['entry'], 100.01, cycle.report())
+                self.assertEqual(len(calls), 2)
+            for kw in (dict(depth_age=3500), dict(depth_age=3500, delta=.01)):
+                selected, book, cycle, calls, old, pick = self.run_case(**kw)
+                self.assertTrue(selected, cycle.report())
+                self.assertEqual(pick['entry'], old['entry'])
+                self.assertEqual(len(calls), 3)
+
+    def test_optimizer_respects_cluster_and_contract_column(self):
+        from atlas_limit_optimizer import grid
+        levels = {'bids': [[101-i, 50 if i>=6 else 1, 1000 if i==0 else 1] for i in range(10)],
+                  'asks': [[102+i, 4, 1] for i in range(10)]}
+        c = dict(entry=92, stop=91, tp=125, tick=1, side=1)
+        prices, micro, support = grid(c, levels)
+        self.assertEqual(support, 95)
+        self.assertEqual(float(micro), 101.2)
+        self.assertEqual(next(prices), 96)

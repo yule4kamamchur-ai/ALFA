@@ -28,7 +28,7 @@ def grid(c, levels):
                 s*(tp+2*stop)/3)
     n = int(((bound-s*e)/tick).to_integral_value(rounding=ROUND_FLOOR))
     # Contract rounding makes net feasibility discontinuous.
-    return [e+s*k*tick for k in range(n, max(n-16, 0), -1)], micro, support
+    return (e+s*k*tick for k in range(n, 0, -1)), micro, support
 
 
 def _stage(c, price, snap, book, budget, now):
@@ -92,8 +92,11 @@ def _optimize(cycle, r, c, book, budget):
         return r
     prices, micro, support = grid(c, payload['data'])
     start = time.monotonic()
-    for price in prices:
+    # Test the full directed interval lazily. Only an individually funded
+    # tick is feasible. Never infer net eligibility across rounding gaps.
+    for attempt, price in enumerate(prices, 1):
         if time.monotonic()-start > .015 or cycle.clock()-snap['depth_ts'] > 1950:
+            r.row['optimizer_fallback'] = 'TIME_BUDGET'
             return r
         try:
             staged = _stage(c, price, snap, book, budget, t)
@@ -120,7 +123,7 @@ def _optimize(cycle, r, c, book, budget):
             cap = jit.absence.Bound(raw, cap.depth_digest)
         elif jit._bound_trade_capture(x, r, t) is None:
             return r
-        log = dict(old_entry=c['entry'], new_entry=x['entry'],
+        log = dict(ticks_checked=attempt, old_entry=c['entry'], new_entry=x['entry'],
                    shift_ticks=int(c['side']*(price-dec(c['entry']))/dec(c['tick'])),
                    old_gross_rr=c['rr'], old_net_rr=r.sizing['v168_net_rr_usd'],
                    old_net_tp=r.sizing['v168_net_tp_usd'], gross_rr=x['rr'],
@@ -134,6 +137,8 @@ def _optimize(cycle, r, c, book, budget):
             return r
         # PR159 observes direction independently of price. Re-bind only
         # the authenticated, unchanged verdict on this exact Legacy object.
+        if sparse and type(r.row.get('trade_refresh')) is not dict:
+            return r
         if passive.enabled(passive.TREND, nominal):
             record = scope['passive_observations'][id(c)]
             proof = record[2][passive.TREND][1]
@@ -147,4 +152,3 @@ def _optimize(cycle, r, c, book, budget):
         r.row.update(variant_sha256=vid, limit_optimizer=log)
         return out
     return r
-
