@@ -20,13 +20,16 @@ ADMISSION_MODEL = 'atlas_admission_model'
 COEXIST_START_MS = 1798304242000
 COEXIST_END_MS = 1798321500000
 
-# One protected PAPER night. Legacy authorization is independent and ends at 23:45.
+# Historical one-night Adaptive-only exception. Not renewed by coexistence.
 KYIV = ZoneInfo('Europe/Kyiv')
 NIGHT_START = int(datetime(2026,12,26,23,45,tzinfo=KYIV).timestamp()*1000)
 NIGHT_END = int(datetime(2026,12,27,7,tzinfo=KYIV).timestamp()*1000)
 # Owner acknowledgement 27 Dec 2026 09:18:59 Kyiv: renewed daytime session only.
 COEXIST_DAY_START_MS = NIGHT_END
 COEXIST_DAY_END_MS = int(datetime(2026,12,27,23,45,tzinfo=KYIV).timestamp()*1000)
+# Owner acknowledgement 27 Dec 2026 12:41:05 Kyiv: persistent coexistence
+# identity, not a renewal of overnight or out-of-session entry permission.
+COEXIST_PERSISTENT_START_MS = int(datetime(2026,12,27,12,41,5,tzinfo=KYIV).timestamp()*1000)
 
 
 def night_window(ts):
@@ -47,6 +50,42 @@ def coexistence_end(now):
 def coexistence_window(now):
     return coexistence_end(now) is not None
 
+
+def persistent_admission_end(now):
+    # The model selection remains permanent. The entry window does not:
+    # retain the original 07:00–23:45 Kyiv daytime admission cutoff.
+    if type(now) is not int or now<COEXIST_PERSISTENT_START_MS:return None
+    try:local=datetime.fromtimestamp(now/1000,KYIV)
+    except (ValueError,OverflowError,OSError):return None
+    close=local.replace(hour=23,minute=45,second=0,microsecond=0)
+    if local.hour<7 or local>=close:return None
+    return int(close.timestamp()*1000)
+
+
+def historical_legacy_window(placed):
+    # Attribution uses the immutable actual native model tag together with
+    # its legal placement clock, not today's switch or scope. Keep both
+    # previous authorized windows (and their gaps) byte-for-byte.
+    return coexistence_window(placed) or persistent_admission_end(placed) is not None
+
+
+def scoped_coexistence_end(ts):
+    scope=_SCOPE.get()
+    if not scope or scope.get('coexistence') is not True:return None
+    if scope.get('persistent_coexistence') is True:
+        return persistent_admission_end(ts)
+    return coexistence_end(ts)
+
+
+def coexistence_mode(now):
+    # Pool/model classification is deliberately independent of the live
+    # admission clock (idle at night remains Adaptive + Legacy).
+    scope=_SCOPE.get()
+    if not scope or scope.get('coexistence') is not True or scope.get('nominal_ms')!=now:return False
+    if scope.get('persistent_coexistence') is True:
+        return type(now) is int and now>=COEXIST_PERSISTENT_START_MS
+    return coexistence_window(now)
+
 def looks_adaptive(c):
     ctx = c.get('v178_context') or {}
     ident = c.get('signal_id') or c.get('trade_id')
@@ -64,11 +103,11 @@ def final_coexistence_model(c, nominal, decision, wall):
     # Actual create boundary. Scope authority comes only from run(), not a
     # candidate marker, and never from a replay or isolated Shadow.
     scope = _SCOPE.get()
-    end = coexistence_end(nominal)
-    if (not scope or scope.get('coexistence') is not True
-            or scope.get('nominal_ms') != nominal
-            or end is None or not all(coexistence_end(v)==end for v in (decision,wall))
-            or not nominal <= decision <= wall):
+    end = scoped_coexistence_end(nominal)
+    if (not coexistence_mode(nominal)
+            or end is None or not all(scoped_coexistence_end(v)==end for v in (decision,wall))
+            or not nominal <= decision <= wall
+            or (scope.get('persistent_coexistence') is True and scope.get('coexistence_admission') is not True)):
         return None
     ctx=c.get('v178_context') or {}
     if not isinstance(ctx,dict):
@@ -95,8 +134,9 @@ def legacy_deals_authorized(c, nominal, wall):
     # the finalist. Adaptive and isolated Shadow never inherit it.
     scope=_SCOPE.get()
     return bool(scope and scope.get('jit_deals_refresh') is True
-                and coexistence_end(nominal)==COEXIST_END_MS
-                and coexistence_end(wall)==COEXIST_END_MS
+                and (scope.get('persistent_coexistence') is True
+                     and scope.get('coexistence_admission') is True
+                     or coexistence_end(nominal)==COEXIST_END_MS==coexistence_end(wall))
                 and final_coexistence_model(c,nominal,nominal,wall)==LEGACY_PAPER)
 
 def phase_two_authorized(c, nominal, wall):
@@ -155,14 +195,35 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
             and engine._primary_budget_enabled()):
         kwargs['allow_new']=False
     now = state.get('updated_ts')
-    # A historical/future scan clock cannot activate the bounded exception.
+    # A historical/future scan clock cannot activate current coexistence.
     import time
     wall=time.time_ns()//1000000 if enabled else None
-    coexist = (enabled and coexistence_window(now) and coexistence_end(now)==coexistence_end(wall)
-               and 0 <= wall-now < MINUTE)
-    deals=(kwargs.pop('jit_deals_refresh',False) is True and coexist and
-           coexistence_end(now)==COEXIST_END_MS and
-           kwargs.get('allow_new') is True and not kwargs.get('manual_requests'))
+    same_clock=(enabled and type(now) is int and type(wall) is int and 0<=wall-now<MINUTE)
+    switch=getenv('ALFA_ATLAS_PERSISTENT_COEXISTENCE_ENABLED')
+    post_start=type(now) is int and now>=COEXIST_PERSISTENT_START_MS
+    switch_requested=post_start and switch is not None
+    persistent = bool(same_clock and post_start and switch=='true'
+                      and getenv('GITHUB_REPOSITORY_ID')=='1503999681'
+                      and getenv('GITHUB_ACTIONS')=='true'
+                      and getenv('GITHUB_EVENT_NAME')=='workflow_dispatch')
+    historic = bool(same_clock and coexistence_window(now) and coexistence_end(now)==coexistence_end(wall))
+    # Explicit rollback immediately disables all new Legacy authority, even
+    # during the formerly authorized Dec27 session. Absent switch preserves
+    # historical bounded behavior for old fixtures and non-expanding replay.
+    coexist = persistent if switch_requested else historic
+    admission_end=persistent_admission_end(now) if persistent else coexistence_end(now)
+    admission_open=(coexist and admission_end is not None and
+                    (persistent_admission_end(wall) if persistent else coexistence_end(wall))==admission_end)
+    if persistent and not admission_open:kwargs['allow_new']=False
+    coexistence_admission=(admission_open and kwargs.get('allow_new') is True
+                           and not kwargs.get('manual_requests')
+                           and (not persistent or not engine.is_quiet_hours(now)))
+    # Prior Dec26 targeted-deals grant stays frozen for historical fixture
+    # behavior. Today's guarded persistent Legacy mode owns the current
+    # capability, no date-reset of that authorization, no Adaptive/Shadow GET.
+    historical_deals=historic and COEXIST_START_MS<=now<COEXIST_END_MS
+    deals=(kwargs.pop('jit_deals_refresh',False) is True and coexistence_admission
+           and (persistent or historical_deals))
     if deals:kwargs['jit_deals_refresh']=True
     phase2=kwargs.pop('two_phase',False) is True and enabled and kwargs.get('allow_new') is True and not kwargs.get('manual_requests')
     fallback=kwargs.pop('depth_fallback',False) is True and phase2
@@ -185,6 +246,8 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
     scope = {'overnight':overnight, 'book':book, 'radar':ranked(state), 'issued':{}, 'counts':{'MARKET':0,'LIMIT':0,'errors':0},
              'coexistence':coexist,'exclusive':not coexist,'nominal_ms':now,
              'jit_deals_refresh':deals,'two_phase':phase2}
+    if persistent:
+        scope.update(persistent_coexistence=True,coexistence_admission=coexistence_admission)
     passive_authorized=(enabled and type(now) is int and type(wall) is int
                         and 0 <= wall-now < MINUTE and kwargs.get('allow_new') is True
                         and (overnight or not engine.is_quiet_hours(now))
@@ -207,6 +270,7 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
             if request and not kwargs.get('manual_requests'):
                 kwargs.update(manual_requests=(request,),allow_new=False)
                 scope.update(passive_probation=False,passive_legacy_trend=False,sparse_limit_tape=False)
+                if persistent:scope.update(coexistence_admission=False,jit_deals_refresh=False,two_phase=False)
             if end-now <= 30*MINUTE and not coexist:
                 kwargs['allow_new'] = False
                 scope.update(passive_probation=False,passive_legacy_trend=False,sparse_limit_tape=False)
@@ -236,9 +300,16 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
                                         'session_end_ms':end,**scope['counts']}
             if overnight:
                 result['intraday_pilot']['overnight_until_ms'] = NIGHT_END
+            if switch_requested:
+                result['intraday_pilot']['persistent_coexistence_enabled']=persistent
             if coexist:
-                result['intraday_pilot'].update(coexistence_end_ms=coexistence_end(now),
+                result['intraday_pilot'].update(coexistence_end_ms=None if persistent else coexistence_end(now),
                                                 coexistence_model=LEGACY_PAPER)
+                if persistent:
+                    result['intraday_pilot'].update(coexistence_mode='PERSISTENT',
+                        coexistence_started_ms=COEXIST_PERSISTENT_START_MS,
+                        coexistence_admission_end_ms=admission_end,
+                        coexistence_admission_open=scope.get('coexistence_admission') is True)
             if passive_diagnostics is True:
                 # Reporting failures cannot affect trade decisions or abort the cycle.
                 receipt = dict(version=DIAGNOSTIC_VERSION,status='INCOMPLETE')
@@ -392,10 +463,28 @@ def nominate(base,series,now,consumed,spec):
         return []
     try:
         book = scope['book']
-        for slot in book.get('_v167_slots',()):
-            if book.get(slot+'_active'):
-                _observe('NOMINATION','ACTIVE_POSITION',base,now)
+        # Owner-authorized protected persistent PAPER only. Use the same
+        # native funded slot accounting as admission (including pending
+        # reservations and only confirmed fresh positive-stop protection).
+        # Detection itself never reserves or resizes capital.
+        if scope.get('persistent_coexistence') is True:
+            if scope.get('coexistence_admission') is not True or not coexistence_mode(now):
+                _observe('NOMINATION','SESSION_ADMISSION_CLOSED',base,now)
                 return []
+            import mexc_profit_v168 as engine
+            active=engine.positions(book)
+            if any(a.get('symbol')==base.get('symbol') for a in active):
+                _observe('NOMINATION','SYMBOL_BUSY',base,now)
+                return []
+            slots=engine.risk_slots(book,now)
+            if slots.get('free_slots',0)<=0:
+                _observe('NOMINATION','RISK_SLOTS_UNAVAILABLE',base,now)
+                return []
+        else:
+            for slot in book.get('_v167_slots',()):
+                if book.get(slot+'_active'):
+                    _observe('NOMINATION','ACTIVE_POSITION',base,now)
+                    return []
         detected = detect(base,series,now,consumed,spec)
         rows = [c for c in detected if not cooling(book,c,now)]
         if not detected:

@@ -1382,8 +1382,8 @@ def _advance_single_slot(
                                     jit_result.row.update(status=witness["status"],reason=reason,
                                         after=primary_depth_refresh._timing(witness["source_ts"],witness["receive_ts"],final_wall))
                                 model=None
-                        coexist_end=atlas_pilot.coexistence_end(now_ms)
-                        if (model is None or coexist_end is None or atlas_pilot.coexistence_end(final_wall)!=coexist_end
+                        coexist_end=atlas_pilot.scoped_coexistence_end(now_ms)
+                        if (model is None or coexist_end is None or atlas_pilot.scoped_coexistence_end(final_wall)!=coexist_end
                                 or (model==atlas_pilot.MODEL and coexist_end-final_wall<=30*atlas_pilot.MINUTE)):
                             pick.update(status="WATCH",alpha_execution_reason=reason)
                             pick.setdefault("rejection_codes",[]).append(reason)

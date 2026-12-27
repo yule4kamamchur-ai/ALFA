@@ -28,8 +28,7 @@ def filter_pool(candidates,frames,now,*,active):
     import atlas_passive_gates as passive
     scope=pilot._SCOPE.get()
     scoped=scope is not None
-    coexist=(scoped and scope.get('coexistence') is True and
-             scope.get('nominal_ms')==now and pilot.coexistence_window(now))
+    coexist=pilot.coexistence_mode(now)
     exclusive=scoped and not coexist
     if not active and not scoped:return list(candidates),{},report
     kept=[];blocked={};by=defaultdict(Counter)
