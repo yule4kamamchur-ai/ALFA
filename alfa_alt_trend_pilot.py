@@ -25,6 +25,7 @@ def filter_pool(candidates,frames,now,*,active):
                 symbols={},automatic_promotion=False)
     import atlas_intraday as pilot
     from atlas_roster import NAMES
+    import atlas_passive_gates as passive
     scope=pilot._SCOPE.get()
     scoped=scope is not None
     coexist=(scoped and scope.get('coexistence') is True and
@@ -58,18 +59,36 @@ def filter_pool(candidates,frames,now,*,active):
             by[sym]['blocked_cooldown']+=1
             continue
         reason=UNAVAILABLE
+        authenticated=False
+        fresh=None
         try:
             ctx=c.get('v178_context') or {};frozen=ctx.get('alt_trend_v1')
             fresh=trend_verdict(frames.get(sym),c.get('side'),ctx,now)
             # Validate frozen placement-time verdict against current cycle.
             if fresh.get('status')=='OBSERVED' and fresh==frozen:
+                authenticated=True
                 if pilot.marked(c):
                     reason=None if pilot.reversal(c,fresh,now) else CONFLICT
                 elif fresh.get('joint_retest')=='PASS':reason=None
                 elif fresh.get('joint_retest')=='SKIP':reason=CONFLICT
         except Exception:
             pass
-        if reason is None:
+        # Only an authentic directional Legacy verdict may become passive.
+        # Missing/invalid evidence, Adaptive thesis and scope/route guards stay active.
+        legacy=coexist and not pilot.looks_adaptive(c)
+        bypass=(legacy and authenticated and reason is not None and
+                fresh.get('joint_retest') in ('SKIP','UNKNOWN') and
+                passive.enabled(passive.TREND,now))
+        if legacy and authenticated:
+            classification=(passive.PASS if reason is None else
+                            passive.BLOCK if reason==CONFLICT else passive.UNKNOWN)
+            passive.observe(c,now,passive.TREND,classification,reason,proof=fresh,bypassed=bypass)
+        elif scoped and pilot.marked(c):
+            passive.observe(c,now,passive.TREND,passive.UNKNOWN,'NOT_APPLICABLE_ADAPTIVE_MODEL')
+        if bypass:
+            k='passive_'+('would_block' if reason==CONFLICT else 'unknown')
+            report[k]=report.get(k,0)+1;by[sym][k]+=1
+        if reason is None or bypass:
             kept.append(c);report['passed']+=1;by[sym]['passed']+=1
         else:
             blocked[id(c)]=reason

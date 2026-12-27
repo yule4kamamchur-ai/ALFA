@@ -506,7 +506,7 @@ def _route_health(route, ra_rows, now):
     return negative, probation, rehabilitated, calibration, tuple(sh_mkt.values()), recovery
 
 
-def admission(c,z,history,now,htf=None,local=None,*,evidence_cache=None,btc_pressure=None,rel_alpha=None,btc_macro=None,validated_challenger=False):
+def admission(c,z,history,now,htf=None,local=None,*,evidence_cache=None,btc_pressure=None,rel_alpha=None,btc_macro=None,validated_challenger=False,passive_probation=False):
     ev=evidence_cache.get(c) if evidence_cache is not None else evidence(c,history,now);cls=asset_class(c['symbol']);preferred=c['v167_route'] in PREF[cls]
     route=c['v167_route']
     if evidence_cache is None:
@@ -548,7 +548,8 @@ def admission(c,z,history,now,htf=None,local=None,*,evidence_cache=None,btc_pres
         reason='V171_CALIB_NEEDS_TREND'
     elif not validated_challenger and health=='PROBATION_REHABILITATED' and calib['strict_expansion'] and not (strict_exp or is_sweep):
         reason='V171_CALIB_NEEDS_STRONG_EXPANSION'
-    elif not validated_challenger and probation and not (expansion or is_sweep):
+    elif not validated_challenger and probation and not (expansion or is_sweep) and not (
+            passive_probation is True and __import__('atlas_passive_gates').enabled('probation',now)):
         reason='V171_PROBATION_NEEDS_EXPANSION'
     elif route=='MEMORY_RETEST' and not (htf.get('side')==side and (regime=='TREND' or expansion)):
         reason='V171_MEMORY_RETEST_NEEDS_TREND'
