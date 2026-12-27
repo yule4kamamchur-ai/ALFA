@@ -214,6 +214,11 @@ def is_quiet_hours(now_ms):
         return start_h <= h < end_h
     return h >= start_h or h < end_h
 
+def entry_quiet_hours(now_ms):
+    # Do not change the general quiet-hours or existing-order expiry policy.
+    import atlas_intraday as pilot
+    return is_quiet_hours(now_ms) and not pilot.entry_24h(now_ms)
+
 def cap_night_limit(active):
     """Expire an unfilled primary LIMIT strictly before the next quiet window.
 
@@ -221,6 +226,8 @@ def cap_night_limit(active):
     must never replay a fill after midnight. A bar ending exactly at midnight
     has no precise execution timestamp and is conservatively not a fill.
     """
+    from atlas_intraday import entry24_record
+    if entry24_record(active):return
     enabled, start_h, end_h = _quiet_hours_window()
     if not enabled or start_h == end_h or active.get('phase') != 'PENDING_LIMIT' or active.get('opened_ts') is not None:
         return
@@ -1514,7 +1521,7 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=N
     """PAPER transaction: stage real scanner admission; commit cancellation
     only if an independently eligible MARKET actually opens. No global risk bypass.
     """
-    if is_quiet_hours(now):return None
+    if entry_quiet_hours(now):return None
     if book.get(slot(a['symbol'])+'_active') is not a or a.get('phase')!='PENDING_LIMIT' or a.get('opened_ts') is not None or not market_beats_pending(pick,a):return None
     trial=replacement_book(book,a);k=slot(pick['symbol'])
     if not risk_slots(trial,now,cap)['free_slots'] or trial.get(k+'_active'):return None
@@ -1571,7 +1578,7 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=N
 
 
 def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,final_rejections=None,*,primary_depth_required=False,primary_depth_snapshots=None,primary_depth_refresh=None,alpha_context=None):
-    if is_quiet_hours(now):return []
+    if entry_quiet_hours(now):return []
     selected=[];depth_ordinal=0
     phase2=primary_depth_refresh is not None and getattr(primary_depth_refresh,'_two_phase',False) is True
     if primary_depth_required:
@@ -1636,7 +1643,7 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
             if not pick.get('v171_runner') and isinstance(meta.get('p_fill'),(float,int)) and isinstance(meta.get('expected_r'),(float,int)):
                 meta['expected_usd']=meta['p_fill']*actual['risk_usd']*meta['expected_r']
             def resize_for_jit(candidate,decision_ms):
-                if is_quiet_hours(decision_ms) or not _primary_funded_preview_money_ok(candidate,candidate.get('sizing')):
+                if entry_quiet_hours(decision_ms) or not _primary_funded_preview_money_ok(candidate,candidate.get('sizing')):
                     return None
                 if decision_ms-candidate.get('signal_known_ts',0)>=sc.trigger_age_limit(candidate.get('trigger_tf')):
                     return None
@@ -2127,8 +2134,9 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     free=bool(risk_slots(book,now,cap)['free_slots'])
     _,_q_start,_q_end=_quiet_hours_window()
     quiet_hours=is_quiet_hours(now)
-    eligible=[c for c in pool if c.get('symbol') in universe.ACTIVE_SYMBOLS and (free or replaceable is not None)] if (allow_new and not quiet_hours) else []
-    if allow_new and quiet_hours:
+    entry_quiet=entry_quiet_hours(now)
+    eligible=[c for c in pool if c.get('symbol') in universe.ACTIVE_SYMBOLS and (free or replaceable is not None)] if (allow_new and not entry_quiet) else []
+    if allow_new and entry_quiet:
         for _c in pool:
             _sym=_c.get('symbol')
             if _sym in diag:
@@ -2142,7 +2150,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                 continue
             if not allow_new:
                 reason='NEW_ENTRIES_DISABLED'
-            elif quiet_hours:
+            elif entry_quiet:
                 reason='QUIET_HOURS'
             elif c.get('symbol') not in universe.ACTIVE_SYMBOLS:
                 reason='SYMBOL_NOT_ACTIVE'
@@ -2222,11 +2230,13 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
             # cursor. Other pre-JIT nominees retain their ordinary cohorts.
             if refreshed_pass(c):return False
         return (c.get('v178_context') or {}).get('entry_model') not in (early.BREAK_RETEST,dna.CONTINUATION_RETEST_MODEL)
-    legacy_watch_pool=[c for c in watch_pool if legacy_enrollment(c)]
+    import atlas_intraday as entry_policy
+    # Do not auto-enroll new night-only primary candidates in legacy research.
+    legacy_watch_pool=[] if (entry_policy.entry_24h(now) and entry_policy.persistent_admission_end(now) is None) else [c for c in watch_pool if legacy_enrollment(c)]
     # Fair bounded probe allocation: one per policy per symbol and no duplicate episode.
     for c in quota.fair_candidates(legacy_watch_pool,RESEARCH_ROUTES):
         if all(c is not pick for pick in selected):probe_start(book,c,now)
-    if allow_new and not quiet_hours and paired.enabled():
+    if allow_new and not quiet_hours and paired.enabled() and (not entry_policy.entry_24h(now) or entry_policy.persistent_admission_end(now) is not None):
         paired.register_candidates(book,[c for c in selected if legacy_enrollment(c) and not passive_gates.overridden(c,now)],quota.fair_candidates(legacy_watch_pool,RESEARCH_ROUTES),now)
     book['last_run_ts']=now;book['cycles']=book.get('cycles',0)+1
     cancelled=book.get('v1712_restore_cancelled',[])
@@ -2246,7 +2256,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                 if suffix=='_unfilled':
                     from mexc_storage_v1716 import stage
                     evicted=book[k+suffix][:-n]
-                    def existing_archive(h):return target10_audit.marked(h) or target10_audit.OBS in h or adaptive.OBS in h or adaptive.COHORT in h
+                    def existing_archive(h):return target10_audit.marked(h) or target10_audit.OBS in h or adaptive.OBS in h or adaptive.COHORT in h or entry_policy.entry24_record(h)
                     stage(book,k+'_target10_unfilled',[h for h in evicted if existing_archive(h)])
                     stage(book,k+'_atlas_passive_unfilled',[h for h in evicted if passive_gates.KEY in h and not existing_archive(h)])
                     stage(book,k+'_atlas_limit_tape_unfilled',[h for h in evicted if tape_absence.KEY in h and passive_gates.KEY not in h and not existing_archive(h)])
@@ -2257,7 +2267,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     for a in active:
         if a.get('phase')!='PENDING_LIMIT':update_reversal_risk(a,state.get('btc_macro'),now,inst=next((x for x in (state.get('instruments') or []) if x.get('symbol')==a.get('symbol')),None))
         diag.setdefault(a['symbol'],{}).update(disposition='PENDING_LIMIT' if a['phase']=='PENDING_LIMIT' else 'IN_TRADE',route=a.get('v167_route'),expected=a.get('v167_expected'))
-    summary=dict(mode='PAPER_SEPARATE_ACCOUNT',started_ts=book['started_ts'],asof_ts=now,cycles=book['cycles'],initial_deposit=starting_balance(book),balance_usdt=bal,equity_usdt=eq,realised_usdt=net,policy_realised_usdt=net-float(book.get(CAPITAL_KEY,{}).get('pre_upgrade_realised_usdt',0.)),capital_migration=dict(book.get(CAPITAL_KEY,{})),trades=n,wins=wins,wr_pct=100*wins/n if n else None,pf=gp/gl if gl else None,scan_mdd_usdt=book['mdd'],reserved_usdt=used,risk_budget_usdt=cap['risk_usd'],risk_policy='V168_TWO_RISK_SLOTS',max_positions=MAX_POSITIONS,max_unprotected=MAX_UNPROTECTED,position_margin_usdt=position_margin_limit(),max_trade_risk_usdt=TRADE_RISK,portfolio_risk_usdt=PORTFOLIO_RISK,**slots,free_margin_usdt=max(0.,cap['deposit_usdt']-margin),reserved_notional_usdt=nom,margin_used_usdt=margin,notional_cap_usdt=cap['notional_usd'],over_cap=slots['unprotected_count']>MAX_UNPROTECTED or len(active)>MAX_POSITIONS or used>cap['risk_usd']+1e-6 or nom>cap['notional_usd']+1e-6 or margin>cap['deposit_usdt']+1e-6,open_count=len(active),open_positions=[{**passive_gates.copy_tag(a),**tape_absence.copy_tag(a),**{k:a.get(k) for k in ('symbol','side','entry','stop','tp','phase','pnl_usd','v167_route','v167_expected','v168_tp_band','v168_barrier_count','v171_runner','v171_asset_class','v171_entry','v171_locked','v177_two_step_limit','v177_limit_stage','v177_distal_entry','v177_prox_entry','v177_prox_risk','v177_repriced_ts','v177_reversal_risk','v177_reversal_risk_ts')},'planned_loss_usd':exposure(a,now)[0],'locked_profit_usd':locked_profit(a,now),'net_tp_usd':a['sizing']['v168_net_tp_usd']} for a in active],recent_closed=sorted(hist,key=lambda h:h['closed_ts'],reverse=True)[:3],weekly_closed_usdt=sum(h['net_usd'] for h in hist if h['closed_ts']>=cut) if covered else None,weekly_full=covered and book['started_ts']<=cut,v168=diag,shadow_open=len(book.get('v168_probes',{})),shadow_closed=len(book.get('v168_probe_history',[])),allow_new=allow_new and not quiet_hours,quiet_hours_active=quiet_hours,quiet_hours_window=f'{_q_start:02d}:00-{_q_end:02d}:00 Europe/Kyiv',admissions=book.get('admissions',0),extra_spread_bps=4)
+    summary=dict(mode='PAPER_SEPARATE_ACCOUNT',started_ts=book['started_ts'],asof_ts=now,cycles=book['cycles'],initial_deposit=starting_balance(book),balance_usdt=bal,equity_usdt=eq,realised_usdt=net,policy_realised_usdt=net-float(book.get(CAPITAL_KEY,{}).get('pre_upgrade_realised_usdt',0.)),capital_migration=dict(book.get(CAPITAL_KEY,{})),trades=n,wins=wins,wr_pct=100*wins/n if n else None,pf=gp/gl if gl else None,scan_mdd_usdt=book['mdd'],reserved_usdt=used,risk_budget_usdt=cap['risk_usd'],risk_policy='V168_TWO_RISK_SLOTS',max_positions=MAX_POSITIONS,max_unprotected=MAX_UNPROTECTED,position_margin_usdt=position_margin_limit(),max_trade_risk_usdt=TRADE_RISK,portfolio_risk_usdt=PORTFOLIO_RISK,**slots,free_margin_usdt=max(0.,cap['deposit_usdt']-margin),reserved_notional_usdt=nom,margin_used_usdt=margin,notional_cap_usdt=cap['notional_usd'],over_cap=slots['unprotected_count']>MAX_UNPROTECTED or len(active)>MAX_POSITIONS or used>cap['risk_usd']+1e-6 or nom>cap['notional_usd']+1e-6 or margin>cap['deposit_usdt']+1e-6,open_count=len(active),open_positions=[{**passive_gates.copy_tag(a),**tape_absence.copy_tag(a),**{k:a.get(k) for k in ('symbol','side','entry','stop','tp','phase','pnl_usd','v167_route','v167_expected','v168_tp_band','v168_barrier_count','v171_runner','v171_asset_class','v171_entry','v171_locked','v177_two_step_limit','v177_limit_stage','v177_distal_entry','v177_prox_entry','v177_prox_risk','v177_repriced_ts','v177_reversal_risk','v177_reversal_risk_ts')},'planned_loss_usd':exposure(a,now)[0],'locked_profit_usd':locked_profit(a,now),'net_tp_usd':a['sizing']['v168_net_tp_usd']} for a in active],recent_closed=sorted(hist,key=lambda h:h['closed_ts'],reverse=True)[:3],weekly_closed_usdt=sum(h['net_usd'] for h in hist if h['closed_ts']>=cut) if covered else None,weekly_full=covered and book['started_ts']<=cut,v168=diag,shadow_open=len(book.get('v168_probes',{})),shadow_closed=len(book.get('v168_probe_history',[])),allow_new=allow_new and not entry_quiet,quiet_hours_active=quiet_hours,quiet_hours_window=f'{_q_start:02d}:00-{_q_end:02d}:00 Europe/Kyiv',admissions=book.get('admissions',0),extra_spread_bps=4)
     if _primary_budget_enabled():summary.update(max_leverage=PRIMARY_MAX_LEVERAGE,primary_leverage_policy=PRIMARY_LEVERAGE_POLICY)
     pilot_report['admitted']=len(selected) if pilot_active else 0
     try:

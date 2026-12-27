@@ -161,6 +161,8 @@ jobs:
           ALFA_ATLAS_TWO_PHASE_ENABLED: ${{ vars.ALFA_ATLAS_TWO_PHASE_ENABLED != 'false' }}
           # Persistent model coexistence; separate from daytime/quiet admission.
           ALFA_ATLAS_PERSISTENT_COEXISTENCE_ENABLED: ${{ vars.ALFA_ATLAS_PERSISTENT_COEXISTENCE_ENABLED != 'false' }}
+          # 24h PAPER entry permission, separate from notifications and new-order coexistence.
+          ALFA_ATLAS_24H_ENTRY_ENABLED: ${{ vars.ALFA_ATLAS_24H_ENTRY_ENABLED == '' || vars.ALFA_ATLAS_24H_ENTRY_ENABLED == 'true' }}
           # Owner-approved observational admission pilot, independent rollback.
           ALFA_ATLAS_PASSIVE_PROBATION_ENABLED: ${{ vars.ALFA_ATLAS_PASSIVE_PROBATION_ENABLED != 'false' }}
           ALFA_ATLAS_PASSIVE_LEGACY_TREND_ENABLED: ${{ vars.ALFA_ATLAS_PASSIVE_LEGACY_TREND_ENABLED != 'false' }}

@@ -219,7 +219,7 @@ def _reconcile_closures(root: Path, state: dict) -> None:
         path = outbox / f'{digest}.json'
         if path.exists():
             continue
-        fields = ('symbol','side','setup','v167_route','opened_ts','closed_ts','entry','exit','initial_stop','final_stop','tp','net_usd','net_r','reason','close_origin','financial_reset_id','reason_ua','atlas_passive_gate_audit','atlas_limit_tape_audit')
+        fields = ('symbol','side','setup','v167_route','opened_ts','closed_ts','entry','exit','initial_stop','final_stop','tp','net_usd','net_r','reason','close_origin','financial_reset_id','reason_ua','atlas_passive_gate_audit','atlas_limit_tape_audit','atlas_24h_entry_v1')
         _write_json(path, {'schema': 1, 'event_id': digest, 'trade_id': trade_id,
                            'source': 'ALFA_PAPER', **{k: row[k] for k in fields if k in row}})
 

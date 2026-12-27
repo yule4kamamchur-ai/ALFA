@@ -253,7 +253,7 @@ def primary_reports(book,start,asof):
                 if encoded and model in (None,MODEL):
                     name='adaptive_paper'
                 elif (not encoded and not marked and not imarked and model==LEGACY_PAPER
-                        and historical_legacy_window(placed)):
+                        and historical_legacy_window(placed,row)):
                     # The native final creation marker survives both expiry
                     # and cancellation. Historical legacy rows without it
                     # never prove membership in this actual PAPER cohort.

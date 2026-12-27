@@ -326,7 +326,7 @@ def _advance_v1712(active, item, now, *, round_price, legacy_cursor=0):
             if active.get('idea_review_enabled') and tp1_enabled and not active.get('tp1_hit') and tp1_price is not None and side*(tp-tp1_price)>0:
                 _trigger_tp1(quote_ts)
             return finish('TAKE_PROFIT', tp, quote_ts)
-        cutoff = deadline(start) if intraday else active.get('atlas_session_end_ms')
+        cutoff = deadline(start,active) if intraday else active.get('atlas_session_end_ms')
         if (type(cutoff) is int and cutoff>0 and quote_ts >= cutoff and item.get('quote_valid') is True
                 and item.get('quote_ts') == quote_ts and 0 < float(item.get('bid') or 0)
                 <= float(item.get('ask') or 0) < math.inf):
