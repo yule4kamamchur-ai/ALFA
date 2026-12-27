@@ -417,3 +417,75 @@ class OvernightPaper(unittest.TestCase):
                     pilot.run(probe,True,sc,{},state,allow_new=True)
                 self.assertTrue(engine.is_quiet_hours(now))
                 self.assertIsNone(pilot._SCOPE.get())
+
+
+class SweepWindowResearch(unittest.TestCase):
+    @staticmethod
+    def delayed(side, lag, distance=.1):
+        base, series = fixture(side, distance)
+        m = series[0]
+        original = m[-3:]
+        for i,b in enumerate(original):
+            at = -3-lag+i
+            m[at] = sc.Bar(m[at].ts,b.open,b.high,b.low,b.close,b.volume)
+        for at in range(-lag,0):
+            t = m[at].ts
+            vals = (100.19,100.24,100.17,100.20)
+            if side == -1:
+                o,h,l,c = vals
+                vals = (200-o,200-l,200-h,200-c)
+            m[at] = sc.Bar(t,*vals,100.)
+        return base,series
+
+    def test_off_parity_and_research_closed_lags_both_sides(self):
+        spec = sc.instrument_spec('SUI_USDT')
+        for side in (1,-1):
+            for distance,order in ((.1,'MARKET'),(.25,'LIMIT')):
+                b,s = fixture(side,distance)
+                a = pilot.detect(b,s,NOW,{},spec)
+                self.assertEqual(a,pilot.detect(b,s,NOW,{},spec,sweep_window_research=True))
+                self.assertEqual(a,pilot.detect(b,s,NOW,{},spec,sweep_window_research=False))
+                for lag in (1,2):
+                    with self.subTest(side=side,order=order,lag=lag):
+                        b,s = self.delayed(side,lag,distance)
+                        self.assertEqual(pilot.detect(b,s,NOW,{},spec),[])
+                        for bad in (1,'true',None):
+                            self.assertEqual(pilot.detect(b,s,NOW,{},spec,sweep_window_research=bad),[])
+                        x, = pilot.detect(b,s,NOW,{},spec,sweep_window_research=True)
+                        self.assertEqual(x['research_sweep_confirmation_lag'],lag)
+                        self.assertEqual(x['research_sweep_confirmed_ts'],NOW-lag*60000)
+                        self.assertEqual(x['signal_known_ts'],NOW)
+                        self.assertEqual((x['side'],x['order_type']),(side,order))
+                        self.assertEqual(x['limit_ttl_min'],15)
+                        self.assertTrue(x['alpha_limit_strict'])
+                        self.assertFalse(x['tp1_enabled'])
+                        self.assertGreaterEqual(x['rr'],2.)
+                        self.assertEqual(x['partial_pct'],0.)
+                        self.assertFalse(pilot.verified(x,NOW))
+                        self.assertEqual(pilot.detect(b,s,NOW,{x['signal_event_key']:NOW},spec,sweep_window_research=True),[])
+
+    def test_research_prefix_clock_scope_and_post_break_invalidation(self):
+        spec=sc.instrument_spec('SUI_USDT')
+        for side in (1,-1):
+            b,s=self.delayed(side,2)
+            x=pilot.detect(b,s,NOW,{},spec,sweep_window_research=True)
+            self.assertTrue(x)
+            # Incomplete future bar is deliberately adversarial.
+            s[0].append(sc.Bar(NOW,100.,150.,20.,120.,100.))
+            self.assertEqual(x,pilot.detect(b,s,NOW,{},spec,sweep_window_research=True))
+            s[0].pop()
+            self.assertEqual([],pilot.detect(dict(b,quote_ts=NOW-1),s,NOW,{},spec,sweep_window_research=True))
+            token=pilot._SCOPE.set({'book':{},'issued':{}})
+            try:
+                self.assertEqual([],pilot.detect(b,s,NOW,{},spec,sweep_window_research=True))
+            finally:
+                pilot._SCOPE.reset(token)
+            last=s[0][-1]
+            if side==1:
+                s[0][-1]=sc.Bar(last.ts,100.2,100.24,99.79,100.2,100.)
+            else:
+                s[0][-1]=sc.Bar(last.ts,99.8,100.21,99.76,99.8,100.)
+            self.assertEqual([],pilot.detect(b,s,NOW,{},spec,sweep_window_research=True))
+            b,s=self.delayed(side,2)
+            del s[0][-2]
+            self.assertEqual([],pilot.detect(b,s,NOW,{},spec,sweep_window_research=True))
