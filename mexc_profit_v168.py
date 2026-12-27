@@ -1570,7 +1570,7 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=N
     return record
 
 
-def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,final_rejections=None,*,primary_depth_required=False,primary_depth_snapshots=None,primary_depth_refresh=None):
+def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,final_rejections=None,*,primary_depth_required=False,primary_depth_snapshots=None,primary_depth_refresh=None,alpha_context=None):
     if is_quiet_hours(now):return []
     selected=[];depth_ordinal=0
     phase2=primary_depth_refresh is not None and getattr(primary_depth_refresh,'_two_phase',False) is True
@@ -1585,7 +1585,12 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
             depth_ordinal+=1;r['attempt_ordinal']=depth_ordinal
     def snapshot(pick):
         return primary_depth_snapshots.get(pick['symbol']) if isinstance(primary_depth_snapshots,dict) else None
-    for pick in ranked_candidates(eligible):
+    queue=ranked_candidates(eligible)
+    if phase2 and primary_depth_required and alpha_context is not None:
+        import atlas_alpha_rank
+        if atlas_alpha_rank.enabled():
+            queue=atlas_alpha_rank.order(queue,*alpha_context)
+    for pick in queue:
         k=slot(pick['symbol'])
         if phase2 and _phase2_cooling(book,pick,now):
             _record_final_rejection(final_rejections,pick,'PHASE2_SYMBOL_SIDE_COOLDOWN')
@@ -2188,7 +2193,9 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
             adaptive_report['status']='OBSERVER_ERROR'
     final_rejections={} if private_policy is None else None
     native_depth_required=private_policy is None and _primary_budget_enabled()
+    alpha_report={}
     selected=admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable,final_rejections,
+        **({'alpha_context':(state['instruments'],alpha_report)} if phase2 and native_depth_required else {}),
         **({'primary_depth_required':True,'primary_depth_snapshots':flow_snaps} if native_depth_required else {}),
         **({'primary_depth_refresh':jit_cycle} if native_depth_required and jit_cycle is not None else {}))
     if phase2:jit_cycle.finish_phase2(book)
@@ -2272,6 +2279,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
             'stage1_targets':len(audit.targets),'stage1_funded_pool':len(pool),
             'stage1_ranked_pool':len(eligible),'stage2_enabled':phase2,
             'stage2':jit_cycle.phase2_report(selected) if phase2 else {'status':'NO_AUTHORIZED_FINALISTS_OR_DRAIN'}}
+        if alpha_report:summary['two_phase_scan']['alpha_ranking']=alpha_report
     if native_depth_required:
         from alfa_primary_depth_gate import report as final_depth_report
         summary['primary_depth_final_gate']=final_depth_report(eligible,selected)
