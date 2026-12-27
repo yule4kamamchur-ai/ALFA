@@ -117,3 +117,20 @@ class Requote(unittest.TestCase):
         sel,book,old,c,report,calls=self.run_case(delta=0)
         self.assertTrue(sel,report)
         self.assertEqual(len(calls),1)
+
+class RequoteRiskBoundaries(unittest.TestCase):
+    def test_money_limits_before_category(self):
+        valid = dict(portfolio_reserved_risk_usd=7.5, v168_net_tp_usd=10.,
+                     v168_net_rr_usd=5., v168_leverage=10)
+        for key, value in [('portfolio_reserved_risk_usd', 7.5001),
+                           ('v168_net_tp_usd', 9.9999),
+                           ('v168_net_rr_usd', 5.0001), ('v168_leverage', 11),
+                           (None, None)]:
+            with self.subTest(key=key), patch.object(p, 'size', return_value={
+                    **valid, **({key: value} if key else {})}), patch.object(
+                    p, '_primary_funded_preview_money_ok', return_value=True), patch.object(
+                    p, 'reservations', return_value=(7.5001 if key is None else 0,)), patch.object(
+                    p, '_cat_a_admit_check') as category:
+                with self.assertRaisesRegex(ValueError, 'MONEY'):
+                    rq._fund({}, {}, {}, NOW)
+                category.assert_not_called()
