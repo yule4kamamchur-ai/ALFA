@@ -62,16 +62,44 @@ def persistent_admission_end(now):
     return int(close.timestamp()*1000)
 
 
-def historical_legacy_window(placed):
+ENTRY24_START_MS = int(datetime(2026,12,27,13,20,50,tzinfo=KYIV).timestamp()*1000)
+ENTRY24_MARKER = 'atlas_24h_entry_v1'
+
+def entry_24h(now=None):
+    scope=_SCOPE.get()
+    if not scope or scope.get('entry_24h') is not True:return False
+    nominal=scope.get('nominal_ms')
+    return (type(nominal) is int and nominal>=ENTRY24_START_MS
+            and (now is None or type(now) is int and nominal<=now<nominal+MINUTE))
+
+def entry24_record(row):
+    t=row.get('placed_ts');model=row.get(ADMISSION_MODEL)
+    return (type(t) is int and t>=ENTRY24_START_MS and model in (MODEL,LEGACY_PAPER)
+            and row.get(ENTRY24_MARKER)=={'placed_ts':t,'model':model})
+
+def copy_entry24(row):
+    return {ENTRY24_MARKER:dict(row[ENTRY24_MARKER])} if entry24_record(row) else {}
+
+def stamp_entry24(row,nominal,wall):
+    if entry_24h(nominal) and entry_24h(wall):
+        t=row.get('placed_ts');model=row.get(ADMISSION_MODEL)
+        if (type(t) is int and nominal<=t<=wall and model in (MODEL,LEGACY_PAPER)):
+            row[ENTRY24_MARKER]={'placed_ts':t,'model':model}
+
+def historical_legacy_window(placed,row=None):
     # Attribution uses the immutable actual native model tag together with
     # its legal placement clock, not today's switch or scope. Keep both
     # previous authorized windows (and their gaps) byte-for-byte.
-    return coexistence_window(placed) or persistent_admission_end(placed) is not None
+    return (coexistence_window(placed) or persistent_admission_end(placed) is not None
+            or isinstance(row,dict) and row.get('placed_ts')==placed and entry24_record(row))
 
 
 def scoped_coexistence_end(ts):
     scope=_SCOPE.get()
     if not scope or scope.get('coexistence') is not True:return None
+    if scope.get('entry_24h') is True:
+        # Cycle-scoped authority token, never a position deadline.
+        return scope['nominal_ms']+240*MINUTE if entry_24h(ts) else None
     if scope.get('persistent_coexistence') is True:
         return persistent_admission_end(ts)
     return coexistence_end(ts)
@@ -172,7 +200,8 @@ def session_end(start):
     return int(close.timestamp()*1000)
 
 
-def deadline(start):
+def deadline(start,active=None):
+    if isinstance(active,dict) and entry24_record(active):return start+240*MINUTE
     return min(start + 240*MINUTE,session_end(start))
 
 
@@ -211,13 +240,14 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
     # during the formerly authorized Dec27 session. Absent switch preserves
     # historical bounded behavior for old fixtures and non-expanding replay.
     coexist = persistent if switch_requested else historic
-    admission_end=persistent_admission_end(now) if persistent else coexistence_end(now)
+    all_day=bool(persistent and now>=ENTRY24_START_MS and getenv('ALFA_ATLAS_24H_ENTRY_ENABLED')=='true')
+    admission_end=now+240*MINUTE if all_day else persistent_admission_end(now) if persistent else coexistence_end(now)
     admission_open=(coexist and admission_end is not None and
-                    (persistent_admission_end(wall) if persistent else coexistence_end(wall))==admission_end)
+                    (all_day or (persistent_admission_end(wall) if persistent else coexistence_end(wall))==admission_end))
     if persistent and not admission_open:kwargs['allow_new']=False
     coexistence_admission=(admission_open and kwargs.get('allow_new') is True
                            and not kwargs.get('manual_requests')
-                           and (not persistent or not engine.is_quiet_hours(now)))
+                           and (all_day or not persistent or not engine.is_quiet_hours(now)))
     # Prior Dec26 targeted-deals grant stays frozen for historical fixture
     # behavior. Today's guarded persistent Legacy mode owns the current
     # capability, no date-reset of that authorization, no Adaptive/Shadow GET.
@@ -248,9 +278,10 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
              'jit_deals_refresh':deals,'two_phase':phase2}
     if persistent:
         scope.update(persistent_coexistence=True,coexistence_admission=coexistence_admission)
+        if all_day:scope['entry_24h']=True
     passive_authorized=(enabled and type(now) is int and type(wall) is int
                         and 0 <= wall-now < MINUTE and kwargs.get('allow_new') is True
-                        and (overnight or not engine.is_quiet_hours(now))
+                        and (all_day or overnight or not engine.is_quiet_hours(now))
                         and not kwargs.get('manual_requests')
                         and getenv('GITHUB_REPOSITORY_ID')=='1503999681'
                         and getenv('GITHUB_ACTIONS')=='true'
@@ -295,9 +326,9 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
                         and (a.get('placed_ts') or 0) >= now and marked(a)
                         and (a.get('v178_context') or {}).get('intraday_filter')==MODEL
                         and looks_adaptive(a)):
-                    a['atlas_session_end_ms'] = end
+                    a['atlas_session_end_ms'] = (None if entry24_record(a) else end)
             result['intraday_pilot'] = {'model':MODEL,'enabled':True,'exclusive':not coexist,
-                                        'session_end_ms':end,**scope['counts']}
+                                        'session_end_ms':None if all_day else end,**scope['counts']}
             if overnight:
                 result['intraday_pilot']['overnight_until_ms'] = NIGHT_END
             if switch_requested:
@@ -308,8 +339,9 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
                 if persistent:
                     result['intraday_pilot'].update(coexistence_mode='PERSISTENT',
                         coexistence_started_ms=COEXIST_PERSISTENT_START_MS,
-                        coexistence_admission_end_ms=admission_end,
+                        coexistence_admission_end_ms=None if all_day else admission_end,
                         coexistence_admission_open=scope.get('coexistence_admission') is True)
+                    if all_day:result['intraday_pilot']['entry_policy']='24H'
             if passive_diagnostics is True:
                 # Reporting failures cannot affect trade decisions or abort the cycle.
                 receipt = dict(version=DIAGNOSTIC_VERSION,status='INCOMPLETE')
@@ -342,7 +374,7 @@ def detect(base, series, now, consumed, spec):
     if not contiguous(f,5*MINUTE,30):
         return reject('M5_GAP_OR_SHORT')
     known = m[-1].ts + MINUTE
-    if (datetime.fromtimestamp(now/1000,KYIV).hour < 7
+    if (not entry_24h(now) and datetime.fromtimestamp(now/1000,KYIV).hour < 7
             and not (night_window(now) and (_SCOPE.get() or {}).get('overnight') is True)):
         return reject('QUIET_HOURS')
     if not known <= base['quote_ts'] <= now:
@@ -351,7 +383,7 @@ def detect(base, series, now, consumed, spec):
         return reject('M1_STALE')
     if not 0 <= now-f[-1].ts-5*MINUTE < 5*MINUTE:
         return reject('M5_STALE')
-    if deadline(now)-now < 30*MINUTE:
+    if not entry_24h(now) and deadline(now)-now < 30*MINUTE:
         return reject('SESSION_END')
     ask,bid,tick = map(float,(base['ask'],base['bid'],base['tick']))
     if not (0 < bid <= ask and tick > 0 and all(map(isfinite,(ask,bid,tick)))):
