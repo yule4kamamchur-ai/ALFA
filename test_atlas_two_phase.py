@@ -272,9 +272,13 @@ class AlphaRankingTests(TestCase):
 
     def test_default_off_and_non_mutating_stable_order(self):
         with patch.dict(os.environ, {}, clear=True):
-            self.assertFalse(self.rank.enabled())
-            os.environ['ALFA_PAPER_ALPHA_RANKING'] = 'ON'
-            self.assertTrue(self.rank.enabled())
+            with patch.object(self.rank, 'ALFA_PAPER_ALPHA_RANKING', False):
+                os.environ['ALFA_PAPER_ALPHA_RANKING'] = 'ON'
+                self.assertFalse(self.rank.enabled())
+            with patch.object(self.rank, 'ALFA_PAPER_ALPHA_RANKING', True):
+                self.assertTrue(self.rank.enabled())
+                os.environ['ALFA_PAPER_ALPHA_RANKING'] = 'OFF'
+                self.assertFalse(self.rank.enabled())
         frozen = deepcopy([self.a, self.b])
         self.assertEqual(self.order(), frozen)
         self.b['sizing'] = dict(self.a['sizing'], v168_net_tp_usd=18.)
@@ -321,7 +325,8 @@ class AlphaRankingTests(TestCase):
         pool = [self.a, self.b]
         for flag, expected in [('OFF', pool), ('ON', pool[::-1])]:
             report = {}
-            with patch.dict(os.environ, ALFA_PAPER_ALPHA_RANKING=flag), \
+            with patch.object(self.rank, 'ALFA_PAPER_ALPHA_RANKING', flag == 'ON'), \
+                 patch.dict(os.environ, ALFA_PAPER_ALPHA_RANKING='ON'), \
                  patch.object(profit, 'is_quiet_hours', return_value=False), \
                  patch.object(profit, 'ranked_candidates', return_value=pool), \
                  patch.object(profit, '_phase2_cooling', return_value=True) as cooling:

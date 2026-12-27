@@ -3,8 +3,13 @@ import math
 import os
 
 
+# One-change release flag. Environment can veto, never authorize.
+ALFA_PAPER_ALPHA_RANKING = False
+
+
 def enabled():
-    return os.getenv('ALFA_PAPER_ALPHA_RANKING', 'OFF') == 'ON'
+    return (ALFA_PAPER_ALPHA_RANKING is True
+            and os.getenv('ALFA_PAPER_ALPHA_RANKING', 'ON') == 'ON')
 
 
 # Heuristic points, not a fitted expectation of realized R. Net RR uses funded
