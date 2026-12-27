@@ -79,10 +79,13 @@ def final_coexistence_model(c, nominal, decision, wall):
             return MODEL
         return None
     from alfa_alt_trend_pilot import MARKER, VERSION
+    import atlas_passive_gates as passive
     marker=ctx.get(MARKER)
     if (legacy_allowed(c) and isinstance(marker,dict) and marker.get('version')==VERSION
             and marker.get('status')=='PASSED_ADMISSION_FILTER' and marker.get('decision_ts')==nominal
-            and isinstance(ctx.get('alt_trend_v1'),dict) and ctx['alt_trend_v1'].get('joint_retest')=='PASS'):
+            and isinstance(ctx.get('alt_trend_v1'),dict)
+            and (passive.trend_authorized(c,nominal) if passive.enabled(passive.TREND,nominal)
+                else ctx['alt_trend_v1'].get('joint_retest')=='PASS')):
         return LEGACY_PAPER
     return None
 
@@ -182,6 +185,16 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
     scope = {'overnight':overnight, 'book':book, 'radar':ranked(state), 'issued':{}, 'counts':{'MARKET':0,'LIMIT':0,'errors':0},
              'coexistence':coexist,'exclusive':not coexist,'nominal_ms':now,
              'jit_deals_refresh':deals,'two_phase':phase2}
+    passive_authorized=(enabled and type(now) is int and type(wall) is int
+                        and 0 <= wall-now < MINUTE and kwargs.get('allow_new') is True
+                        and (overnight or not engine.is_quiet_hours(now))
+                        and not kwargs.get('manual_requests')
+                        and getenv('GITHUB_REPOSITORY_ID')=='1503999681'
+                        and getenv('GITHUB_ACTIONS')=='true'
+                        and getenv('GITHUB_EVENT_NAME')=='workflow_dispatch')
+    if passive_authorized:
+        scope.update(passive_probation=getenv('ALFA_ATLAS_PASSIVE_PROBATION_ENABLED')=='true',
+                     passive_legacy_trend=getenv('ALFA_ATLAS_PASSIVE_LEGACY_TREND_ENABLED')=='true')
     quiet_key = 'BZU_QUIET_HOURS_ENABLED'
     previous_quiet = getenv(quiet_key)
     token = _SCOPE.set(scope if enabled else None)
@@ -192,8 +205,10 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
             request = close_135(book,now)
             if request and not kwargs.get('manual_requests'):
                 kwargs.update(manual_requests=(request,),allow_new=False)
+                scope.update(passive_probation=False,passive_legacy_trend=False)
             if end-now <= 30*MINUTE and not coexist:
                 kwargs['allow_new'] = False
+                scope.update(passive_probation=False,passive_legacy_trend=False)
             previous = {(a.get('symbol'),a.get('placed_ts')) for a in engine.positions(book)}
         # Explicit permission belongs only to the already guarded native adaptive scope.
         with _capture_diagnostics(enabled and passive_diagnostics is True) as observer:

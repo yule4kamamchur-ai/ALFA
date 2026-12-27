@@ -1519,6 +1519,8 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=N
     trial=replacement_book(book,a);k=slot(pick['symbol'])
     if not risk_slots(trial,now,cap)['free_slots'] or trial.get(k+'_active'):return None
     staged=deepcopy(pick)
+    import atlas_passive_gates as passive_gates
+    passive_gates.bind_replacement(pick,staged,now)
     candidate_v2.replacement(pick,staged)
     try:actual=size(staged,trial,cap,primary_final=True)
     except (KeyError,ValueError,TypeError,OverflowError):actual=None
@@ -1674,6 +1676,9 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
                 continue
             cap_night_limit(book[k+'_active'])
             candidate_v2.placed(pick,book[k+'_active'])
+        if primary_depth_required:
+            import atlas_passive_gates as passive_gates
+            passive_gates.stamp(pick,book[k+'_active'],now,book)
         selected.append(pick)
         book['admissions']=book.get('admissions',0)+1
         diag[pick['symbol']]['entry_routes'][pick['v167_route']]='SELECTED'
@@ -1830,6 +1835,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
             key=':'.join((a['symbol'],a['model_schema'],a.get('order_type') or a.get('route') or '',a.get('v168_barrier_class') or '0',str(ev)))
             book['v168_probe_seen'].setdefault(key,placed)
     quota.retire(book,book.setdefault('v168_probes',{}),book.get('v168_probe_history',[]),now,field='v168_quota_cancelled')
+    import atlas_passive_gates as passive_gates
     history=[h for h in rows(book,'_history') if old_evidence(h)];unfilled=[h for h in rows(book,'_unfilled') if h.get('quality')!='ADMIN_CANCEL' and 0<float((h.get('sizing') or {}).get('portfolio_reserved_risk_usd',REFERENCE_MAX_RISK))<=REFERENCE_MAX_RISK*recorded_scale(h.get('sizing'))+1e-8];pool=[];watch_pool=[];cap=budget(book)
     # Incompatible newer-policy shadow outcomes remain stored, not exact old-policy labels.
     learning_unfilled=[h for h in unfilled if not target10_audit.marked(h)]
@@ -2019,6 +2025,19 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                     # not in rehab.enabled(): existing reservations still need servicing.
                     if reference_money_ok and meta['status'] in rehab.LEGACY_REASONS and risk_slots(book,now,cap)['free_slots']:
                         option['v180_primary_gate']='HOLD_NO_INDEPENDENT_RELEASE'
+                    # Preserve the native baseline observation for Shadow. Re-run only
+                    # the exact authorized blocker, continuing through every later gate.
+                    if private_policy is None and passive_gates.scope(now,book):
+                        blocked=meta['status']==passive_gates.PROBATION_REASON
+                        bypass=blocked and actual is not None and passive_gates.enabled(passive_gates.PROBATION,now,book)
+                        passive_gates.observe(c,now,passive_gates.PROBATION,passive_gates.BLOCK if blocked else
+                            passive_gates.PASS if meta['eligible'] else passive_gates.UNKNOWN,
+                            meta['status'] if not meta['eligible'] else None,bypassed=bypass)
+                        if bypass:
+                            passive_gates.isolate_watch(c,watch_pool)
+                            meta=dna.admission(c,z,evidence_history,now,htf_ctx,local,evidence_cache=dna_cache,
+                                btc_pressure=(state.get('btc_macro') or {}).get('pressure'),rel_alpha=base.get('relative_alpha'),
+                                btc_macro=state.get('btc_macro'),passive_probation=True);c['v167_expected']=meta
                     if actual is None or not meta['eligible']:
                         reason=c.get('alpha_execution_reason') if actual is None else meta['status'];option['reason']=reason;rejections.append(reason)
                         if route_diag.get(name) not in ('ELIGIBLE','V180_CHALLENGER_ELIGIBLE'):route_diag[name]=reason
@@ -2141,7 +2160,9 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         eligible,alt_trend_frames,now,active=pilot_active)
     if pilot_active:
         alt_trend_pilot.apply_diagnostics(audit_after_pressure,eligible,pilot_reasons,diag)
-        for c in eligible:alt_trend_pilot.annotate_pass(c,now)
+        for c in eligible:
+            if passive_gates.overridden(c,now):passive_gates.isolate_watch(c,watch_pool)
+            alt_trend_pilot.annotate_pass(c,now)
     before_weak=list(eligible)
     eligible,weak_reasons,weak_report=weak_route_paper_pool(eligible,private_policy=private_policy)
     if weak_reasons:
@@ -2198,7 +2219,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     for c in quota.fair_candidates(legacy_watch_pool,RESEARCH_ROUTES):
         if all(c is not pick for pick in selected):probe_start(book,c,now)
     if allow_new and not quiet_hours and paired.enabled():
-        paired.register_candidates(book,[c for c in selected if legacy_enrollment(c)],quota.fair_candidates(legacy_watch_pool,RESEARCH_ROUTES),now)
+        paired.register_candidates(book,[c for c in selected if legacy_enrollment(c) and not passive_gates.overridden(c,now)],quota.fair_candidates(legacy_watch_pool,RESEARCH_ROUTES),now)
     book['last_run_ts']=now;book['cycles']=book.get('cycles',0)+1
     cancelled=book.get('v1712_restore_cancelled',[])
     if len(cancelled)>240:
@@ -2216,7 +2237,10 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
             if k+suffix in book:
                 if suffix=='_unfilled':
                     from mexc_storage_v1716 import stage
-                    stage(book,k+'_target10_unfilled',[h for h in book[k+suffix][:-n] if target10_audit.marked(h) or target10_audit.OBS in h or adaptive.OBS in h or adaptive.COHORT in h])
+                    evicted=book[k+suffix][:-n]
+                    def existing_archive(h):return target10_audit.marked(h) or target10_audit.OBS in h or adaptive.OBS in h or adaptive.COHORT in h
+                    stage(book,k+'_target10_unfilled',[h for h in evicted if existing_archive(h)])
+                    stage(book,k+'_atlas_passive_unfilled',[h for h in evicted if passive_gates.KEY in h and not existing_archive(h)])
                 book[k+suffix]=book[k+suffix][-n:]
     hist=rows(book,'_history');vals=[h['net_usd'] for h in hist];arc=book.get('archived',{});net=sum(vals)+arc.get('net',0);n=len(vals)+arc.get('trades',0);wins=sum(v>0 for v in vals)+arc.get('wins',0);gp=sum(v for v in vals if v>0)+arc.get('gross_profit',0);gl=-sum(v for v in vals if v<0)+arc.get('gross_loss',0)
     active=positions(book);bal,eq=account_equity(book);book['peak']=max(book.get('peak',starting_balance(book)),eq);book['mdd']=max(book.get('mdd',0),book['peak']-eq);used,nom,margin=reservations(book,now);cap=budget(book);cut=now-7*DAY;covered=book.get('archived_last_closed_ts',0)<cut
@@ -2224,7 +2248,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     for a in active:
         if a.get('phase')!='PENDING_LIMIT':update_reversal_risk(a,state.get('btc_macro'),now,inst=next((x for x in (state.get('instruments') or []) if x.get('symbol')==a.get('symbol')),None))
         diag.setdefault(a['symbol'],{}).update(disposition='PENDING_LIMIT' if a['phase']=='PENDING_LIMIT' else 'IN_TRADE',route=a.get('v167_route'),expected=a.get('v167_expected'))
-    summary=dict(mode='PAPER_SEPARATE_ACCOUNT',started_ts=book['started_ts'],asof_ts=now,cycles=book['cycles'],initial_deposit=starting_balance(book),balance_usdt=bal,equity_usdt=eq,realised_usdt=net,policy_realised_usdt=net-float(book.get(CAPITAL_KEY,{}).get('pre_upgrade_realised_usdt',0.)),capital_migration=dict(book.get(CAPITAL_KEY,{})),trades=n,wins=wins,wr_pct=100*wins/n if n else None,pf=gp/gl if gl else None,scan_mdd_usdt=book['mdd'],reserved_usdt=used,risk_budget_usdt=cap['risk_usd'],risk_policy='V168_TWO_RISK_SLOTS',max_positions=MAX_POSITIONS,max_unprotected=MAX_UNPROTECTED,position_margin_usdt=position_margin_limit(),max_trade_risk_usdt=TRADE_RISK,portfolio_risk_usdt=PORTFOLIO_RISK,**slots,free_margin_usdt=max(0.,cap['deposit_usdt']-margin),reserved_notional_usdt=nom,margin_used_usdt=margin,notional_cap_usdt=cap['notional_usd'],over_cap=slots['unprotected_count']>MAX_UNPROTECTED or len(active)>MAX_POSITIONS or used>cap['risk_usd']+1e-6 or nom>cap['notional_usd']+1e-6 or margin>cap['deposit_usdt']+1e-6,open_count=len(active),open_positions=[{**{k:a.get(k) for k in ('symbol','side','entry','stop','tp','phase','pnl_usd','v167_route','v167_expected','v168_tp_band','v168_barrier_count','v171_runner','v171_asset_class','v171_entry','v171_locked','v177_two_step_limit','v177_limit_stage','v177_distal_entry','v177_prox_entry','v177_prox_risk','v177_repriced_ts','v177_reversal_risk','v177_reversal_risk_ts')},'planned_loss_usd':exposure(a,now)[0],'locked_profit_usd':locked_profit(a,now),'net_tp_usd':a['sizing']['v168_net_tp_usd']} for a in active],recent_closed=sorted(hist,key=lambda h:h['closed_ts'],reverse=True)[:3],weekly_closed_usdt=sum(h['net_usd'] for h in hist if h['closed_ts']>=cut) if covered else None,weekly_full=covered and book['started_ts']<=cut,v168=diag,shadow_open=len(book.get('v168_probes',{})),shadow_closed=len(book.get('v168_probe_history',[])),allow_new=allow_new and not quiet_hours,quiet_hours_active=quiet_hours,quiet_hours_window=f'{_q_start:02d}:00-{_q_end:02d}:00 Europe/Kyiv',admissions=book.get('admissions',0),extra_spread_bps=4)
+    summary=dict(mode='PAPER_SEPARATE_ACCOUNT',started_ts=book['started_ts'],asof_ts=now,cycles=book['cycles'],initial_deposit=starting_balance(book),balance_usdt=bal,equity_usdt=eq,realised_usdt=net,policy_realised_usdt=net-float(book.get(CAPITAL_KEY,{}).get('pre_upgrade_realised_usdt',0.)),capital_migration=dict(book.get(CAPITAL_KEY,{})),trades=n,wins=wins,wr_pct=100*wins/n if n else None,pf=gp/gl if gl else None,scan_mdd_usdt=book['mdd'],reserved_usdt=used,risk_budget_usdt=cap['risk_usd'],risk_policy='V168_TWO_RISK_SLOTS',max_positions=MAX_POSITIONS,max_unprotected=MAX_UNPROTECTED,position_margin_usdt=position_margin_limit(),max_trade_risk_usdt=TRADE_RISK,portfolio_risk_usdt=PORTFOLIO_RISK,**slots,free_margin_usdt=max(0.,cap['deposit_usdt']-margin),reserved_notional_usdt=nom,margin_used_usdt=margin,notional_cap_usdt=cap['notional_usd'],over_cap=slots['unprotected_count']>MAX_UNPROTECTED or len(active)>MAX_POSITIONS or used>cap['risk_usd']+1e-6 or nom>cap['notional_usd']+1e-6 or margin>cap['deposit_usdt']+1e-6,open_count=len(active),open_positions=[{**passive_gates.copy_tag(a),**{k:a.get(k) for k in ('symbol','side','entry','stop','tp','phase','pnl_usd','v167_route','v167_expected','v168_tp_band','v168_barrier_count','v171_runner','v171_asset_class','v171_entry','v171_locked','v177_two_step_limit','v177_limit_stage','v177_distal_entry','v177_prox_entry','v177_prox_risk','v177_repriced_ts','v177_reversal_risk','v177_reversal_risk_ts')},'planned_loss_usd':exposure(a,now)[0],'locked_profit_usd':locked_profit(a,now),'net_tp_usd':a['sizing']['v168_net_tp_usd']} for a in active],recent_closed=sorted(hist,key=lambda h:h['closed_ts'],reverse=True)[:3],weekly_closed_usdt=sum(h['net_usd'] for h in hist if h['closed_ts']>=cut) if covered else None,weekly_full=covered and book['started_ts']<=cut,v168=diag,shadow_open=len(book.get('v168_probes',{})),shadow_closed=len(book.get('v168_probe_history',[])),allow_new=allow_new and not quiet_hours,quiet_hours_active=quiet_hours,quiet_hours_window=f'{_q_start:02d}:00-{_q_end:02d}:00 Europe/Kyiv',admissions=book.get('admissions',0),extra_spread_bps=4)
     if _primary_budget_enabled():summary.update(max_leverage=PRIMARY_MAX_LEVERAGE,primary_leverage_policy=PRIMARY_LEVERAGE_POLICY)
     pilot_report['admitted']=len(selected) if pilot_active else 0
     try:
@@ -2232,6 +2256,8 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     except Exception:
         pilot_report['actual_paper']={'status':'INCOMPLETE'}
     summary['alt_trend_paper_pilot']=pilot_report
+    passive_report=passive_gates.report(book,active,hist,rows(book,'_unfilled'),now) if private_policy is None else None
+    if passive_report is not None:summary[passive_gates.KEY]=passive_report
     if private_policy is None:weak_report['admitted']=len(selected)
     if private_policy is None and cat_a.guards_enabled():
         cfg=cat_a.CatAGuardConfig(min_net_rr=None) if _primary_budget_enabled() else cat_a.config_from_env()

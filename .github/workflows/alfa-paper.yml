@@ -159,6 +159,9 @@ jobs:
           # Independent switches only select explicit guarded native CLI flags.
           ALFA_ATLAS_PLAN_B_ENABLED: ${{ vars.ALFA_ATLAS_PLAN_B_ENABLED != 'false' }}
           ALFA_ATLAS_TWO_PHASE_ENABLED: ${{ vars.ALFA_ATLAS_TWO_PHASE_ENABLED != 'false' }}
+          # Owner-approved observational admission pilot, independent rollback.
+          ALFA_ATLAS_PASSIVE_PROBATION_ENABLED: ${{ vars.ALFA_ATLAS_PASSIVE_PROBATION_ENABLED != 'false' }}
+          ALFA_ATLAS_PASSIVE_LEGACY_TREND_ENABLED: ${{ vars.ALFA_ATLAS_PASSIVE_LEGACY_TREND_ENABLED != 'false' }}
           # Activate the independently verified native retests on ordinary persisted PAPER cycles.
           # Owner-authorized combined Atlas release. Rollback: environment/repository variable ALFA_ATLAS_COMBINED_ENABLED=false.
           ALFA_ATLAS_NATIVE_ALLOWED: ${{ !inputs.reset_session_v2 && !inputs.candidate_only_v2 && !inputs.bootstrap && inputs.persist && github.ref_protected && github.run_attempt == 1 && inputs.dna_v2_successor_permit == '' && inputs.shared_off_permit == '' && steps.auto_permit.outputs.eligible != 'true' && steps.staged_permit.outputs.eligible != 'true' && steps.shadow_prepare.outcome != 'success' && inputs.dna_v2_prospective_permit == '' && steps.restore.outputs.new_ledger == 'false' && !(github.actor_id == '286479969' && github.triggering_actor == github.actor && vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha && (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS')) && vars.ALFA_ATLAS_COMBINED_ENABLED != 'false' }}
