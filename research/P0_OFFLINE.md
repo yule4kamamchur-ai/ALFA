@@ -113,3 +113,9 @@ reserve the final holdout once. PR167's execution challenger requires at least
 Where no qualifying pairs or cost evidence are available, report UNKNOWN and
 do not fit, report synthetic regression outputs as coverage only, or score
 unavailable exits/markouts as zero.
+
+For BBO, explicit local receipt time is mandatory. Future receipts are skipped
+before source-payload validation; malformed payloads first known after a latched
+fill do not erase that fill, but can leave affected markouts UNKNOWN. A receipt
+without a usable clock fails closed. M1 labels likewise fail closed when a row
+has no usable opening timestamp and cannot be located in the observed prefix.

@@ -56,8 +56,15 @@ def markouts(symbol, side, entry, fill_ms, quotes, asof):
     for h in HORIZONS:
         target = clock(fill_ms) + 1000*h
         try:
-            rows = _quotes(symbol, [q for q in quotes if q['symbol'] == symbol
-                           and target-2000 <= q['ts'] <= target], min(asof, target))
+            cutoff = min(asof, target)
+            window = []
+            for q in quotes:
+                if q['symbol'] != symbol or clock(q['received']) > cutoff:
+                    continue
+                ts = clock(q['ts'])
+                if target-2000 <= ts <= target:
+                    window.append(q)
+            rows = _quotes(symbol, window, cutoff)
         except INVALID:
             out[str(h)] = None
             continue
@@ -130,14 +137,18 @@ def _plan(x, kind):
                 risk_usdt=loss, net_tp_usdt=gain, entry_fee_bps=a['entry_fee']*1e4)
 
 
-def _limit_prefix(symbol, evidence, asof):
+def _limit_prefix(symbol, evidence, asof, decision, expiry, through):
     """Yield BBO in first-availability order, rejecting conflicts known then.
 
     Validate each simultaneous receipt group before yielding its records. A
     caller may stop at the first causal fill; later contradictory quotes cannot
     erase that historical observation (nor can they validate later markouts).
     """
-    available = [q for q in evidence if clock(q['received']) <= asof]
+    # Receipt clocks are the only fields inspected before the as-of filter.
+    # Missing clocks cannot be located causally and fail closed; a well-timed
+    # future malformed payload must not erase a previously known prefix.
+    available = [q for q in evidence if q['symbol'] == symbol
+                 and clock(q['received']) <= asof and q['received'] < expiry]
     seen = {}
     for received, group in groupby(sorted(available, key=lambda q: q['received']),
                                    key=lambda q: q['received']):
@@ -145,6 +156,8 @@ def _limit_prefix(symbol, evidence, asof):
         validated = {}
         for q in rows:
             ts = clock(q['ts'])
+            if not decision < ts < expiry or ts > through:
+                continue
             require(ts <= received and positive(q['bid']) < positive(q['ask']), 'BBO')
             pair = q['bid'], q['ask']
             require(ts not in seen or seen[ts] == pair, 'CONFLICTING_BBO')
@@ -169,9 +182,7 @@ def _arm(x, kind, quotes, asof, complete):
         through = min(clock(complete), asof)
         fill = fill_known = None
         previous = t
-        evidence = [q for q in quotes if q['symbol'] == symbol and t < q['ts'] < end
-                    and q['ts'] <= through and q['received'] < end]
-        for ts, received, bid, ask in _limit_prefix(symbol, evidence, asof):
+        for ts, received, bid, ask in _limit_prefix(symbol, quotes, asof, t, end, through):
             if ts <= previous or ts-previous > 2000 or received-ts > 2000:
                 return dict(plan, status='INCOMPLETE')
             previous = ts

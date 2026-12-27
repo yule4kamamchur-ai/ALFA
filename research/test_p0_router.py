@@ -164,3 +164,17 @@ class CausalLimitFill(unittest.TestCase):
     def test_late_conflict_before_fill_fails_closed(self):
         bad=tape()[:2]+[dict(quote(1000,99.99,100.),received=T+1500)]
         self.assertNotEqual(router(example(),bad,T+2000,T+2000)['LIMIT']['status'],'MODELED')
+
+    def test_future_malformed_payload_does_not_erase_prefix(self):
+        malformed={'symbol':SYM,'received':T+5000}
+        now=router(example(),tape()[:2]+[malformed],T+2000,T+2000)['LIMIT']
+        self.assertEqual(now['status'],'MODELED')
+        # Receipt becomes known later, but first fill is already established.
+        later=router(example(),tape()+[malformed],T+302000,T+302000)['LIMIT']
+        self.assertEqual(later['status'],'MODELED')
+        self.assertEqual(later['fill_ms'],T+2000)
+
+    def test_unlocatable_receipt_is_not_assumed_future(self):
+        malformed={'symbol':SYM,'ts':T+5000}
+        result=router(example(),tape()[:2]+[malformed],T+2000,T+2000)['LIMIT']
+        self.assertNotEqual(result['status'],'MODELED')
