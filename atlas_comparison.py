@@ -67,12 +67,20 @@ def _active_clock(row, placed, asof):
     if not isinstance(proof,dict):
         return asof
     source,receive,checked = (proof.get(k) for k in ('source_ts','receive_ts','checked_ms'))
+    # A validated Plan B witness can also explain a t1 placement, but not
+    # a fabricated active clock. Reconstruct original candidate from the
+    # retained leverage witness, never from the current trailed stop.
+    from alfa_depth_fallback import persisted_limit
+    retained=(row.get('sizing') or {}).get('primary_leverage_witness',{}).get('candidate') or {}
+    mark=retained.get('liquidation_mark') or {}
+    candidate={**row,**retained,'quote_ts':mark.get('exchange_ts')}
+    limit=persisted_limit(candidate,proof)
     if (proof.get('status') == 'PASS' and proof.get('source_kind') == 'REST_SYSTEM_JIT'
             and proof.get('nominal_ms') == asof and proof.get('jit_decision_ms') == placed
             and all(_clock(v) for v in (source,receive,checked))
             and 0 < source <= receive <= placed <= checked
             and asof <= receive and asof//60000 == checked//60000
-            and checked-source == proof.get('age_ms') <= 2000):
+            and checked-source == proof.get('age_ms') <= limit):
         return checked
     return asof
 
@@ -288,8 +296,9 @@ def compare(root,sc,state,inputs,flow,book,summary):
         b=deepcopy(old.get('shadow',{}))
         if now<=old.get('last',0):
             raise ValueError('duplicate comparison')
+        deferred=(state.get('health') or {}).get('microstructure_schedule')=='TWO_PHASE'
         with policy('A'),capture_private():
-            other=engine.update(sc,b,deepcopy(state),deepcopy(inputs),allow_new=True,flow=deepcopy(flow))
+            other=engine.update(sc,b,deepcopy(state),deepcopy(inputs),allow_new=not deferred,flow=deepcopy(flow))
         if other['asof_ts']!=now or summary['asof_ts']!=now:
             raise ValueError('cycle skew')
         # Keep independent simulation state only. Never publish raw feed or trace.
@@ -298,8 +307,9 @@ def compare(root,sc,state,inputs,flow,book,summary):
         for k in ('v168_probe_history','v168_probe_unfilled'):
             if k in b:b[k]=b[k][-60:]
         snapshot=dict(start=start,last=now,shadow=b,cycles=old.get('cycles',0)+1)
-        output=dict(status='PAIRED',since_ms=start,asof_ms=now,paired_cycles=snapshot['cycles'],
-                    window='RETAINED_SINCE_SWITCH',shadow_policy='A',same_feed=True,
+        if deferred:snapshot['cycles']=old.get('cycles',0)
+        output=dict(status='UNPAIRED_PHASE2_FLOW_UNAVAILABLE' if deferred else 'PAIRED',since_ms=start,asof_ms=now,paired_cycles=snapshot['cycles'],
+                    window='RETAINED_SINCE_SWITCH',shadow_policy='A',same_feed=not deferred,
                     stats_version=2,drawdown_basis='REALIZED_CLOSED_TIMESTAMP_BATCH',
                     adaptive_paper_retention_limited=_retention_limited(book,start),
                     legacy_shadow_retention_limited=_retention_limited(b,start),

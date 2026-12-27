@@ -79,6 +79,20 @@ def legacy_deals_authorized(c, nominal, wall):
     return bool(scope and scope.get('jit_deals_refresh') is True
                 and final_coexistence_model(c,nominal,nominal,wall)==LEGACY_PAPER)
 
+def phase_two_authorized(c, nominal, wall):
+    """Explicit protected native phase2 authority; never extends Legacy."""
+    scope=_SCOPE.get()
+    if not (scope and scope.get("two_phase") is True and scope.get("nominal_ms")==nominal
+            and type(wall) is int and type(nominal) is int and nominal<=wall
+            and nominal//MINUTE==wall//MINUTE):
+        return False
+    if scope.get("coexistence") is True:
+        return final_coexistence_model(c,nominal,nominal,wall) is not None
+    return (verified(c,nominal) and session_end(wall)-wall>30*MINUTE
+            and (c.get("v178_context") or {}).get("intraday_filter")==MODEL
+            and (not night_window(nominal) or scope.get("overnight") is True and night_window(wall)))
+
+
 def coexistence_active():
     scope=_SCOPE.get()
     return scope is not None and scope.get('coexistence') is True
@@ -129,6 +143,10 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
     deals=(kwargs.pop('jit_deals_refresh',False) is True and coexist and
            kwargs.get('allow_new') is True and not kwargs.get('manual_requests'))
     if deals:kwargs['jit_deals_refresh']=True
+    phase2=kwargs.pop('two_phase',False) is True and enabled and kwargs.get('allow_new') is True and not kwargs.get('manual_requests')
+    fallback=kwargs.pop('depth_fallback',False) is True and phase2
+    if phase2:kwargs['two_phase']=True
+    if fallback:kwargs['depth_fallback']=True
     if enabled and kwargs.get('allow_new') is True and not kwargs.get('manual_requests'):
         from alfa_public_market_session import MarketSession
         from atlas_requote import Capture
@@ -145,7 +163,7 @@ def run(update, ordinary, sc, book, state, *args, passive_diagnostics=False, **k
         kwargs['allow_new'] = False
     scope = {'overnight':overnight, 'book':book, 'radar':ranked(state), 'issued':{}, 'counts':{'MARKET':0,'LIMIT':0,'errors':0},
              'coexistence':coexist,'exclusive':not coexist,'nominal_ms':now,
-             'jit_deals_refresh':deals}
+             'jit_deals_refresh':deals,'two_phase':phase2}
     quiet_key = 'BZU_QUIET_HOURS_ENABLED'
     previous_quiet = getenv(quiet_key)
     token = _SCOPE.set(scope if enabled else None)

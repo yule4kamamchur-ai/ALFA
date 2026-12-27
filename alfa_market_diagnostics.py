@@ -210,10 +210,12 @@ def _native_creation_time(c,a,nominal):
             return None
         source,received,decision,checked,age=(cr.get(k) for k in ('source_ts','receive_ts','jit_decision_ms','checked_ms','age_ms'))
         digest=cr.get('snapshot_sha256')
+        from alfa_depth_fallback import persisted_limit
+        cap=persisted_limit(c,cr)
         if (not all(type(v) is int for v in (source,received,nominal,decision,checked,age))
                 or not 0<source<=received<=decision<=checked or not nominal<=received
                 or not nominal<decision or decision//60000!=nominal//60000 or checked//60000!=decision//60000
-                or age!=checked-source or not 0<=age<=MAX_AGE_MS
+                or age!=checked-source or not 0<=age<=cap
                 or type(digest) is not str or len(digest)!=64 or any(ch not in '0123456789abcdef' for ch in digest)
                 or a.get('placed_ts')!=decision or a.get('processed_until_ts')!=decision
                 or a.get('sizing',{}).get('primary_leverage_witness',{}).get('verified_ts')!=decision):

@@ -233,10 +233,10 @@ def _market_session():
 
 
 def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_public_market,
-            keep_alive=False, jit_depth=False, opposing_zone=False, trade_flow_diagnostics=False, jit_deals_refresh=False) -> dict:
+            keep_alive=False, jit_depth=False, opposing_zone=False, trade_flow_diagnostics=False, jit_deals_refresh=False, two_phase=False, depth_fallback=False) -> dict:
     # Strict Python boolean opt-in, no new environment switch or workflow
     # activation. Custom/initial bootstrap runs never select the experimental path.
-    experimental = keep_alive is True or jit_depth is True or opposing_zone is True
+    experimental = keep_alive is True or jit_depth is True or opposing_zone is True or two_phase is True or depth_fallback is True
     if experimental and (bootstrap or run is not None):
         raise ValueError('ALFA experimental market mode requires ordinary PAPER')
     if jit_depth is True and keep_alive is not True:
@@ -253,6 +253,10 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
         if not (keep_alive is True and jit_depth is True and opposing_zone is True
                 and trade_flow_diagnostics is True):
             raise ValueError('ALFA JIT deals refresh requires explicit ordinary combined PAPER and tape diagnostics')
+        _ordinary_atlas_cli(root,bootstrap)
+    if two_phase is True or depth_fallback is True:
+        if not (two_phase is True and keep_alive is True and jit_depth is True and opposing_zone is True and trade_flow_diagnostics is True):
+            raise ValueError('ALFA phase2/fallback requires guarded native two-phase PAPER')
         _ordinary_atlas_cli(root,bootstrap)
     if root.is_symlink() or root.name != '.alfa-state':
         raise ValueError('Use only an independent .alfa-state directory')
@@ -315,6 +319,8 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
             if opposing_zone is True:extra['opposing_zone']=True
             if trade_flow_diagnostics is True:extra['trade_flow_diagnostics']=True
             if jit_deals_refresh is True:extra['jit_deals_refresh']=True
+            if two_phase is True:extra['two_phase']=True
+            if depth_fallback is True:extra['depth_fallback']=True
             if keep_alive is True:
                 with _market_session() as session:
                     try:
@@ -425,14 +431,20 @@ def main() -> int:
     parser.add_argument('--shadow-dir', type=Path, help='Existing owner-only private Shadow directory, local host only')
     parser.add_argument('--init-shadow', action='store_true', help='Explicitly initialize NEW private A/B/C books; no primary scan')
     parser.add_argument('--atlas-native',action='store_true',help='Exact protected ordinary persisted PAPER release only')
+    parser.add_argument("--atlas-depth-fallback-off",action="store_true",help="Keep two-phase active, strict 2000ms only")
+    parser.add_argument("--atlas-two-phase-off",action="store_true",help="Rollback to original combined mode")
     args = parser.parse_args()
     os.umask(0o077)
     logging.basicConfig(level=logging.WARNING)
     try:
-        opts=_ordinary_atlas_cli(args.state_dir,args.bootstrap,shadow=bool(args.shadow_dir or args.init_shadow)) if args.atlas_native else {}
+        opts=dict(_ordinary_atlas_cli(args.state_dir,args.bootstrap,shadow=bool(args.shadow_dir or args.init_shadow))) if args.atlas_native else {}
         # Owner-bounded Legacy PAPER capability. The guarded native wrapper
         # strips it outside today's coexistence and authorizes each finalist.
-        if args.atlas_native:opts['jit_deals_refresh']=True
+        if args.atlas_native:
+            opts['jit_deals_refresh']=True
+            if not args.atlas_two_phase_off:
+                opts['two_phase']=True
+                if not args.atlas_depth_fallback_off:opts['depth_fallback']=True
         if args.init_shadow:
             if not args.shadow_dir:raise ValueError('--init-shadow needs --shadow-dir')
             from alfa_target10_shadow import initialize

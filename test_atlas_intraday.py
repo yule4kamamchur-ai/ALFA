@@ -46,7 +46,7 @@ class Pilot(unittest.TestCase):
         self.assertEqual(res['reason'],'TAKE_PROFIT')
         self.assertFalse(a.get('tp1_hit'))
 
-    def test_native_paper(self,*,targeted=False,moved=False):
+    def test_native_paper(self,*,targeted=False,moved=False,phase2=False,fallback=False):
         import os
         import alfa_runtime as runtime
         import test_alfa_runtime as stock
@@ -91,10 +91,10 @@ class Pilot(unittest.TestCase):
                 state['instruments']=[row]
                 row['v178_relative']={'asof':NOW//900000*900000,'z30':.3,'z60':.4,'z240':.6,'turn':.1}
                 row['relative_alpha']={'available':True,'label':'LEADER'}
-                state['health'].update(source='GITHUB_ACTIONS',microstructure_schedule='DEPTH_LAST')
+                state['health'].update(source='GITHUB_ACTIONS',microstructure_schedule='TWO_PHASE' if phase2 else 'DEPTH_LAST')
                 state['btc_macro']={'state':'BULLISH','pressure':{'level':1,'pressure_side':1,'z_15m':1.2,'asof_ts':NOW}}
                 inputs[sym].update(tick=.01,price=base['ask'],_alpha_candidates=[])
-                flow={sym:helpers.NativeUpdateTests.old(NOW,base['bid'],base['ask'])}
+                flow={} if phase2 else {sym:helpers.NativeUpdateTests.old(NOW,base['bid'],base['ask'])}
                 calls=[]
                 if refresh:
                     for key in tuple(flow[sym]):
@@ -113,21 +113,23 @@ class Pilot(unittest.TestCase):
                             calls.append(url)
                             b=round(base['bid']+.01,2)
                             a=round(base['ask']+.01,2)
+                            if '/deals/' in url:
+                                return {'success':True,'data':[dict(t=NOW+50,T=1,M=2,p=a,v=1.)]}
                             if 'ticker' in url:
                                 return {'success':True,'data':[dict(symbol=sym,timestamp=NOW+60,
                                     bid1=b,ask1=a,fairPrice=a,lastPrice=b,fundingRate=0.)]}
-                            return {'data':{'timestamp':NOW+50,'asks':[[round(a+i*.01,2),10,5] for i in range(10)],
+                            return {'data':{'timestamp':NOW-2400 if fallback else NOW+50,'asks':[[round(a+i*.01,2),10,5] for i in range(10)],
                                 'bids':[[round(b-i*.01,2),10,5] for i in range(10)]}}
                         fetch_jit_scoped=fetch_jit
                     fetch=rq.Capture(Session())
-                if refresh:
+                if refresh or phase2:
                     import mexc_parallel_v164 as parallel
                     root={}
                     result=parallel.update(sc,root,state,inputs,flow,primary_profit=True,jit_depth_fetcher=fetch,
-                                           opposing_zone=True,jit_deals_refresh=True)
+                                           opposing_zone=True,jit_deals_refresh=refresh,two_phase=phase2,depth_fallback=fallback)
                     out=result['accounts'][engine.PROFILE]
                     book=root['books'][engine.PROFILE]
-                    self.assertEqual(out['strategy_comparison']['status'],'PAIRED')
+                    self.assertEqual(out['strategy_comparison']['status'],'UNPAIRED_PHASE2_FLOW_UNAVAILABLE' if phase2 else 'PAIRED')
                 else:
                     book={}
                     out=pilot.run(engine.update,True,sc,book,state,inputs,allow_new=True,flow=flow,jit_depth_fetcher=fetch,opposing_zone=True)
@@ -140,11 +142,20 @@ class Pilot(unittest.TestCase):
                     continue
                 if moved:
                     self.assertTrue(engine.positions(book),out['primary_depth_final_gate'].get('jit_records'))
-                    self.assertEqual(len(calls),2)
+                    self.assertEqual(len(calls),3 if phase2 else 2)
+                if phase2:
+                    self.assertIn('/deals/',calls[0]);self.assertIn('/depth/',calls[1])
+                    self.assertEqual(len(calls),3 if moved else 2)
+                    self.assertTrue(out['two_phase_scan']['stage2_enabled'])
+                    self.assertEqual(out['two_phase_scan']['stage2']['attempts'],1)
                 self.assertTrue(engine.positions(book),out['decision_audit'])
                 a=engine.positions(book)[0]
                 self.assertTrue(pilot.marked(a))
                 self.assertEqual(a['order_type'],order)
+                if fallback:
+                    from alfa_depth_fallback import MARKET,LIMIT
+                    self.assertEqual(a['primary_depth_admission']['depth_policy_tag'],MARKET if order=='MARKET' else LIMIT)
+                    self.assertIsNotNone(a['primary_depth_admission']['fresh_bbo_recheck'])
                 if pilot.night_window(NOW):
                     self.assertTrue(out['intraday_pilot']['exclusive'])
                     self.assertEqual(out['intraday_pilot']['overnight_until_ms'],pilot.NIGHT_END)
@@ -158,6 +169,12 @@ class Pilot(unittest.TestCase):
                 self.assertGreaterEqual(a['sizing']['v168_net_tp_usd'],10)
                 self.assertLessEqual(a['sizing']['v168_leverage'],10)
                 self.assertIsNone(pilot._SCOPE.get())
+
+    def test_adaptive_two_phase_native_finalist(self):
+        self.test_native_paper(phase2=True)
+
+    def test_adaptive_two_phase_plan_b_native_requote(self):
+        self.test_native_paper(phase2=True,moved=True,fallback=True)
 
     def test_adaptive_requote(self):
         self.test_native_paper(moved=True)
