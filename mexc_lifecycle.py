@@ -228,6 +228,9 @@ def _advance_v1712(active, item, now, *, round_price, legacy_cursor=0):
                     if adaptive_context is None:
                         adaptive_context=Context(item,now)
                     stop=adaptive_protect(active,stop,peak,cl,end,tick,trends,adaptive_context,quality,post_target_only=True)
+                if 'atlas_structural_lock_policy' in active and quality != 'DATA_GAP':
+                    from atlas_structural_lock import protect as structural_lock
+                    stop = structural_lock(active, item, stop, peak, cl, end, tick)
         elif active.get('alpha_exit_policy') in ('V166_STATIC','V167_TREND','V167_REVERSAL'):
             pass  # Preserve the tested fixed stop/target hypothesis.
         elif active.get('geometry_policy') == POLICY:

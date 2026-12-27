@@ -1291,6 +1291,9 @@ def _advance_single_slot(
                     "peak_r": 0.0,
                     "be_armed": False,
                 }
+                if primary_depth_required and getattr(primary_depth_refresh, "_two_phase", False) is True:
+                    import atlas_structural_lock
+                    atlas_structural_lock.enroll(active)
                 if pending:
                     from mexc_pending_priority import capture_placement_snapshot as _snap_lim
                     _snap_lim(active, pick, by_sym.get(pick["symbol"]), admission_now)

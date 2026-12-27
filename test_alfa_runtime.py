@@ -1596,5 +1596,8 @@ class DecisionCoverageTests(unittest.TestCase):
         self.assertEqual(result['status'],'INCOMPLETE')
         self.assertEqual(result['observer_errors'],1)
 
+# Include the isolated runner regression cases in the existing offline job.
+from test_atlas_structural_lock import StructuralLockTests
+
 if __name__ == '__main__':
     unittest.main()
