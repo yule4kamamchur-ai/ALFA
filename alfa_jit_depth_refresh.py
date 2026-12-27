@@ -14,6 +14,7 @@ import time
 
 import alfa_primary_depth_gate as ordinary
 import alfa_depth_fallback as fallback
+import alfa_limit_tape_absence as absence
 import alfa_primary_alt_horizon as alt
 import mexc_microstructure_v164 as micro
 import mexc_signal_gate_v176 as gate
@@ -135,7 +136,7 @@ class Result:
     row: dict
     sizing: dict | None
     verdict: dict | None
-    trade_capture: tuple | None = None
+    trade_capture: tuple | absence.Bound | None = None
     fallback_receipt: fallback.Receipt | None = None
 
     @property
@@ -169,6 +170,80 @@ class Cycle:
         self._phase2_authority=phase2_authority
         self._phase2_observations={}
         self._phase2_verdicts={}
+        self._sparse_scope=None
+        self._sparse_issued={}
+        if self._two_phase:
+            import atlas_intraday as pilot
+            scope=pilot._SCOPE.get()
+            if (scope and scope.get('nominal_ms')==nominal_ms and scope.get('two_phase') is True
+                    and scope.get('sparse_limit_tape') is True
+                    and phase2_authority is pilot.phase_two_authorized
+                    and callable(getattr(fetcher,'fetch_jit_scoped',None))):
+                self._sparse_scope=scope
+
+    def sparse_enabled(self,c,actual,book=None):
+        import atlas_intraday as pilot
+        s=self._sparse_scope
+        return (s is not None and pilot._SCOPE.get() is s
+                and s.get('sparse_limit_tape') is True and s.get('two_phase') is True
+                and (book is None or s.get('book') is book)
+                and self._deals_allowed(c,self.nominal,actual))
+
+    def sparse_raw(self,c,actual,snap=None):
+        rec=self._sparse_issued.get(id(c))
+        if (not rec or rec[0] is not c or not self.sparse_enabled(c,actual)
+                or not rec[1].valid_at(c,actual)):
+            return None
+        raw=rec[1]
+        if snap is not None and not (absence.native_empty(snap,raw.received) and absence.resting(c,snap)):
+            return None
+        return raw
+
+    def replay_sparse(self,c,payload,tape,parser,now):
+        # PR150 may only reuse the exact captured raw public response, not
+        # reclassify a failed/missing tape or use a new request.
+        raw=self.sparse_raw(c,now)
+        if raw is None:return None
+        replay=absence.parse(c,payload,tape,parser,raw.nominal,raw.requested,raw.received)
+        return raw if replay==raw else None
+
+    def bound_sparse(self,c,result,actual):
+        try:
+            cap=result.trade_capture
+            snap=result.snapshot
+            if (type(cap) is not absence.Bound
+                    or self.sparse_raw(c,actual,snap) is not cap.raw
+                    or cap.depth_digest!=_depth_snapshot_hash(c['symbol'],snap)
+                    or result.nominal_ms!=cap.raw.nominal
+                    or result.variant!=cap.raw.variant
+                    or not cap.raw.received<=snap['depth_received_ts']<=result.decision_ms<=actual):
+                return None
+            return cap.raw.public(result.decision_ms,actual,cap.depth_digest)
+        except (AttributeError,KeyError,TypeError,ValueError,OverflowError):
+            return None
+
+    def result_tape_valid(self,c,result,actual):
+        if type(result.trade_capture) is absence.Bound:
+            return self.bound_sparse(c,result,actual) is not None
+        return self._valid_trade(result.snapshot,actual)
+
+    def last_sparse_wall(self,c,result,actual,ts,limit,known,*,fallback_quote=None):
+        # All immutable hashes and native candidate authority have already
+        # passed. Only local clocks and inexpensive scalar freshness checks
+        # remain, sampled after the last potentially expensive proof work.
+        wall=time.time_ns()//1000000
+        raw=result.trade_capture.raw
+        if not (type(actual) is int and actual<=wall and wall//60000==actual//60000==raw.nominal//60000):
+            return wall,ordinary.UNKNOWN
+        if wall-ts>limit:return wall,ordinary.STALE
+        if not 0<=wall-raw.raw_source<=micro.MAX_AGE_MS:return wall,"JIT_TRADE_FLOW_STALE"
+        if (fallback_quote is not None and not 0<=wall-fallback_quote<=ordinary.MAX_AGE_MS
+                or not 0<=wall-known<trigger_age_limit(c.get("trigger_tf"))
+                or c.get("quote_valid") is not True
+                or not _fresh_quote(c,result.snapshot,wall)
+                or gate.freshness_enabled() and not gate.freshness(c,wall)["ok"]):
+            return wall,ordinary.UNKNOWN
+        return wall,None
 
     def needs_fallback(self,c,age):
         # A stale-but-bounded observation may only proceed to actual PR150.
@@ -218,28 +293,34 @@ class Cycle:
                and witness.get("fresh_bbo_recheck")==result.fallback_receipt.as_dict()
                and all(type(v) is int for v in (ts,checked,actual,known))
                and 0<ts<=checked<=actual and _fresh_quote(c,result.snapshot,actual)
-               and self._valid_trade(result.snapshot,actual)
+               and self.result_tape_valid(c,result,actual)
                and (not gate.freshness_enabled() or gate.freshness(c,actual)["ok"])
                and 0<=actual-known<trigger_age_limit(c.get("trigger_tf"))
                and c.get("quote_valid") is True
                and c.get("sizing") is result.sizing
-               and (result.trade_capture is None or self._deals_allowed(c,result.nominal_ms,actual)))
+               and (result.trade_capture is None or self._deals_allowed(c,result.nominal_ms,actual))
+               and (type(result.trade_capture) is not absence.Bound or witness.get("trade_refresh")==
+                    self.bound_sparse(c,result,(witness.get("trade_refresh") or {}).get("checked_ms"))))
         wall=time.time_ns()//1000000
         # No hash/authority work remains after this cheap creation check.
         if valid:
             valid=(actual<=wall and wall//60000==actual//60000
                    and 0<=wall-result.fallback_receipt.quote<=ordinary.MAX_AGE_MS
-                   and _fresh_quote(c,result.snapshot,wall) and self._valid_trade(result.snapshot,wall)
+                   and _fresh_quote(c,result.snapshot,wall) and self.result_tape_valid(c,result,wall)
                    and 0<=wall-known<trigger_age_limit(c.get("trigger_tf"))
                    and (not gate.freshness_enabled() or gate.freshness(c,wall)["ok"]))
         reason=None if valid and wall-ts<=limit else ordinary.STALE if valid else ordinary.UNKNOWN
+        if reason is None and type(result.trade_capture) is absence.Bound:
+            wall,reason=self.last_sparse_wall(c,result,wall,ts,limit,known,
+                                              fallback_quote=result.fallback_receipt.quote)
         status="PASS" if reason is None else "STALE" if reason==ordinary.STALE else "UNKNOWN"
         result.row.update(status=status,reason=reason,after=self._timing(ts,witness.get("receive_ts"),wall))
         if result.trade_capture is not None:
-            tape_source=result.trade_capture[1]
+            sparse=type(result.trade_capture) is absence.Bound
+            tape_source=result.trade_capture.raw.raw_source if sparse else result.trade_capture[1]
             result.row["trade_refresh"].update(final_status=status,creation_checked_ms=wall,
                     creation_depth_age_ms=wall-ts if type(ts) is int else None,
-                    creation_tape_age_ms=wall-tape_source)
+                    **{("creation_raw_recent_excluded_age_ms" if sparse else "creation_tape_age_ms"):wall-tape_source})
         if reason is not None:witness.update(status=status,reason=reason)
         else:witness.update(checked_ms=wall,age_ms=wall-ts)
         return reason
@@ -408,7 +489,7 @@ class Cycle:
             if snap is not None:
                 row["after"] = self._timing(snap["depth_ts"], snap["depth_received_ts"], decision)
             return Result(None, nominal, decision, vid, row, None, None)
-        trade=old;capture=None;depth_start_clock=before_clock;leg="DEPTH"
+        trade=old;capture=None;sparse=None;depth_start_clock=before_clock;leg="DEPTH"
         try:
             begun=time.monotonic()
             timeout=TIMEOUT_SECONDS
@@ -423,7 +504,8 @@ class Cycle:
                         return (type(wall) is int and nominal<=wall and wall//60000==nominal//60000
                                 and 0<=wall-known<trigger_age_limit(c.get("trigger_tf"))
                                 and _fresh_quote(c,{"best_bid":c.get("bid"),"best_ask":c.get("ask")},wall)
-                                and self._deals_allowed(c,nominal,wall))
+                                and self._deals_allowed(c,nominal,wall)
+                                and (sparse is None or self.sparse_raw(c,wall) is sparse))
                     return scoped(url,timeout=timeout,deadline=begun+TIMEOUT_SECONDS,authorize=authorize)
                 return getattr(self.fetcher,"fetch_jit",self.fetcher)(url,timeout=timeout)
             if needs_tape:
@@ -452,20 +534,28 @@ class Cycle:
                     source_ts=new_tape["trade_ts"],trade_count=new_tape["trade_count"],
                     trade_window_ms=new_tape["trade_window_ms"])
                 if not self._valid_trade(new_tape,tape_rcv):
-                    return failed("JIT_DEALS_TRADE_FLOW_INVALID",tape_rcv)
+                    if (self.sparse_enabled(c,tape_rcv,book)
+                            and absence.resting(c,{"best_bid":c.get("bid"),"best_ask":c.get("ask")})):
+                        sparse=absence.parse(c,payload,new_tape,parser,nominal,request_clock,tape_rcv)
+                    if sparse is None:return failed("JIT_DEALS_TRADE_FLOW_INVALID",tape_rcv)
+                    self._sparse_issued[id(c)]=(c,sparse)
+                    tape_note.update(status="NO_QUALIFYING_RECENT_DEALS_AT_RECEIVE",
+                        sparse_reason=absence.REASON,raw_recent_excluded_source_ts=sparse.raw_source,
+                        raw_response_sha256=sparse.raw_sha256)
                 # Never merge a stale/missing tape with a later partial one.
                 # Native prior depth/spread/flow gates already passed; repeat
                 # with the exact refreshed tape BEFORE a depth GET.
                 trade={**old,**new_tape}
-                verdict=gate.check(c,trade,book,tape_rcv)
+                verdict=gate.check(c,trade,book,tape_rcv,**({"defer_flow":True} if sparse is not None else {}))
                 if not verdict["ok"]:
                     self.phase2_record(c,None,verdict,tape_rcv)
                     return failed(verdict.get("reason") or "JIT_DEALS_FLOW_BLOCKED",tape_rcv)
                 if callable(allowed) and not allowed():
                     self._rate_limited=True
                     return failed("JIT_DEALS_COOLDOWN",tape_rcv)
-                capture=_trade_capture(symbol,new_tape,request_clock)
-                tape_note.update(status="VALID_AT_RECEIVE",snapshot_sha256=capture[-1])
+                if sparse is None:
+                    capture=_trade_capture(symbol,new_tape,request_clock)
+                    tape_note.update(status="VALID_AT_RECEIVE",snapshot_sha256=capture[-1])
                 depth_start_clock=tape_rcv
                 elapsed=time.monotonic()-begun
                 timeout=TIMEOUT_SECONDS-elapsed
@@ -519,18 +609,22 @@ class Cycle:
             if self._two_phase:self.phase2_record(c,snap,None,decision)
             if not _fresh_quote(c, snap, decision):
                 return failed("JIT_BBO_OR_MARK_CHANGED", decision, snap=snap)
-            if not self._valid_trade(snap, decision):
-                return failed("JIT_TRADE_FLOW_STALE", decision, snap=snap)
+            if sparse is None:
+                tape_ok=self._valid_trade(snap,decision)
+            else:
+                tape_ok=self.sparse_raw(c,decision,snap) is sparse
+            if not tape_ok:return failed("JIT_TRADE_FLOW_STALE", decision, snap=snap)
             verdict = gate.check(c, snap, book, decision)
             self.phase2_record(c,snap,verdict,decision)
             if not verdict["ok"]:
                 return failed(verdict.get("reason") or "JIT_FLOW_BLOCKED", decision, snap=snap)
-            if capture is not None:capture=(*capture,_depth_snapshot_hash(symbol,snap))
+            if sparse is not None:capture=absence.Bound(sparse,_depth_snapshot_hash(symbol,snap))
+            elif capture is not None:capture=(*capture,_depth_snapshot_hash(symbol,snap))
             sizing = size_for_time(c, decision)
             if sizing is None:
                 return failed("JIT_FINAL_RECHECK_FAILED", decision, snap=snap)
             row.update(status="READY", reason=None, after=self._timing(ts, rcv, decision))
-            if tape_note is not None:tape_note.update(status="VALID_AT_T1",decision_ms=decision)
+            if tape_note is not None:tape_note.update(status="NO_QUALIFYING_RECENT_DEALS_AT_T1" if sparse is not None else "VALID_AT_T1",decision_ms=decision)
             return Result(snap, nominal, decision, vid, row, sizing, verdict,capture)
         except Exception as exc:
             # A shared transport exposes HTTP 429 as status/code or its own
@@ -583,13 +677,13 @@ class Cycle:
         actual=max(actual,final_wall)
         proof['checked_ms']=actual
         result.row["after"]=self._timing(ts,rcv,actual)
-        tape_proof=_bound_trade_capture(c,result,actual)
+        tape_proof=self.bound_sparse(c,result,actual) if type(result.trade_capture) is absence.Bound else _bound_trade_capture(c,result,actual)
         if (tape_proof is not None and (result.trade_capture is None or self._deals_allowed(c,result.nominal_ms,actual))
                 and alt_pair is not None and ordinary.variant_id(c) == result.variant and type(actual) is int
                 and 0 < ts <= rcv <= result.decision_ms <= actual
                 and result.nominal_ms <= rcv and actual//60000 == result.decision_ms//60000
                 and snap.get("depth_layout") == micro.REST_DEPTH_LAYOUT
-                and _fresh_quote(c, snap, actual) and self._valid_trade(snap, actual)
+                and _fresh_quote(c, snap, actual) and self.result_tape_valid(c,result,actual)
                 and c.get("sizing") is result.sizing):
             proof.update(alt_pair)
             if tape_proof:proof["trade_refresh"]=tape_proof
@@ -623,29 +717,52 @@ class Cycle:
         checked=witness.get("checked_ms")
         ts=witness.get("source_ts")
         tape=witness.get("trade_refresh") or {}
-        tape_source=tape.get("source_ts")
+        sparse=type(result.trade_capture) is absence.Bound
+        if sparse:
+            expected=self.bound_sparse(c,result,checked)
+            raw=result.trade_capture.raw
+            tape_source=tape.get("raw_recent_excluded_source_ts")
+            # Re-sample the final wall AFTER receipt/digest verification.
+            wall=time.time_ns()//1000000
+            if (expected is None or tape!=expected or type(actual) is not int
+                    or wall<actual or (minimum_wall is not None and wall<minimum_wall)):
+                reason=ordinary.UNKNOWN
+            else:actual=wall
+            expected_source,expected_receive,expected_digest=raw.raw_source,raw.received,raw.raw_sha256
+            got_digest=tape.get("raw_response_sha256")
+        else:
+            tape_source=tape.get("source_ts")
+            expected_source=result.trade_capture[1] if result.trade_capture is not None else None
+            expected_receive=result.trade_capture[2] if result.trade_capture is not None else None
+            expected_digest=result.trade_capture[-2] if result.trade_capture is not None else None
+            got_digest=tape.get("snapshot_sha256")
         known=c.get("signal_known_ts")
         snap=result.snapshot
-        if not (result.trade_capture is not None and witness.get("status")=="PASS"
+        if reason is not None or not (result.trade_capture is not None and witness.get("status")=="PASS"
                 and all(type(x) is int for x in (actual,checked,ts,tape_source,known))
                 and 0<ts<=checked<=actual and 0<tape_source<=checked
                 and (minimum_wall is None or type(minimum_wall) is int and minimum_wall<=actual)
                 and actual//60000==checked//60000==result.decision_ms//60000
-                and tape_source==result.trade_capture[1] and tape.get("receive_ts")==result.trade_capture[2]
-                and tape.get("snapshot_sha256")==result.trade_capture[-2]):
+                and tape_source==expected_source and tape.get("receive_ts")==expected_receive
+                and got_digest==expected_digest):
             reason=ordinary.UNKNOWN
         elif not self._deals_allowed(c,result.nominal_ms,actual):reason="JIT_DEALS_SCOPE_EXPIRED"
         elif actual-ts>self.authorized_age_limit(c,result,actual):reason=ordinary.STALE
         elif actual-tape_source>micro.MAX_AGE_MS:reason="JIT_TRADE_FLOW_STALE"
         elif (not 0<=actual-known<trigger_age_limit(c.get("trigger_tf"))
               or c.get("quote_valid") is not True or not _fresh_quote(c,snap,actual)
-              or not self._valid_trade(snap,actual)
+              or not self.result_tape_valid(c,result,actual)
               or gate.freshness_enabled() and not gate.freshness(c,actual)["ok"]):
             reason=ordinary.UNKNOWN
+        if reason is None and sparse:
+            limit=self.authorized_age_limit(c,result,actual)
+            actual,reason=self.last_sparse_wall(c,result,actual,ts,limit,known,
+                fallback_quote=c.get("quote_ts") if result.row.get("requote") else None)
         status="PASS" if reason is None else ("STALE" if reason==ordinary.STALE else "UNKNOWN")
         result.row["trade_refresh"].update(final_status=status,creation_checked_ms=actual,
             creation_depth_age_ms=actual-ts if type(actual) is int and type(ts) is int else None,
-            creation_tape_age_ms=actual-tape_source if type(actual) is int and type(tape_source) is int else None)
+            **{("creation_raw_recent_excluded_age_ms" if sparse else "creation_tape_age_ms"):
+               actual-tape_source if type(actual) is int and type(tape_source) is int else None})
         result.row.update(status=status,reason=reason,after=self._timing(ts,witness.get("receive_ts"),actual))
         if reason is not None:witness.update(status=status,reason=reason)
         return reason
@@ -668,5 +785,9 @@ class Cycle:
             out.update(jit_deals_attempts=len(tapes),
                        jit_depth_fetch_calls=sum(r.get("depth_fetch_attempted") is True for r in self._rows),
                        jit_deals_valid_at_t1=sum(t["status"]=="VALID_AT_T1" for t in tapes),
-                       jit_deals_final_pass=sum(t.get("final_status")=="PASS" for t in tapes))
+                       jit_deals_final_pass=sum(t.get("final_status")=="PASS" and t.get("sparse_reason")!=absence.REASON for t in tapes))
+            if self._sparse_scope is not None:
+                out.update(limit_sparse_tape_enabled=True,
+                    jit_no_qualifying_recent_deals=sum(t.get("sparse_reason")==absence.REASON for t in tapes),
+                    jit_no_qualifying_limit_final_pass=sum(t.get("sparse_reason")==absence.REASON and t.get("final_status")=="PASS" for t in tapes))
         return out

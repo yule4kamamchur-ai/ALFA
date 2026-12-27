@@ -6,6 +6,7 @@ import time
 
 import alfa_jit_depth_refresh as jit
 import alfa_depth_fallback as fallback
+import alfa_limit_tape_absence as absence
 import alfa_primary_liquidation as liquidation
 from mexc_geometry import directional_round
 from mexc_opportunity import cost_r
@@ -126,6 +127,7 @@ def recover(cycle, result, pick, book, old, budget):
                 and 0<=now-pick['signal_known_ts']<jit.trigger_age_limit(pick.get('trigger_tf'))
                 and scope.get('nominal_ms')==nominal and wire.can_request()):
             return False
+        if sparse is not None and cycle.sparse_raw(pick,now,snap) is not sparse:return False
         if getattr(cycle,'_two_phase',False) and not cycle._deals_allowed(pick,nominal,now):
             return False
         if pilot.coexistence_active():
@@ -140,18 +142,28 @@ def recover(cycle, result, pick, book, old, budget):
         _require(fallback_requested or (snap['best_bid'],snap['best_ask'])!=(pick['bid'],pick['ask']),'UNCHANGED')
         note=row.get('trade_refresh')
         capture=None
+        sparse=None
         if note:
             start,deals=wire.raw[jit.DEALS_URL+symbol+'?limit=100']
-            tape=jit._parse_jit_tape(deals,note['receive_ts'],{})
-            capture=jit._trade_capture(symbol,tape,note['request_ms'])
-            _require(capture[-1]==note['snapshot_sha256'],'TAPE')
-            capture=(*capture,jit._depth_snapshot_hash(symbol,snap))
+            parser={}
+            tape=jit._parse_jit_tape(deals,note['receive_ts'],parser)
+            if note.get('sparse_reason')==absence.REASON:
+                sparse=cycle.replay_sparse(pick,deals,tape,parser,cycle.clock())
+                _require(sparse is not None and note.get('raw_response_sha256')==sparse.raw_sha256,'TAPE')
+                capture=absence.Bound(sparse,jit._depth_snapshot_hash(symbol,snap))
+            else:
+                capture=jit._trade_capture(symbol,tape,note['request_ms'])
+                _require(capture[-1]==note['snapshot_sha256'],'TAPE')
+                capture=(*capture,jit._depth_snapshot_hash(symbol,snap))
         else:
             tape=old
         snap.update({k:tape.get(k) for k in jit.TRADE_FIELDS})
         deadline=start+jit.TIMEOUT_SECONDS
         remaining=deadline-time.monotonic()
-        _require(remaining>0 and allowed() and cycle._valid_trade(snap,cycle.clock()),'EXPIRED')
+        def tape_valid(c,actual):
+            if sparse is None:return cycle._valid_trade(snap,actual)
+            return cycle.sparse_raw(pick,actual,snap) is sparse and absence.resting(c,snap)
+        _require(remaining>0 and allowed() and tape_valid(pick,cycle.clock()),'EXPIRED')
         if fallback_requested:row["fallback_recheck_attempted"]=True
         row["pr150_ticker_fetch_attempted"]=True
         payload=wire.session.fetch_jit_scoped(TICKERS,timeout=remaining,deadline=deadline,authorize=allowed)
@@ -162,8 +174,9 @@ def recover(cycle, result, pick, book, old, budget):
         _require(jit._successful_response(payload) and type(payload.get('data')) is list,'TICKER')
         rows=[x for x in payload['data'] if type(x) is dict and x.get('symbol')==symbol]
         _require(len(rows)==1 and result.decision_ms<=decision and allowed()
-                 and 0<=decision-snap['depth_ts']<= (fallback.candidate_cap(pick) if cycle._depth_fallback and (fallback_requested or cycle.needs_fallback(pick,decision-snap['depth_ts'])) else 2000) and cycle._valid_trade(snap,decision),'CLOCK')
+                 and 0<=decision-snap['depth_ts']<= (fallback.candidate_cap(pick) if cycle._depth_fallback and (fallback_requested or cycle.needs_fallback(pick,decision-snap['depth_ts'])) else 2000) and tape_valid(pick,decision),'CLOCK')
         candidate=_geometry(pick,snap,rows[0],decision)
+        if sparse is not None:_require(tape_valid(candidate,decision) and sparse.valid_at(candidate,decision),'TAPE')
         adaptive=pilot.marked(pick)
         if adaptive:
             # Require the same completed-bar signal to regenerate on the new spread.
@@ -209,7 +222,7 @@ def recover(cycle, result, pick, book, old, budget):
         if callable(phase2_record):phase2_record(pick,snap,verdict,decision)
         if note:
             note.pop('outcome',None)
-            note.update(status='VALID_AT_T1',decision_ms=decision)
+            note.update(status='NO_QUALIFYING_RECENT_DEALS_AT_T1' if sparse is not None else 'VALID_AT_T1',decision_ms=decision)
         return jit.Result(snap,nominal,decision,vid,row,z,verdict,capture,fallback_receipt)
     except Exception as exc:
         if cycle._depth_fallback and (getattr(exc,"code",None) in (429,"429")
