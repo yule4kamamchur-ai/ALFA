@@ -18,13 +18,20 @@ def _frozen(row):
                                       'v171_entry','v1686_zone','order_type','signal_event_key'))
 
 
-def _update(series, row, now):
+def unreliable(row):
+    return (bool(row.get('data_gap')) or row.get('quality') == 'DATA_GAP'
+            or row.get('lifecycle_quality') == 'DATA_GAP'
+            or row.get('analysis_fresh', True) is not True
+            or row.get('trend_tick_valid', True) is not True)
+
+
+def _update(series, row, now, field, step):
     seen = set()
-    for b in row.get('chart_candles_1m') or []:
+    for b in row.get(field) or []:
         t = b['t']
         if type(t) is not int:
             raise ValueError('Malformed M1 timestamp')
-        if (t+60)*1000 > now or b.get('received_ms', now) > now:
+        if (t+step)*1000 > now or b.get('received_ms', now) > now:
             continue
         if t in seen or b.get('symbol',row['symbol']) != row['symbol']:
             series[t] = None
@@ -43,7 +50,7 @@ def report(snapshots, evidence=()):
         snapshots = [snapshots]
     if not snapshots:
         raise ValueError('Need snapshot data')
-    initial, m1, first, blocked = {}, {}, {}, set()
+    initial, history, first, blocked = {}, {}, {}, set()
     now, observations = 0, []
     for snapshot in snapshots:
         t = snapshot['updated_ts']
@@ -61,15 +68,18 @@ def report(snapshots, evidence=()):
             p = initial.setdefault(key, row)
             if _frozen(p) != _frozen(row):
                 blocked.add(key)
-            series = m1.setdefault(key, {})
-            _update(series, row, now)
+            series = history.setdefault(key, {60:{}, 300:{}, 900:{}})
+            for field, step in (('chart_candles_1m',60), ('candles_5m',300), ('candles_15m',900)):
+                _update(series[step], row, now, field, step)
+            bars = {step:[b for b in group.values() if b is not None]
+                    for step, group in series.items()}
             obs = dict(key=list(key), asof_ms=now, revision=snapshot.get('revision'))
-            if key in blocked:
-                obs.update(thesis=dict(state='DATA_UNKNOWN',reason='ENTRY_CHANGED'),
+            if key in blocked or unreliable(row):
+                obs.update(thesis=dict(state='DATA_UNKNOWN',reason='ENTRY_CHANGED' if key in blocked else 'DATA_GAP'),
                            clock=dict(status='DATA_UNKNOWN',review=False))
             else:
-                obs.update(thesis=thesis(p,row.get('candles_5m'),row.get('candles_15m'),now),
-                           clock=clock(p,[b for b in series.values() if b is not None],now))
+                obs.update(thesis=thesis(p,bars[300],bars[900],now),
+                           clock=clock(p,bars[60],now))
             obs['review'] = review(obs)
             observations.append(obs)
             if obs['review'] in ('STRUCTURAL_REVIEW','STALLED_REVIEW'):

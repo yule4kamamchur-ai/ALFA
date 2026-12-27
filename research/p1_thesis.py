@@ -2,7 +2,7 @@
 
 Inputs must come from one symbol and a frozen entry record. Known timestamps
 are bar-close boundaries. asof_ms is the observation time, never backdate an
-action to a bar boundary. This diagnostic is local to the latest two M15 bars.
+action to a bar boundary. Carry confirmed breaks until a closed M5 reclaims the frozen level.
 """
 from math import isfinite
 
@@ -69,7 +69,7 @@ def _closed(rows, step, start, end, symbol, asof):
     return data
 
 
-def thesis(position, bars5, bars15, asof_ms):
+def thesis(position, bars5, bars15, asof_ms, *, checkpoint=None, recent=False):
     """Native candle {t: open seconds, o, h, l, c}. Evaluate closed, post-fill bars."""
     evidence = {}
     def result(state, reason):
@@ -88,7 +88,23 @@ def thesis(position, bars5, bars15, asof_ms):
         level, known, source = _origin(p, placed)
         evidence.update(origin=level, origin_known_ms=known, source=source)
         end15, end5 = asof_ms//M15*M15, asof_ms//M5*M5
-        start = max(end15-2*M15, (opened+M15-1)//M15*M15)
+        start = (opened+M15-1)//M15*M15
+        # Late attachment is allowed for structural display only.
+        cursor = None
+        breach = failed = None
+        if recent:
+            limit = end15-2*M15
+            if checkpoint:
+                cursor = checkpoint['m5_known_ms']
+                breach, failed = checkpoint['break_ms'], checkpoint['failed_reclaim_ms']
+                _check(_time(cursor) and cursor % M5 == 0 and start <= cursor <= end5
+                       and level == checkpoint['origin'], 'BAD_CURSOR')
+                _check(breach is None or (_time(breach) and start < breach <= cursor
+                       and breach % M15 == 0), 'BAD_BREAK')
+                _check(failed is None or (_time(failed) and breach is not None
+                       and breach < failed <= cursor and failed % M5 == 0), 'BAD_RETEST')
+                limit = min(limit, cursor//M15*M15)
+            start = max(start,limit)
         _check(start < end15, 'AWAIT_FULL_POST_FILL_M15')
         five = _closed(bars5, M5, start, end5, p['symbol'], asof_ms)
         fifteen = _closed(bars15, M15, start, end15, p['symbol'], asof_ms)
@@ -97,7 +113,7 @@ def thesis(position, bars5, bars15, asof_ms):
             _check(abs(b['c']-five[t+M15-M5]['c']) < tick*1e-6, 'CONFLICTING_CLOSE')
         evidence.update(m5_known_ms=end5, m15_known_ms=end15, from_ms=start,
                         break_ms=None, failed_reclaim_ms=None)
-        breach, failed, recovered = None, None, None
+        recovered = None
         close, prior = None, None
         wick = False
         # One tick through on M15 is a warning. Only a subsequent independent
@@ -107,6 +123,8 @@ def thesis(position, bars5, bars15, asof_ms):
             prior, close = close, side*(b['c']-level)/tick
             wick = side*(b['l' if side == 1 else 'h']-level) < 0
             beyond = close <= -1+1e-8
+            if cursor is not None and t < cursor:
+                continue
             if close >= 0:
                 if breach is not None:
                     recovered = t+M5
@@ -117,13 +135,13 @@ def thesis(position, bars5, bars15, asof_ms):
             if (t+M5) % M15 == 0 and beyond and breach is None:
                 breach = t+M5
         evidence.update(break_ms=breach, failed_reclaim_ms=failed, close_ticks=close)
-        if failed and beyond:
+        if failed is not None:
             return result('INVALIDATED', 'M15_BREAK_THEN_FAILED_M5_RECLAIM')
         if breach is not None:
             return result('AT_RISK', 'M15_BREAK_UNCONFIRMED')
         if close < 0:
             return result('WEAKENING', 'M5_BELOW_SIGNED_ORIGIN')
-        if recovered or wick or prior < 0:
+        if recovered == end5 or wick or prior < 0:
             return result('NORMAL_PULLBACK', 'ORIGIN_RECLAIMED')
         if close < prior:
             return result('NORMAL_PULLBACK', 'ORIGIN_INTACT')

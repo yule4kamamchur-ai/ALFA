@@ -1,4 +1,22 @@
-# P1. Offline position management Shadow
+# P1 PAPER advisory and offline position replay
+
+The guarded two-phase PAPER cycle attaches p1_advisory after native decisions
+and ledger validation. Only the read-only dashboard uses it. No order, alert
+delivery, account change, extra market request or auto exit. A rollback removes
+the _display_p1 call. The client rejects absent, stale and mismatched records.
+
+A closed M15 breach by a tick plus a later failed M5 retest means a recommended
+exit. Hold that assessment until a closed M5 reclaims the original level.
+Weakness and volatility stalls can only prompt attention. Check the most recent
+two M15 periods, subsequent M5, corresponding closed M1 and any interval since
+the preceding checkpoint. A gap or conflict suppresses the assessment.
+For an existing position beyond the 100-minute display history, show structure
+alone with a missing clock label. Never backfill or estimate a partial clock.
+Public checkpoints use only fields derived from the existing public snapshot.
+Keep original trade identity, break times and rolling volatility statistics
+across cycles. No offline shortlist, outcome or order book goes to the UI.
+
+## Offline commands
 
 Baseline: ALFA 4ad02599f23eb3aa4773a3f555b538e91d494042. Independent of P0.
 Run in a separate checkout using Python 3.12. No additional packages required.
@@ -25,7 +43,7 @@ Each position is keyed by symbol, signal_id and actual opened_ts. First seen
 entry evidence must be frozen at inception. Changed anchors disable evaluation.
 
 - Thesis uses the distal zone edge, reclaimed level, explicit origin, or known
-  H1 anchor as applicable. Inspect the two most recent complete post-entry M15
+  H1 anchor as applicable. During offline replay inspect all complete post-entry M15
   bars and subsequent M5 bars. A close one tick through on M15 is a warning.
   A later failed retest on M5 can confirm a break. A recovery clears the break.
   Missing data or no reliable entry anchor yields DATA_UNKNOWN.
@@ -80,3 +98,14 @@ No automatic promotion. Pre-register chronological cohorts, reserve untouched
 later data, purge outcomes not known by each split, stress costs, and resample
 by time blocks. Report coverage, foregone gains, avoided losses and changes in
 net USDT and margin efficiency. An isolated trajectory cannot establish alpha.
+
+
+## Audited shortlist
+
+For ranked attribution supply evidence.shortlist as in test_p1_attribution.py.
+The upstream reviewer attests completeness and native ranking at decision time.
+Only candidates blocked solely by margin or slot and eligible after release
+can be selected. Recheck identity, timing, funding and all native limits.
+Separate summary.exit_only from summary.ranked_switch. A legacy candidate
+without the complete decision shortlist never contributes to ranked totals.
+These outcomes are retrospective and cannot cause an exit.

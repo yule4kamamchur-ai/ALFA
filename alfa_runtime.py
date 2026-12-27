@@ -232,6 +232,20 @@ def _market_session():
     return MarketSession(_market_url, _REQUEST_LOCK, lambda: _next_request, set_next)
 
 
+def _display_p1(state, previous, two_phase):
+    """Best effort after ledger validation. Only the guarded Atlas PAPER path."""
+    if two_phase is not True:
+        return
+    try:
+        from research.p1_advisory import build
+        payload = build(state, previous)
+        if len(json.dumps(payload, allow_nan=False)) <= 65536:
+            state['p1_advisory'] = payload
+    except Exception:
+        # Missing advice must never stop a scan or leave a previous warning.
+        state.pop('p1_advisory', None)
+
+
 def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_public_market,
             keep_alive=False, jit_depth=False, opposing_zone=False, trade_flow_diagnostics=False, jit_deals_refresh=False, two_phase=False, depth_fallback=False) -> dict:
     # Strict Python boolean opt-in, no new environment switch or workflow
@@ -362,6 +376,7 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
                 elif os.getenv('ALFA_NATIVE_DNA_AB_SOURCE_CAPTURE')=='true':
                     state['native_dna_ab_replay']={'version':'ALFA_NATIVE_DNA_AB_JOURNAL_V1','status':'HOLD_STAGE_ERROR','paired_complete':0,'pair_report_threshold':30}
             state['alfa_runtime'] = identity
+            _display_p1(state, previous_state, two_phase)
             # Optional typed V2 ordinary proof, bound by the existing state
             # blob and sole public V1 persist receipt. No new I/O to markets;
             # already-loaded verified native memory, flat invariant only.
