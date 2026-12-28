@@ -1717,7 +1717,7 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=N
     return record
 
 
-def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,final_rejections=None,*,primary_depth_required=False,primary_depth_snapshots=None,primary_depth_refresh=None,alpha_context=None):
+def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,final_rejections=None,*,primary_depth_required=False,primary_depth_snapshots=None,primary_depth_refresh=None,alpha_context=None,rank_context=None):
     if entry_quiet_hours(now):return []
     selected=[];depth_ordinal=0
     phase2=primary_depth_refresh is not None and getattr(primary_depth_refresh,'_two_phase',False) is True
@@ -1737,6 +1737,72 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
         import atlas_alpha_rank
         if atlas_alpha_rank.enabled():
             queue=atlas_alpha_rank.order(queue,*alpha_context)
+    # Optional ranking never changes the candidate set or native checks.
+    rank_switches=(False,False,False);rank_observations={};rankmod=None;rank_competing=set()
+    if phase2 and primary_depth_required and rank_context is not None and alpha_context is not None and _primary_budget_enabled():
+        import alfa_rank_modifiers as rankmod
+        from atlas_intraday import _SCOPE as native_scope, phase_two_authorized
+        scope=native_scope.get()
+        if (scope is not None and scope.get('book') is book and scope.get('nominal_ms')==now
+                and getattr(primary_depth_refresh,'_phase2_authority',None) is phase_two_authorized):
+            rank_switches=rankmod.flags()
+        if any(rank_switches):
+            import atlas_alpha_rank
+            by_symbol,flow_by_symbol=rank_context
+            initial_cap=budget(book)
+            free_now=risk_slots(book,now,initial_cap)['free_slots']
+            possible=[i for i,c in enumerate(queue) if not book.get(slot(c['symbol'])+'_active')]
+            # Do no additional gate evaluation if no potential competition.
+            if len(possible)>free_now or len({queue[i]['symbol'] for i in possible})<len(possible):
+                valid=[];seen_variants=set()
+                for i in possible:
+                    c=queue[i]
+                    try:
+                        identity=tuple(c.get(k) for k in ('symbol','side','signal_event_key','order_type','entry','stop','tp'))
+                        # Same causal preconditions as the native first
+                        # GET. These are rank eligibility only, never a new gate.
+                        from alfa_jit_depth_refresh import _fresh_quote
+                        known=c.get('signal_known_ts')
+                        if (identity in seen_variants or clean_profile.final_reason(c) or _phase2_cooling(book,c,now)
+                                or not phase_two_authorized(c,now,now) or not primary_depth_refresh.confirmed(c)
+                                or not alt_horizon.jit_eligible(c,now) or snapshot(c)
+                                or type(known) is not int or not 0<=now-known<sc.trigger_age_limit(c.get('trigger_tf'))
+                                or c.get('quote_valid') is not True
+                                or not _fresh_quote(c,{'best_bid':c.get('bid'),'best_ask':c.get('ask')},now)
+                                or not gate.check(c,{},book,now,defer_flow=True)['ok']):
+                            continue
+                        staged=deepcopy(c)
+                        trial=dict(book)
+                        for key in ('cat_a_counts','cat_a_cycle','cat_a_rejections'):
+                            if key in book:trial[key]=deepcopy(book[key])
+                        actual=size(staged,trial,initial_cap,primary_final=True)
+                        if actual is None:continue
+                        staged['sizing']=actual
+                        passed,_=_cat_a_admit_check(trial,staged,now,diag=deepcopy({c['symbol']:diag.get(c['symbol'],{})}))
+                        if not passed or _primary_final_floor_reason(staged,actual.get('v168_net_tp_usd')):continue
+                        valid.append(i);seen_variants.add(identity)
+                    except Exception:
+                        # A scoring/preflight error is neutral, not a gate.
+                        continue
+                if len(valid)>=2 and free_now>0:
+                    original=list(queue)
+                    try:
+                        symbol_rows={r['symbol']:r for r in alpha_context[0] if isinstance(r,dict) and isinstance(r.get('symbol'),str)}
+                        for i in valid:
+                            c=queue[i];rank_observations[id(c)]=rankmod.observe(c,by_symbol.get(c['symbol'],()),{**flow_by_symbol.get(c['symbol'],{}),'symbol':c['symbol']},now,rank_switches)
+                        points=[atlas_alpha_rank._score(c,symbol_rows.get(c['symbol'],{}),i+1)['rank_score']
+                                if atlas_alpha_rank.enabled() else -float(i) for i,c in enumerate(queue)]
+                        symbols={queue[i]['symbol'] for i in valid}
+                        rank_competing={id(queue[i]) for i in valid
+                            if len(symbols)>free_now or sum(queue[j]['symbol']==queue[i]['symbol'] for j in valid)>1}
+                        original=list(queue)
+                        queue=rankmod.order(queue,valid,free_now,rank_observations,points)
+                        alpha_context[1]['clean_rank_only']={'version':rankmod.VERSION,'eligible':len(valid),'free_slots':free_now,
+                            'reordered':any(x is not y for x,y in zip(original,queue)),
+                            'weights':{'sweep':.6,'delta':.6,'context':3.},'mode':'RANK_ONLY'}
+                    except Exception:
+                        queue=original
+                        rank_observations.clear();rank_competing.clear()
     for pick in queue:
         if clean_profile.enabled() and _primary_budget_enabled():
             why=clean_profile.final_reason(pick)
@@ -1816,11 +1882,27 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
                     return z
             old_reasons=len(_observed_rejection_codes(pick))
             candidate_v2.recheck(pick)
-            with pending_priority.diagnostics_scope(_primary_budget_enabled()):
+            from contextlib import nullcontext
+            rank_scope=nullcontext()
+            if rankmod is not None and any(rank_switches):
+                try:
+                    by_symbol,flow_by_symbol=rank_context
+                    series=by_symbol.get(pick['symbol'],());tape={**flow_by_symbol.get(pick['symbol'],{}),'symbol':pick['symbol']}
+                    observation=rank_observations.get(id(pick))
+                    if observation is None:observation=rankmod.observe(pick,series,tape,now,rank_switches)
+                    observation=dict(observation,rank_competition_eligible=id(pick) in rank_competing,
+                                     rank_bonus_points=rankmod.bonus(observation) if id(pick) in rank_competing else 0.)
+                    rank_scope=rankmod.admission(pick,series,tape,now,rank_switches,observation)
+                except Exception:
+                    rank_scope=rankmod.admission(pick,(),{},now,rank_switches,
+                                                 rankmod.unknown_observation(now,rank_switches))
+            with rank_scope as rank_holder,pending_priority.diagnostics_scope(_primary_budget_enabled()):
                 sc._advance_single_slot(k,sc._slot_group(pick['cluster']),{'instruments':[pick]},book,now_ms=now,budget=cap,
                     **({'primary_depth_required':True,'primary_depth_snapshot':snapshot(pick)} if primary_depth_required else {}),
                     **({'primary_depth_refresh':primary_depth_refresh,'primary_depth_resizer':resize_for_jit}
                        if primary_depth_required and primary_depth_refresh is not None else {}))
+                if rankmod is not None and rank_holder is not None:
+                    rankmod.finalize(book.get(k+'_active'),rank_holder)
             record_depth(pick)
             if not book.get(k+'_active'):
                 new=_observed_rejection_codes(pick)[old_reasons:]
@@ -2388,10 +2470,15 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     final_rejections={} if private_policy is None else None
     native_depth_required=private_policy is None and _primary_budget_enabled()
     alpha_report={}
+    rank_args={}
+    if phase2 and native_depth_required:
+        import alfa_rank_modifiers
+        if any(alfa_rank_modifiers.flags()):
+            rank_args['rank_context']=({sym:tuple(row[2:]) for sym,row in data.items()},flow_snaps)
     selected=admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable,final_rejections,
         **({'alpha_context':(state['instruments'],alpha_report)} if phase2 and native_depth_required else {}),
         **({'primary_depth_required':True,'primary_depth_snapshots':flow_snaps} if native_depth_required else {}),
-        **({'primary_depth_refresh':jit_cycle} if native_depth_required and jit_cycle is not None else {}))
+        **({'primary_depth_refresh':jit_cycle} if native_depth_required and jit_cycle is not None else {}),**rank_args)
     if phase2:jit_cycle.finish_phase2(book)
     if adaptive_plan is not None:
         try:
@@ -2454,7 +2541,8 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     for a in active:
         if a.get('phase')!='PENDING_LIMIT':update_reversal_risk(a,state.get('btc_macro'),now,inst=next((x for x in (state.get('instruments') or []) if x.get('symbol')==a.get('symbol')),None))
         diag.setdefault(a['symbol'],{}).update(disposition='PENDING_LIMIT' if a['phase']=='PENDING_LIMIT' else 'IN_TRADE',route=a.get('v167_route'),expected=a.get('v167_expected'))
-    summary=dict(mode='PAPER_SEPARATE_ACCOUNT',started_ts=book['started_ts'],asof_ts=now,cycles=book['cycles'],initial_deposit=starting_balance(book),balance_usdt=bal,equity_usdt=eq,realised_usdt=net,policy_realised_usdt=net-float(book.get(CAPITAL_KEY,{}).get('pre_upgrade_realised_usdt',0.)),capital_migration=dict(book.get(CAPITAL_KEY,{})),trades=n,wins=wins,wr_pct=100*wins/n if n else None,pf=gp/gl if gl else None,scan_mdd_usdt=book['mdd'],reserved_usdt=used,risk_budget_usdt=cap['risk_usd'],risk_policy='V168_TWO_RISK_SLOTS',max_positions=MAX_POSITIONS,max_unprotected=MAX_UNPROTECTED,position_margin_usdt=position_margin_limit(),max_trade_risk_usdt=TRADE_RISK,portfolio_risk_usdt=PORTFOLIO_RISK,**slots,free_margin_usdt=max(0.,cap['deposit_usdt']-margin),reserved_notional_usdt=nom,margin_used_usdt=margin,notional_cap_usdt=cap['notional_usd'],over_cap=slots['unprotected_count']>MAX_UNPROTECTED or len(active)>MAX_POSITIONS or used>cap['risk_usd']+1e-6 or nom>cap['notional_usd']+1e-6 or margin>cap['deposit_usdt']+1e-6,open_count=len(active),open_positions=[{**passive_gates.copy_tag(a),**tape_absence.copy_tag(a),**{k:a.get(k) for k in ('symbol','side','entry','stop','tp','phase','pnl_usd','v167_route','v167_expected','v168_tp_band','v168_barrier_count','v171_runner','v171_asset_class','v171_entry','v171_locked','v177_two_step_limit','v177_limit_stage','v177_distal_entry','v177_prox_entry','v177_prox_risk','v177_repriced_ts','v177_reversal_risk','v177_reversal_risk_ts')},'planned_loss_usd':exposure(a,now)[0],'locked_profit_usd':locked_profit(a,now),'net_tp_usd':a['sizing']['v168_net_tp_usd']} for a in active],recent_closed=sorted(hist,key=lambda h:h['closed_ts'],reverse=True)[:3],weekly_closed_usdt=sum(h['net_usd'] for h in hist if h['closed_ts']>=cut) if covered else None,weekly_full=covered and book['started_ts']<=cut,v168=diag,shadow_open=len(book.get('v168_probes',{})),shadow_closed=len(book.get('v168_probe_history',[])),allow_new=allow_new and not entry_quiet,quiet_hours_active=quiet_hours,quiet_hours_window=f'{_q_start:02d}:00-{_q_end:02d}:00 Europe/Kyiv',admissions=book.get('admissions',0),extra_spread_bps=4)
+    from alfa_rank_modifiers import copy_receipt as rank_receipt
+    summary=dict(mode='PAPER_SEPARATE_ACCOUNT',started_ts=book['started_ts'],asof_ts=now,cycles=book['cycles'],initial_deposit=starting_balance(book),balance_usdt=bal,equity_usdt=eq,realised_usdt=net,policy_realised_usdt=net-float(book.get(CAPITAL_KEY,{}).get('pre_upgrade_realised_usdt',0.)),capital_migration=dict(book.get(CAPITAL_KEY,{})),trades=n,wins=wins,wr_pct=100*wins/n if n else None,pf=gp/gl if gl else None,scan_mdd_usdt=book['mdd'],reserved_usdt=used,risk_budget_usdt=cap['risk_usd'],risk_policy='V168_TWO_RISK_SLOTS',max_positions=MAX_POSITIONS,max_unprotected=MAX_UNPROTECTED,position_margin_usdt=position_margin_limit(),max_trade_risk_usdt=TRADE_RISK,portfolio_risk_usdt=PORTFOLIO_RISK,**slots,free_margin_usdt=max(0.,cap['deposit_usdt']-margin),reserved_notional_usdt=nom,margin_used_usdt=margin,notional_cap_usdt=cap['notional_usd'],over_cap=slots['unprotected_count']>MAX_UNPROTECTED or len(active)>MAX_POSITIONS or used>cap['risk_usd']+1e-6 or nom>cap['notional_usd']+1e-6 or margin>cap['deposit_usdt']+1e-6,open_count=len(active),open_positions=[{**rank_receipt(a),**passive_gates.copy_tag(a),**tape_absence.copy_tag(a),**{k:a.get(k) for k in ('symbol','side','entry','stop','tp','phase','pnl_usd','v167_route','v167_expected','v168_tp_band','v168_barrier_count','v171_runner','v171_asset_class','v171_entry','v171_locked','v177_two_step_limit','v177_limit_stage','v177_distal_entry','v177_prox_entry','v177_prox_risk','v177_repriced_ts','v177_reversal_risk','v177_reversal_risk_ts')},'planned_loss_usd':exposure(a,now)[0],'locked_profit_usd':locked_profit(a,now),'net_tp_usd':a['sizing']['v168_net_tp_usd']} for a in active],recent_closed=sorted(hist,key=lambda h:h['closed_ts'],reverse=True)[:3],weekly_closed_usdt=sum(h['net_usd'] for h in hist if h['closed_ts']>=cut) if covered else None,weekly_full=covered and book['started_ts']<=cut,v168=diag,shadow_open=len(book.get('v168_probes',{})),shadow_closed=len(book.get('v168_probe_history',[])),allow_new=allow_new and not entry_quiet,quiet_hours_active=quiet_hours,quiet_hours_window=f'{_q_start:02d}:00-{_q_end:02d}:00 Europe/Kyiv',admissions=book.get('admissions',0),extra_spread_bps=4)
     if _primary_budget_enabled():summary.update(max_leverage=PRIMARY_MAX_LEVERAGE,primary_leverage_policy=PRIMARY_LEVERAGE_POLICY)
     pilot_report['admitted']=len(selected) if pilot_active else 0
     try:
