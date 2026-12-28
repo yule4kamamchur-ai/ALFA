@@ -627,24 +627,38 @@ def protect(active,stop,peak,price,ts,tick,trends):
     from mexc_adaptive_profit_lock import trigger_r
     # Account for modeled round-trip costs and stressed funding/slippage at lock.
     f=float((active.get('sizing') or {}).get('v168_funding_reserve_rate',active.get('v168_funding_reserve_rate',.0006)));accrued=max(0.,float(active.get('funding_r',0.)))*d
-    if peak+1e-10<trigger_r(active) and not active.get('v171_locked'):
+    clean=active.get('clean_profile')=='ALFA_CLEAN_PROFILE_V1'
+    def record(tag,target):
+        if clean:
+            reasons=list(active.get('be_trigger_reasons') or [])
+            if tag not in reasons:reasons.append(tag)
+            active.update(be_trigger_reasons=reasons,be_target_net_r=target)
+    def clean_floor(level,target):
+        cost=cost_r(active,level,partial=False)*d+.0004*max(e,level)+f*e+accrued
+        return math.isfinite(cost) and s*(level-e)-cost>=target*d-1e-10
+    def arm_be():
         if peak+1e-10<1.0:return stop
         be_lock=e
         for _ in range(4):
             cost=cost_r(active,be_lock,partial=False)*d+.0004*max(e,be_lock)+f*e+accrued
             be_lock=e+s*cost
         be_lock=directional_round(be_lock,tick,s)
-        if be_lock<=0 or s*(price-be_lock)<tick*.5:return stop
+        if be_lock<=0 or s*(price-be_lock)<tick*.5 or (clean and not clean_floor(be_lock,0.)):return stop
         if s*(be_lock-stop)>tick*.5:
             active.update(be_armed=True,stop_effective_ts=ts,trail_reason='V171_BE_1R',action_alert={'code':POLICY,'level':'success','ts':ts,'title_ua':f'Б/У +1.0R: SL {be_lock}','detail_ua':'Ціна досягла +1.0R; стоп перенесено в чистий беззбиток із запасом на комісію та funding.'})
+            record('V171_BE_1R',0.)
             return be_lock
         return stop
+    if peak+1e-10<trigger_r(active) and not active.get('v171_locked'):return arm_be()
     lock=e+s*.4*d
     for _ in range(4):
         cost=cost_r(active,lock,partial=False)*d+.0004*max(e,lock)+f*e+accrued
         lock=e+s*(.4*d+cost)
     lock=directional_round(lock,tick,s)
-    if lock<=0 or s*(price-lock)<tick*.5:return stop
+    if lock<=0 or s*(price-lock)<tick*.5 or (clean and not clean_floor(lock,.4)):
+        # A wick may cross the profit-lock trigger but leave only enough room
+        # for a causally executable clean BE stop. Never skip that protection.
+        return arm_be() if clean and not active.get('v171_locked') else stop
     new=lock
     # After a substantial extension prefer the slower H1 band if aligned;
     # otherwise M15. Never loosen the protected stop.
@@ -658,6 +672,7 @@ def protect(active,stop,peak,price,ts,tick,trends):
         break
     if s*(new-stop)>tick*.5:
         active.update(v171_locked=True,be_armed=True,stop_effective_ts=ts,trail_reason='V171_PROFIT_LOCK_RUNNER',action_alert={'code':POLICY,'level':'success','ts':ts,'title_ua':f'Profit-Lock Runner: SL {new}','detail_ua':'Стоп у модельній зоні прибутку; цінової стелі TP немає. Гепи, прослизання і funding можуть змінити фактичний результат.'})
+        record('V171_PROFIT_LOCK_RUNNER',.4)
         return new
     return stop
 

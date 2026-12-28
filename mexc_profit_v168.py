@@ -10,6 +10,8 @@ import alfa_primary_alt_horizon as alt_horizon
 import mexc_universe_v1718 as universe
 import mexc_manual_v17165 as manual
 import mexc_paper_session_reset as paper_session
+import alfa_clean_profile as clean_profile
+import alfa_evaluation_epoch as evaluation_epoch
 from mexc_risk_v172 import (MAX_LEVERAGE, MIN_LEVERAGE, MAX_RISK,
     REFERENCE_MAX_RISK, REFERENCE_BALANCE, RISK_SCALE, TRADE_ALLOCATION)
 from copy import deepcopy
@@ -290,6 +292,7 @@ PRIMARY_MAX_NET_RR=5.00
 PRIMARY_LEGACY_MAX_NET_RR=2.50
 PRIMARY_MIN_GROSS_RR=2.00
 PRIMARY_FUNDED_ECONOMICS_POLICY='ALFA_PRIMARY_ACTUAL_FUNDED_V1'
+CLEAN_FUNDED_ECONOMICS_POLICY='ALFA_PRIMARY_CLEAN_TARGET_RISK_V1'
 
 def _primary_final_gross_reason(entry,stop,tp,side):
     # Exact native decimal geometry, not rounded/displayed RR or risk proxy.
@@ -460,7 +463,7 @@ def _leverage_witness_digest(witness):
     return hashlib.sha256(json.dumps(witness,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 
 
-def _leverage_witness(c,z,lev,now,f,admission,*,min_funded_risk=None):
+def _leverage_witness(c,z,lev,now,f,admission,*,min_funded_risk=None,clean=False):
     # Public contemporaneous venue/quote and original economic inputs only.
     # Preserve all data needed to replay the actual admitted tier, not just a
     # mutable "passed" assertion. Deep-copy to isolate the stored decision.
@@ -482,7 +485,7 @@ def _leverage_witness(c,z,lev,now,f,admission,*,min_funded_risk=None):
                 max_net_rr=PRIMARY_MAX_NET_RR,min_gross_rr=PRIMARY_MIN_GROSS_RR)
     if min_funded_risk is not None:
         candidate['v171_runner']=bool(c.get('v171_runner'))
-        witness.update(funded_economics_policy=PRIMARY_FUNDED_ECONOMICS_POLICY,min_funded_risk=min_funded_risk)
+        witness.update(funded_economics_policy=CLEAN_FUNDED_ECONOMICS_POLICY if clean else PRIMARY_FUNDED_ECONOMICS_POLICY,min_funded_risk=min_funded_risk)
     return witness
 
 
@@ -510,7 +513,9 @@ def _valid_primary_leverage_record(a,z):
         if set(w)==legacy_keys:legacy_rr=True
         elif (set(w)==cap_keys or funded_policy) and type(w['max_net_rr']) in (int,float) and w['max_net_rr'] in (PRIMARY_LEGACY_MAX_NET_RR,PRIMARY_MAX_NET_RR) and type(w['min_gross_rr']) in (int,float) and w['min_gross_rr']==PRIMARY_MIN_GROSS_RR:legacy_rr=False
         else:return False
-        if funded_policy and not (w['funded_economics_policy']==PRIMARY_FUNDED_ECONOMICS_POLICY and w['max_net_rr']==PRIMARY_MAX_NET_RR and type(w['min_funded_risk']) in (int,float) and w['min_funded_risk'] in (0.,dna.RISK_TARGET)):return False
+        clean_receipt=funded_policy and w.get('funded_economics_policy')==CLEAN_FUNDED_ECONOMICS_POLICY
+        if clean_receipt and (a.get('clean_profile')!=clean_profile.PROFILE or w.get('min_funded_risk')!=0.):return False
+        if funded_policy and not (w['funded_economics_policy'] in (PRIMARY_FUNDED_ECONOMICS_POLICY,CLEAN_FUNDED_ECONOMICS_POLICY) and w['max_net_rr']==PRIMARY_MAX_NET_RR and type(w['min_funded_risk']) in (int,float) and w['min_funded_risk'] in (0.,dna.RISK_TARGET)):return False
         if w['policy']!=PRIMARY_LEVERAGE_POLICY or type(w['selected_leverage']) is not int or w['selected_leverage']!=lev:return False
         if z['primary_leverage_witness_sha256']!=_leverage_witness_digest(w):return False
         now=w['verified_ts'];c=w['candidate'];qz=w['quantity'];f=w['funding_reserve_rate'];ad=w['admission']
@@ -518,7 +523,9 @@ def _valid_primary_leverage_record(a,z):
         if funded_policy:
             runner=c.get('v171_runner')
             if type(runner) is not bool or runner!=bool(a.get('v171_runner')):return False
-            if (not runner and w['min_funded_risk']!=0.) or (runner and dna.asset_class(c['symbol'])=='ALT' and w['min_funded_risk']!=dna.RISK_TARGET):return False
+            if clean_receipt:
+                if not runner:return False
+            elif (not runner and w['min_funded_risk']!=0.) or (runner and dna.asset_class(c['symbol'])=='ALT' and w['min_funded_risk']!=dna.RISK_TARGET):return False
         if set(qz)!= {'contracts','qty','contract_size','contract_step','notional','risk_usd','reserve_usd'}:return False
         # Preserve the original native geometry even after a valid trailing stop
         # or runner target move. Never substitute current mutable stop/TP.
@@ -577,7 +584,8 @@ def _valid_primary_leverage_record(a,z):
         if any(isinstance(v,bool) or not isinstance(v,(int,float)) or not math.isfinite(v) or v<0 for v in ad.values()):return False
         if not (equal(ad['available'],max(0.,ad['funded']-ad['used_margin'])) and
             equal(ad['allocation'],min(PRIMARY_ADAPTIVE_MARGIN,ad['available'])) and
-            equal(ad['risk_limit'],min(TRADE_RISK,max(0.,ad['risk_cap']-ad['used_risk']))) and
+            (equal(ad['risk_limit'],min(TRADE_RISK,max(0.,ad['risk_cap']-ad['used_risk']))) or
+             (clean_receipt and equal(ad['risk_limit'],min(clean_profile.TARGET_RISK_USD,TRADE_RISK,max(0.,ad['risk_cap']-ad['used_risk']))))) and
             ad['risk_cap']<=PORTFOLIO_RISK+1e-8 and ad['notional_cap']<=PRIMARY_MAX_LEVERAGE*ad['funded']+1e-8 and
             planned<=ad['risk_limit']+1e-8 and planned+ad['used_risk']<=ad['risk_cap']+1e-8 and
             reserved_margin<=ad['allocation']+1e-8 and reserved_margin+ad['used_margin']<=ad['funded']+1e-8 and
@@ -778,6 +786,11 @@ def _primary_native_cost_known(c):
 def size(c,book,cap=None,*,research=False,target10_override=None,target10_contract_cap=None,primary_final=False):
     # Legacy, explicit TARGET10 and isolated Shadow retain their old leverage.
     is_primary=not research and target10_override is None and _primary_budget_enabled()
+    clean=is_primary and clean_profile.enabled()
+    if clean:
+        why=clean_profile.final_reason(c)
+        if why:c['alpha_execution_reason']=why;return None
+        if c.get(PRIMARY_TARGET_ORIGIN) is None:c['alpha_execution_reason']='ALFA_PRIMARY_TARGET_IDENTITY_CHANGED';return None
     observe_final=primary_final and not research and independent_shadow.current_policy() is None and candidate_v2.enabled()
     if observe_final:candidate_v2.begin(c,book.get('_v168_asof',0))
     if not is_primary or (not primary_final and c.get(PRIMARY_TARGET_ORIGIN) is None):
@@ -802,12 +815,28 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
             candidate_v2.leverage_trial(c,trial,leverage)
             attempts[leverage]=trial
         z=_size_at_leverage(trial,book,cap,research=research,target10_override=target10_override,
-            target10_contract_cap=target10_contract_cap,primary_final=primary_final,selected_leverage=leverage)
+            target10_contract_cap=target10_contract_cap,primary_final=primary_final,selected_leverage=leverage,
+            clean_tier='TARGET' if clean else None)
         if z is None:
             failures[leverage]=trial.get('alpha_execution_reason')
             continue
         if best is None or z['contracts']>best['contracts']:
             best=z;best_trial=trial
+    # Only a known economic/contract-size failure at the target can justify
+    # raising risk. Never retry missing source/geometry/liquidation as a bigger stake.
+    if clean and best is None:
+        economic={'ALFA_PRIMARY_NET_TP_LT_10','BELOW_MIN_CONTRACTS','BELOW_MIN_NOTIONAL','BELOW_MIN_ALLOCATED_RISK'}
+        for leverage in range(1,maximum+1):
+            if failures.get(leverage) not in economic:continue
+            trial=dict(c)
+            if observe_final:
+                candidate_v2.leverage_trial(c,trial,leverage);attempts[leverage]=trial
+            z=_size_at_leverage(trial,book,cap,research=research,target10_override=target10_override,
+                target10_contract_cap=target10_contract_cap,primary_final=primary_final,selected_leverage=leverage,clean_tier='CAP')
+            if z is None:
+                failures[leverage]=trial.get('alpha_execution_reason');continue
+            if best is None or z['contracts']<best['contracts']:
+                best=z;best_trial=trial
     if best is not None:
         if observe_final:candidate_v2.select_leverage_trial(c,best_trial)
         return best
@@ -829,7 +858,7 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
     return None
 
 
-def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,target10_contract_cap=None,primary_final=False,selected_leverage=None):
+def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,target10_contract_cap=None,primary_final=False,selected_leverage=None,clean_tier=None):
     """Evaluate the unchanged 100/5 reference economics, THEN size the same levels.
     New primary uses actual free funded collateral, capped at 100 USDT including
     stressed costs. Isolated Shadow and explicit TARGET10 override retain prior
@@ -861,7 +890,11 @@ def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,ta
     # Legacy/no-provenance direct previews retain their reference policy.
     # A source-validated primary target may use the actual funded plan instead.
     funded_money=primary_adaptive and c.get(PRIMARY_TARGET_ORIGIN) is not None
-    min_funded_risk=(dna.RISK_TARGET if c.get('v171_runner') and dna.full_risk_required(c) else 0.) if funded_money else None
+    clean=clean_tier in ('TARGET','CAP') and funded_money and clean_profile.enabled()
+    if clean:
+        why=clean_profile.final_reason(c)
+        if why:return fail(why)
+    min_funded_risk=(dna.RISK_TARGET if c.get('v171_runner') and dna.full_risk_required(c) and not clean else 0.) if funded_money else None
     used,nom,margin=reservations(book,now)
     if primary_final and not research:
         candidate_v2.fields(c,cash=cap.get('deposit_usdt'),funded_balance=(funded if primary_adaptive else cap).get('balance_usdt'),funded_equity=(funded if primary_adaptive else cap).get('equity_usdt'),portfolio_risk_cap=cap.get('risk_usd'),notional_cap=cap.get('notional_usd'),reserved_margin=margin,reserved_risk=used,reserved_notional=nom)
@@ -917,6 +950,7 @@ def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,ta
         margin_limit=PRIMARY_ADAPTIVE_MARGIN
         allocation=min(margin_limit,room)
         risk_limit=min(TRADE_RISK,max(0.,cap['risk_usd']-used))
+        if clean and clean_tier=='TARGET':risk_limit=min(risk_limit,clean_profile.TARGET_RISK_USD)
     else:
         margin_limit=TARGET10_MARGIN if target10 else POSITION_MARGIN
         allocation=min(TRADE_ALLOCATION,room) if research else (min(margin_limit,room) if target10 else min(margin_limit,cap['deposit_usdt']/COLLATERAL_SLOTS,room))
@@ -956,6 +990,22 @@ def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,ta
         if z['contracts']>target10_contract_cap:
             z,reason=contract_size(e,stop,risk_limit,nb,loss_cost/(e+stop),{**spec,'maxVol':min(float(spec.get('maxVol') or math.inf),target10_contract_cap)},require_contract=True,min_risk_budget=0.)
             if z is None:return fail(reason)
+    if clean and clean_tier=='CAP':
+        # Increase risk only to the smallest exchange contract step yielding the
+        # unchanged natural target's net floor; never widen price geometry.
+        per=s*(tp-e)-gain_cost
+        if per<=0 or z['qty']*per<PRIMARY_MIN_NET_TP:return fail('ALFA_PRIMARY_NET_TP_LT_10')
+        step=Decimal(str(z['contract_step']));cs=Decimal(str(z['contract_size']))
+        # Decimal ceil and verify the actual native floating economics.
+        units=(Decimal(str(PRIMARY_MIN_NET_TP))/(Decimal(str(per))*cs*step)).to_integral_value(rounding='ROUND_CEILING')
+        want=max(float(units*step),float(z['min_contracts']))
+        if want<z['contracts']:
+            chosen,why=contract_size(e,stop,risk_limit,nb,loss_cost/(e+stop),{**spec,'maxVol':want},require_contract=True,min_risk_budget=0.)
+            if chosen is not None and chosen['qty']*per<PRIMARY_MIN_NET_TP:
+                want=float(Decimal(str(want))+step)
+                chosen,why=contract_size(e,stop,risk_limit,nb,loss_cost/(e+stop),{**spec,'maxVol':min(z['contracts'],want)},require_contract=True,min_risk_budget=0.)
+            if chosen is None or chosen['qty']*per<PRIMARY_MIN_NET_TP:return fail(why or 'ALFA_PRIMARY_NET_TP_LT_10')
+            z=chosen
     if z['contracts']>ref['contracts']*scale_target+1e-8:return fail('BUDGET_ROUNDING_ERROR')
     k=z['contracts']/ref['contracts'];planned=z['reserve_usd'];net_tp=z['qty']*(s*(tp-e)-gain_cost)
     if primary_final and not research:
@@ -965,9 +1015,11 @@ def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,ta
         if primary_adaptive:
             rr_reason=_primary_final_rr_reason(planned,net_tp)
             if rr_reason:return fail(rr_reason)
+    if clean and (net_tp<PRIMARY_MIN_NET_TP or _primary_final_gross_reason(e,stop,tp,s) or _primary_final_rr_reason(planned,net_tp)):
+        return fail('ALFA_PRIMARY_NET_TP_LT_10' if net_tp<PRIMARY_MIN_NET_TP else _primary_final_gross_reason(e,stop,tp,s) or _primary_final_rr_reason(planned,net_tp))
     if funded_money and planned<min_funded_risk-1e-8:return fail('ALFA_PRIMARY_FUNDED_FULL_RISK_UNAVAILABLE')
     if target10 and net_tp<TARGET10_NET_TP:return fail('ALFA_TARGET10_NET_TP_UNAVAILABLE')
-    target_risk=dna.RISK_TARGET*k
+    target_risk=clean_profile.TARGET_RISK_USD if clean else dna.RISK_TARGET*k
     if planned>risk_limit+1e-8 or planned+used>cap['risk_usd']+1e-8:return fail('V172_RISK_OVER_15')
     trade_margin=z['notional']/lev+z['qty']*loss_cost
     reserved_margin=max(trade_margin,z['notional']/lev+(z['notional']/e)*loss_cost)
@@ -1016,11 +1068,11 @@ def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,ta
                 k=z['contracts']/ref['contracts'];planned=z['reserve_usd'];net_tp=z['qty']*(s*(tp-e)-gain_cost)
                 trade_margin=z['notional']/lev+z['qty']*loss_cost
                 reserved_margin=max(trade_margin,z['notional']/lev+(z['notional']/e)*loss_cost)
-                target_risk=dna.RISK_TARGET*k
+                target_risk=clean_profile.TARGET_RISK_USD if clean else dna.RISK_TARGET*k
                 if primary_final and not research:
                     candidate_v2.fields(c,contracts=z['contracts'],step=z['contract_step'],contract_size=z['contract_size'],qty=z['qty'],notional=z['notional'],side_heat=heat_m,planned_loss=planned,net_tp=net_tp,net_rr=net_tp/planned if planned>0 else None,reserved_new_margin=reserved_margin)
                     candidate_v2.liquidation(c,liq_reason,liq_proof)
-                if primary_final:
+                if primary_final or clean:
                     final_reason=_primary_final_floor_reason(c,net_tp)
                     if final_reason:return fail(final_reason)
                     rr_reason=_primary_final_rr_reason(planned,net_tp)
@@ -1034,7 +1086,7 @@ def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,ta
             try:
                 witness=_leverage_witness(c,z,lev,now,f,dict(funded=cap['deposit_usdt'],risk_cap=cap['risk_usd'],notional_cap=cap['notional_usd'],
                     used_risk=used,used_notional=nom,used_margin=margin,available=room,risk_limit=risk_limit,allocation=allocation,
-                    reference_contracts=ref['contracts'],reference_leverage=ref_lev,scale_target=scale_target,side_heat_mult=heat_m),min_funded_risk=min_funded_risk)
+                    reference_contracts=ref['contracts'],reference_leverage=ref_lev,scale_target=scale_target,side_heat_mult=heat_m),min_funded_risk=min_funded_risk,clean=clean)
                 witness_hash=_leverage_witness_digest(witness)
                 liq_proof=_bind_leverage_proof(liq_proof,c,z,lev,now)
             except (KeyError,TypeError,ValueError,OverflowError):
@@ -1332,7 +1384,7 @@ def pending_policy_reason(a):
         if new_policy:
             # New receipts prove actual money at their original placement; a
             # scaled legacy threshold may otherwise cancel a valid new LIMIT.
-            valid_money=(w.get('funded_economics_policy')==PRIMARY_FUNDED_ECONOMICS_POLICY and
+            valid_money=(w.get('funded_economics_policy') in (PRIMARY_FUNDED_ECONOMICS_POLICY,CLEAN_FUNDED_ECONOMICS_POLICY) and
                          _valid_primary_leverage_record(a,z))
         else:
             valid_money=float(z.get('v168_net_tp_usd',0)) >= (dna.minimum_tp(a) if a.get('v171_runner') else REFERENCE_MIN_TP)*recorded_scale(z)-1e-8
@@ -1531,6 +1583,9 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=N
     only if an independently eligible MARKET actually opens. No global risk bypass.
     """
     if entry_quiet_hours(now):return None
+    if clean_profile.enabled() and _primary_budget_enabled():
+        why=clean_profile.final_reason(pick)
+        if why:_record_final_rejection(final_rejections,pick,why);return None
     if book.get(slot(a['symbol'])+'_active') is not a or a.get('phase')!='PENDING_LIMIT' or a.get('opened_ts') is not None or not market_beats_pending(pick,a):return None
     trial=replacement_book(book,a);k=slot(pick['symbol'])
     if not risk_slots(trial,now,cap)['free_slots'] or trial.get(k+'_active'):return None
@@ -1607,6 +1662,9 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
         if atlas_alpha_rank.enabled():
             queue=atlas_alpha_rank.order(queue,*alpha_context)
     for pick in queue:
+        if clean_profile.enabled() and _primary_budget_enabled():
+            why=clean_profile.final_reason(pick)
+            if why:_record_final_rejection(final_rejections,pick,why);continue
         k=slot(pick['symbol'])
         if phase2 and _phase2_cooling(book,pick,now):
             _record_final_rejection(final_rejections,pick,'PHASE2_SYMBOL_SIDE_COOLDOWN')
@@ -1723,6 +1781,8 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
 
 def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None,*,jit_depth_fetcher=None,jit_deals_refresh=False,two_phase=False,depth_fallback=False):
     private_policy=independent_shadow.current_policy()
+    clean_cutover=clean_profile.cutover() if private_policy is None else None
+    if clean_cutover is not None:allow_new=False
     if private_policy is None:independent_shadow.observe_feed(sc,book,state,inputs,flow)
     elif manual_requests:raise ValueError('Manual requests forbidden in independent Shadow')
     now=int(state['updated_ts']);book.setdefault('started_ts',now)
@@ -2350,4 +2410,14 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         book[paper_session.KEY]['prior_cycles']=book['cycles']
     paper_session.present(book,summary,hist,now)
     if reset_status:summary['session_reset_receipt']=reset_status
+    if private_policy is None:
+        totals=paper_session._totals(book,hist)
+        if clean_cutover is not None:
+            expected={r['issue'] for r in clean_cutover['requests']}
+            receipts=summary['manual_results']
+            if positions(book) or {r['issue'] for r in receipts}!=expected or any(r['status'] not in ('EXECUTED','ALREADY_CLOSED') for r in receipts):
+                raise ValueError('Clean evaluation cutover requires exact terminal native closures and flat account')
+            evaluation_epoch.start(book,now,bal,totals,operation_id=clean_cutover['operation_id'],flat=True)
+        if evaluation_epoch.KEY in book:evaluation_epoch.present(book,summary,totals,now)
+        if clean_profile.enabled():summary['clean_profile']={'version':clean_profile.PROFILE,'allowed_routes':sorted(clean_profile.ROUTES),'target_risk_usd':clean_profile.TARGET_RISK_USD,'max_risk_usd':clean_profile.MAX_RISK_USD}
     book['last_summary']=summary;return summary

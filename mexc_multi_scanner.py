@@ -1117,7 +1117,7 @@ def _advance_single_slot(
                 if _lim_on():
                     _ev_lim(active,'CANCEL:'+result['reason'],now_ms,now_ms)
                     limit_diag=_diag_lim(active,result['closed_ts'],result['reason'])
-                memory.setdefault(f"{slot_key}_unfilled",[]).append({**limit_diag,**passive.copy_tag(active),**tape_absence.copy_tag(active),**target10_audit.receipt(active,now_ms),**({"atlas_admission_model":active["atlas_admission_model"]} if "atlas_admission_model" in active else {}),**copy_entry24(active),"signal_id":active.get("signal_id"),"reason":result["reason"],"quality":result["quality"],"ts":result["closed_ts"],**({k:active.get(k) for k in ("symbol","side","family","entry","risk","placed_ts","model_schema","alpha_exit_policy","signal_event_key","v167_route","order_type","v168_tp_band","v168_barrier_class","v1684_policy")} if v167 else {})})
+                memory.setdefault(f"{slot_key}_unfilled",[]).append({**{k:active[k] for k in ("clean_profile","alfa_rr_plan") if k in active},**limit_diag,**passive.copy_tag(active),**tape_absence.copy_tag(active),**target10_audit.receipt(active,now_ms),**({"atlas_admission_model":active["atlas_admission_model"]} if "atlas_admission_model" in active else {}),**copy_entry24(active),"signal_id":active.get("signal_id"),"reason":result["reason"],"quality":result["quality"],"ts":result["closed_ts"],**({k:active.get(k) for k in ("symbol","side","family","entry","risk","placed_ts","model_schema","alpha_exit_policy","signal_event_key","v167_route","order_type","v168_tp_band","v168_barrier_class","v1684_policy")} if v167 else {})})
             else:
                 entry=float(active["entry"]); risk=float(active["risk"]); side=int(active["side"]); exit_price=result["exit"]
                 if active.get("tp1_hit") and active.get("tp1_fill_price") is not None:
@@ -1130,7 +1130,17 @@ def _advance_single_slot(
                 fee,slip=active.get("fee_rate",0.),active.get("slippage_rate",0.)
                 cost=cost_r(active,exit_price)
                 # Funding is not observed. Keep this explicitly an estimated net paper result.
-                fund_r,fund_status=funding_accrual(active,item,result["closed_ts"]) if active.get("model_schema") in funding_schemas else (0.,"ESTIMATED_EX_FUNDING")
+                # A clean-profile late-discovered historical exit must not
+                # charge a settlement from after the actual closing timestamp.
+                funding_active=active
+                if active.get("clean_profile")=="ALFA_CLEAN_PROFILE_V1":
+                    funding_active=deepcopy(active)
+                    known=funding_active.get("funding_settlements")
+                    if isinstance(known,dict):
+                        funding_active["funding_settlements"]={k:v for k,v in known.items()
+                            if str(k).isdigit() and active["opened_ts"]<int(k)<=result["closed_ts"]}
+                        funding_active["funding_r"]=sum(funding_active["funding_settlements"].values())
+                fund_r,fund_status=funding_accrual(funding_active,item,result["closed_ts"]) if active.get("model_schema") in funding_schemas else (0.,"ESTIMATED_EX_FUNDING")
                 net_r=round(gross-cost-fund_r,4); risk_usd=float((active.get("sizing") or {}).get("risk_usd") or 3.)
                 net_usd=round(net_r*risk_usd,2)
                 close_day=_kyiv_day(result["closed_ts"])
@@ -1138,7 +1148,7 @@ def _advance_single_slot(
                 execution_audit={}
                 if active.get("alpha_limit_strict"):
                     execution_audit={"initial_stop":active.get("initial_stop"),**({"tp":active["tp"],"risk":risk,**{k:active[k] for k in ("v168_tp_band","v168_barrier_count","v168_barrier_class","v1684_policy","v1684_predicted_tp","v1684_raw_tp","setup_timeframe","v1685_features","v1686_zone","v1686_target_zone","v1688_projection","target_kind","v167_expected","v171_runner","v171_asset_class","v171_entry","v178_origin","v178_context","v171_locked","v1713_policy","v1713_migrated","v1713_runner_state","v1712_post_target_policy","v1712_adaptive_lock") if k in active}} if active.get("alpha_profile")=="V168_PROFIT_5_7" else {}),**{k:(active.get("sizing") or {}).get(k) for k in ("position_usdt","contracts","contract_size","contract_step","portfolio_reserved_risk_usd")}}
-                history.append({**passive.copy_tag(active),**tape_absence.copy_tag(active),"close_origin":result.get("close_origin","BOT"),**{k:result[k] for k in ("manual_request_id","manual_requested_ts","manual_actor") if k in result},**execution_audit,**target10_audit.receipt(active,now_ms),**({"atlas_admission_model":active["atlas_admission_model"]} if "atlas_admission_model" in active else {}),**copy_entry24(active),**{k:active[k] for k in ("alpha_profile","alpha_exit_policy","alpha_limit_strict",*( ("v167_route","v167_expected","placed_ts") if v167 else () )) if k in active},"symbol":active["symbol"],"label":active["label"],"cluster_ua":active["cluster_ua"],
+                history.append({**{k:active[k] for k in ("clean_profile","alfa_rr_plan") if k in active},**passive.copy_tag(active),**tape_absence.copy_tag(active),"close_origin":result.get("close_origin","BOT"),**{k:result[k] for k in ("manual_request_id","manual_requested_ts","manual_actor") if k in result},**execution_audit,**target10_audit.receipt(active,now_ms),**({"atlas_admission_model":active["atlas_admission_model"]} if "atlas_admission_model" in active else {}),**copy_entry24(active),**{k:active[k] for k in ("alpha_profile","alpha_exit_policy","alpha_limit_strict",*( ("v167_route","v167_expected","placed_ts") if v167 else () )) if k in active},"symbol":active["symbol"],"label":active["label"],"cluster_ua":active["cluster_ua"],
                     "side":side,"side_ua":active["side_ua"],"setup":active["setup"],"setup_ua":active.get("setup_ua"),"family":active.get("family"),"regime":active.get("regime"),
                     "trade_id":active.get("trade_id") or active.get("signal_id"),"signal_event_key":active.get("signal_event_key"),"route":active.get("order_type"),"geometry_policy":active.get("geometry_policy"),"model_schema":active.get("model_schema"),
                     "trigger_tf":active.get("trigger_tf"),"trigger_offset":active.get("trigger_offset"),"signal_known_ts":active.get("signal_known_ts"),
@@ -1151,6 +1161,12 @@ def _advance_single_slot(
                     **({"final_stop":active.get("stop"),"stop_effective_ts":active.get("stop_effective_ts"),**{k:active[k] for k in ("v171_runner","v171_asset_class","v1713_policy","v1713_migrated","v1713_runner_state","v1712_post_target_policy","v1714_exit_evidence","v1714_stop_change","v1714_partial_stop_touch","v1715_policy","v1715_migrated","v1715_thesis","v1715_decision","v172_local_exit","trail_reason") if k in active}} if active.get("v171_runner") else {}),
                     "reason":result["reason"],"reason_ua":close_reason_ua(result["reason"]),"quality":result["quality"] if not active.get("ambiguous_ohlc") else "AMBIGUOUS_OHLC",
                     "closed_ts":result["closed_ts"],"closed_kyiv":datetime.fromtimestamp(result["closed_ts"]/1000,tz=timezone.utc).astimezone(KYIV_TZ).strftime("%d.%m %H:%M")})
+                if active.get("alpha_profile")=="V168_PROFIT_5_7":
+                    import alfa_evaluation_epoch as _eval_epoch
+                    if _eval_epoch.KEY in memory:
+                        from mexc_profit_v168 import rows as _rows_epoch
+                        ordinal=len(_rows_epoch(memory,"_history"))+memory.get("archived",{}).get("trades",0)
+                        _eval_epoch.record_close(memory,history[-1],ordinal=ordinal)
                 if close_day==today and (active.get("model_schema")==MODEL_SCHEMA or v167):
                     daily["trades"]+=1; daily["wins"]+=int(net_r>0); daily["losses"]+=int(net_r<0)
                     daily["net_r"]=round(daily["net_r"]+net_r,4); daily["net_usd"]=round(daily["net_usd"]+net_usd,2)
@@ -1436,6 +1452,21 @@ def _advance_single_slot(
                         if prior_flow is None:pick.pop("v176_gate",None)
                         else:pick["v176_gate"]=prior_flow
                         active=None
+                # New clean-profile lifecycle identity is frozen at the actual
+                # admission boundary, after all native quote/sizing checks.
+                if active is not None and active.get("alpha_profile")=="V168_PROFIT_5_7":
+                    import alfa_clean_profile as _clean
+                    import alfa_evaluation_epoch as _eval_epoch
+                    if _clean.enabled():
+                        why=_clean.final_reason(pick)
+                        if why:
+                            pick.update(status="WATCH",alpha_execution_reason=why)
+                            pick.setdefault("rejection_codes",[]).append(why)
+                            active=None
+                        else:
+                            active["clean_profile"]=_clean.PROFILE
+                    if active is not None and _eval_epoch.KEY in memory:
+                        active["alfa_rr_plan"]=_eval_epoch.rr_plan(active)
                 # New trades use the restored v17.1.2 lifecycle; no later policy seed.
                 if active is not None:
                     if coexist_checked_wall is not None:
@@ -2151,7 +2182,15 @@ def publish_h4_chart(state, output):
 
 
 @archival_cycle
-def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_json, manual_requests=(), allow_new=True, jit_depth=False, opposing_zone=False, trade_flow_diagnostics=False, jit_deals_refresh=False, two_phase=False, depth_fallback=False):
+def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_json, manual_requests=(), allow_new=True, jit_depth=False, opposing_zone=False, trade_flow_diagnostics=False, jit_deals_refresh=False, two_phase=False, depth_fallback=False, clean_drain_market=False):
+    # Internal clean cutover/drain borrows only the existing Phase1 data
+    # roster, never the JIT/Phase2 trading capability. No blanket depth/deals.
+    if clean_drain_market is True:
+        import alfa_clean_profile as _clean_profile
+        if not _clean_profile.draining() or allow_new is not False or any(
+                v is True for v in (jit_depth,opposing_zone,trade_flow_diagnostics,jit_deals_refresh,two_phase,depth_fallback)):
+            raise ValueError('Clean drain roster requires guarded lifecycle-only scope')
+
     from alfa_public_market_session import MarketSession
     if jit_depth is True and type(fetcher) is not MarketSession:
         raise ValueError('ALFA JIT requires one owned market session with shared limiter/cooldown')
@@ -2184,7 +2223,7 @@ def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_js
                          if jit_depth is True and allow_new and not manual_requests else None)
         state=run_scan(fetcher=fetcher,deposit=deposit,risk_pct=risk,max_leverage=lev,memory=mem,apply_locks=False,primary_profit=True,
                        **({'trade_flow_diagnostics':True} if trade_flow_diagnostics is True and jit_depth is True and not manual_requests else {}),
-                       **({'two_phase':True} if two_phase is True else {}))
+                       **({'two_phase':True} if two_phase is True or clean_drain_market is True else {}))
         # Isolated challenger accounts use pre-lock market rows, never primary history or slots.
         inputs=state.pop('_v164_inputs',{}); micro=state.pop('_v164_flow',{})
         # Primary V168 runs independently of optional research toggles.

@@ -47,6 +47,7 @@ def _advance_v1712(active, item, now, *, round_price, legacy_cursor=0):
     from atlas_intraday import marked, deadline
     intraday = marked(active)
     runner=bool(active.get('v171_runner'))
+    clean_profile=active.get('clean_profile')=='ALFA_CLEAN_PROFILE_V1'
     if runner:
         from mexc_asset_dna_v171 import trend_series, protect as runner_protect
         trends=trend_series(item,now)
@@ -83,7 +84,9 @@ def _advance_v1712(active, item, now, *, round_price, legacy_cursor=0):
     stale_exit_min = int(active.get('stale_exit_min', 60))
 
     def _exit_reason(base_reason):
-        if runner and base_reason=='BE_STOP':return 'PROFIT_LOCK_STOP'
+        if runner and base_reason=='BE_STOP':
+            if not clean_profile or active.get('v171_locked') is True:return 'PROFIT_LOCK_STOP'
+            return 'BE_STOP'
         if active.get('tp1_hit'):
             if base_reason == 'TAKE_PROFIT':
                 return 'TP1_RUNNER_TP'
@@ -128,6 +131,24 @@ def _advance_v1712(active, item, now, *, round_price, legacy_cursor=0):
                 ),
             },
         )
+
+    def protection_state(asof):
+        # A carried scan may already know settlements later than an unseen
+        # M1 boundary. Price-protection decisions use only settlements causal
+        # at that boundary, not the mutable cumulative funding total.
+        if not clean_profile:return active
+        from mexc_opportunity import funding_accrual
+        try:
+            opened=int(active['opened_ts'])
+            known={k:v for k,v in (active.get('funding_settlements') or {}).items()
+                   if opened<int(k)<=asof}
+            if any(type(v) not in (int,float) or not math.isfinite(v) for v in known.values()):return None
+            scoped={**active,'funding_settlements':known,'funding_r':sum(known.values())}
+            accrued,status=funding_accrual(scoped,item,asof)
+            if status!='FUNDING_SETTLED_RATE_MARK_PROXY' or not math.isfinite(accrued):return None
+            return scoped
+        except (TypeError,ValueError,KeyError,OverflowError,AttributeError):
+            return None
 
     def finish(reason, price, ts):
         active.update(stop=stop, peak_r=peak, processed_until_ts=cursor, quality=quality)
@@ -223,11 +244,23 @@ def _advance_v1712(active, item, now, *, round_price, legacy_cursor=0):
         if runner:
             if not partial and step==60000:
                 init_lock(active,item,end)
-                stop=runner_protect(active,stop,peak,cl,end,tick,trends)
-                if side*(entry+side*peak*risk-tp)>=-tick*1e-6 or (active.get('v1713_runner_state') or {}).get('initial_target_reached'):
-                    if adaptive_context is None:
-                        adaptive_context=Context(item,now)
-                    stop=adaptive_protect(active,stop,peak,cl,end,tick,trends,adaptive_context,quality,post_target_only=True)
+                protection=protection_state(end)
+                if protection is not None:
+                    stop=runner_protect(protection,stop,peak,cl,end,tick,trends)
+                    if side*(entry+side*peak*risk-tp)>=-tick*1e-6 or (protection.get('v1713_runner_state') or {}).get('initial_target_reached'):
+                        if adaptive_context is None:
+                            adaptive_context=Context(item,now)
+                        previous=stop
+                        stop=adaptive_protect(protection,stop,peak,cl,end,tick,trends,adaptive_context,quality,post_target_only=True)
+                        if clean_profile and side*(stop-previous)>tick*.5:
+                            reasons=list(protection.get('be_trigger_reasons') or [])
+                            tag=protection.get('trail_reason')
+                            if tag and tag not in reasons:reasons.append(tag)
+                            protection['be_trigger_reasons']=reasons
+                    if clean_profile:
+                        # Leave settled accounting to the existing scanner
+                        # ledger; only the stop and its causal telemetry persist.
+                        active.update({k:v for k,v in protection.items() if k not in ('funding_r','funding_settlements')})
         elif active.get('alpha_exit_policy') in ('V166_STATIC','V167_TREND','V167_REVERSAL'):
             pass  # Preserve the tested fixed stop/target hypothesis.
         elif active.get('geometry_policy') == POLICY:

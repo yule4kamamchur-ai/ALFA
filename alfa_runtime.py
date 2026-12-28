@@ -329,11 +329,32 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
         stage.mkdir(mode=0o700)
         pending_link = None
         v3_authorized = False
+        clean_operation=None
+        clean_drain=False
+        manual_requests=()
         try:
             if previous:
                 _copy_previous(previous, stage)
             if run is None:
                 _paper_environment()
+                import alfa_clean_profile as clean
+                import alfa_evaluation_epoch as epoch
+                raw_cutover=os.getenv('ALFA_CLEAN_PROFILE_CUTOVER','')
+                permitted=clean.ordinary_authority(root,bootstrap,os.environ)
+                if raw_cutover:
+                    if not permitted or previous is None or experimental:
+                        raise ValueError('Clean profile cutover requires exact ordinary protected native workflow')
+                    from mexc_profit_v168 import positions as _positions
+                    clean_operation=clean.cutover_request(raw_cutover,book,previous_state,_positions(book),os.environ,time.time_ns()//1000000)
+                    manual_requests=clean_operation['requests']
+                has_epoch=previous is not None and epoch.KEY in book
+                profile_flag=os.getenv('ALFA_CLEAN_PROFILE_ENABLED')
+                # Losing ordinary authority after cutover is not rollback. In
+                # stale/rerun/private or malformed invocations, service existing
+                # positions only. Only explicit guarded OFF restores old admissions.
+                clean_drain=bool(has_epoch and (not permitted or profile_flag not in ('true','false')))
+                clean_on=bool(has_epoch and permitted and profile_flag=='true')
+                contexts.enter_context(clean.cycle(clean_on,clean_operation,drain=clean_drain))
                 from mexc_paper_session_reset import (RESET_INSTANCE, RESET_ID_V2, KEY, flat_v2,
                     RESET_ID_V3, V3_PARENT_ENV, V3_INTERNAL, V3_ARCHIVE_ENV, flat_v3, archive_v2)
                 if os.getenv(V3_PARENT_ENV):
@@ -368,20 +389,22 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
                 contexts.enter_context(roster_cycle(previous_state,jit_deals_refresh is True))
                 from mexc_multi_scanner import run_cycle as run
             extra = {'jit_depth': True} if jit_depth is True else {}
+            if clean_operation is not None:extra['allow_new']=False
             if opposing_zone is True:extra['opposing_zone']=True
             if trade_flow_diagnostics is True:extra['trade_flow_diagnostics']=True
             if jit_deals_refresh is True:extra['jit_deals_refresh']=True
             if two_phase is True:extra['two_phase']=True
             if depth_fallback is True:extra['depth_fallback']=True
+            if clean_drain or clean_operation is not None:extra={'allow_new':False,'clean_drain_market':True}
             if keep_alive is True:
                 with _market_session() as session:
                     try:
-                        run(stage / STATE, stage / MEMORY, notify=False, fetcher=session, manual_requests=(), **extra)
+                        run(stage / STATE, stage / MEMORY, notify=False, fetcher=session, manual_requests=manual_requests, **extra)
                     finally:
                         report=session.report()
                         print("ATLAS_MARKET_TRANSPORT "+json.dumps({k:v for k,v in report.items() if k!='rows'},separators=(',',':')),flush=True)
             else:
-                run(stage / STATE, stage / MEMORY, notify=False, fetcher=fetcher, manual_requests=(), **extra)
+                run(stage / STATE, stage / MEMORY, notify=False, fetcher=fetcher, manual_requests=manual_requests, **extra)
             state = _json(stage / STATE)
             memory = stage / MEMORY
             if not memory.is_file() or memory.is_symlink():
@@ -391,13 +414,21 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
             when = state.get('updated_ts')
             if health.get('status') not in {'OK', 'DEGRADED'} or not (health.get('fresh_quotes', 0) > 0 and health.get('fresh_analysis_count', 0) > 0):
                 raise ValueError('Market data not ready; retained the previous ALFA snapshot')
-            if state.get('main_status') != 'OK' or summary.get('mode') != 'PAPER_SEPARATE_ACCOUNT' or state.get('manual_control', {}).get('mode') != 'DISABLED':
+            if state.get('main_status') != 'OK' or summary.get('mode') != 'PAPER_SEPARATE_ACCOUNT' or state.get('manual_control', {}).get('mode') != ('WORKFLOW_DISPATCH' if manual_requests else 'DISABLED'):
                 raise ValueError('Engine did not confirm independent PAPER mode')
             # Exact session-bound deposit is independently enforced by validate_pair
             # on bootstrap and transition; never accept arbitrary seed here.
             if type(when) is not int or when < 10**12 or when <= (0 if previous is None else previous_state['updated_ts']) or summary.get('asof_ts') != when:
                 raise ValueError('ALFA market state is stale or mismatched')
             staged_memory = _json(memory)
+            if clean_operation is not None:
+                new_book,_,_,_=validate_pair(state,staged_memory)
+                new_epoch=new_book.get('alfa_evaluation_epoch') or {}
+                view=summary.get('evaluation_epoch') or {}
+                if (new_epoch.get('id')!=clean_operation['operation_id'] or new_epoch.get('started_ts')!=when
+                        or summary.get('open_count')!=0 or view.get('trades')!=0 or view.get('scan_mdd_usdt')!=0
+                        or new_epoch.get('starting_balance_usdt')!=summary.get('balance_usdt')):
+                    raise ValueError('Clean native evaluation cutover did not confirm flat zero-stat epoch')
             if previous_state is None:
                 _, initial, _, _ = validate_pair(state, staged_memory)
                 if initial['cycles'] != 1 or initial['trades'] != 0 or initial['balance_usdt'] != 100:
