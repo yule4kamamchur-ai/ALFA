@@ -128,6 +128,34 @@ class SparseLimitTests(TestCase):
                 with patch.dict(os.environ,{'ALFA_PHASE2_DEPTH_ATTRIBUTION_ENABLED':'true'}):
                     self.assertEqual(cycle.phase2_report()['depth_not_requested'],[])
                 self.assertEqual(cycle.report(),baseline)
+    def test_phase2_depth_attribution_fail_closed_on_incomplete_optional_receipts(self):
+        selected,book,cycle,calls,_,_=self.run_case(order='MARKET')
+        self.assertFalse(selected)
+        baseline=deepcopy(cycle._rows)
+        valid=deepcopy(baseline[0]);valid['symbol']='ORDI_USDT';valid['variant_sha256']='a'*64
+        cycle._attempted.add(valid['symbol'])
+        expected=[dict(symbol=valid['symbol'],variant_sha256=valid['variant_sha256'],
+                       order_type='MARKET',reason='NOT_REQUESTED_TRADE_FLOW_INVALID')]
+        for bad in ('tape-none','parser-none','no-symbol','no-variant','bad-variant',
+                    'no-accepted','bool-trade-count','no-after'):
+            with self.subTest(bad=bad):
+                cycle._rows=deepcopy(baseline)
+                row=cycle._rows[0]
+                if bad=='tape-none':row['trade_refresh']=None
+                elif bad=='parser-none':row['trade_refresh']['parser']=None
+                elif bad=='no-symbol':row.pop('symbol')
+                elif bad=='no-variant':row.pop('variant_sha256')
+                elif bad=='bad-variant':row['variant_sha256']='malformed'
+                elif bad=='no-accepted':row['trade_refresh']['parser'].pop('accepted')
+                elif bad=='bool-trade-count':row['trade_refresh']['trade_count']=False
+                else:row.pop('after')
+                cycle._rows.append(deepcopy(valid))
+                with patch.dict(os.environ,{'ALFA_PHASE2_DEPTH_ATTRIBUTION_ENABLED':'false'}):
+                    legacy=cycle.phase2_report()
+                with patch.dict(os.environ,{'ALFA_PHASE2_DEPTH_ATTRIBUTION_ENABLED':'true'}):
+                    observed=cycle.phase2_report()
+                self.assertEqual(observed.pop('depth_not_requested'),expected)
+                self.assertEqual(observed,legacy)
     def test_malformed_empty_all_old_future_wrong_side_and_not_ordered_fail_closed(self):
         for case in ('empty','allold','future','wrongside','unknownM','missingM','badp','badv','boolt','unordered','wrong_response_symbol','wrong_row_symbol','429','failed','timeout'):
             tape=raw_tape()
