@@ -162,6 +162,7 @@ jobs:
           ALFA_CAT_A_MIN_NET_RR: 'disabled'
           ALFA_PRIMARY_DEPTH_LAST: 'true'
           # Independent switches only select explicit guarded native CLI flags.
+          ALFA_FLAG_RELVOL_ENABLED: ${{ vars.ALFA_FLAG_RELVOL_ENABLED == 'true' }}
           ALFA_ATLAS_PLAN_B_ENABLED: ${{ vars.ALFA_ATLAS_PLAN_B_ENABLED != 'false' }}
           ALFA_ATLAS_TWO_PHASE_ENABLED: ${{ vars.ALFA_ATLAS_TWO_PHASE_ENABLED != 'false' }}
           # Persistent model coexistence; separate from daytime/quiet admission.
