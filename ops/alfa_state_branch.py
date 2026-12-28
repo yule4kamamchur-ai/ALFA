@@ -69,7 +69,7 @@ def data(path: Path) -> dict:
     return obj
 
 
-def inspect(identity_path: Path, snap: Path) -> tuple[dict, int]:
+def inspect(identity_path: Path, snap: Path, closure_dir=None) -> tuple[dict, int]:
     owner = data(identity_path)
     if ((owner.get('project'), owner.get('mode'), owner.get('schema')) != IDENTITY
             or not INSTANCE.fullmatch(str(owner.get('instance')))):
@@ -79,14 +79,18 @@ def inspect(identity_path: Path, snap: Path) -> tuple[dict, int]:
     summary = state.get('main_summary') or {}
     asof = state.get('updated_ts')
     if (state.get('alfa_runtime') != owner or state.get('main_status') != 'OK'
-            or summary.get('mode') != 'PAPER_SEPARATE_ACCOUNT' or summary.get('initial_deposit') != 100
+            or summary.get('mode') != 'PAPER_SEPARATE_ACCOUNT'
             or type(asof) is not int or not 10**12 <= asof < 10**13
             or summary.get('asof_ts') != asof or event.get('updated_ts') != asof
             or (state.get('manual_control') or {}).get('mode') != 'DISABLED'):
-        raise ValueError('The ALFA snapshot does not identify the same committed 100 USDT PAPER generation')
+        raise ValueError('The ALFA snapshot does not identify the same committed PAPER generation')
     memory = data(snap / NAMES[1])
     book, _, _, _ = validate_pair(state, memory)
     validate_existing_archive(memory, book, snap/'research_archive')
+    from mexc_paper_session_reset import ARCHIVE_V2
+    if ARCHIVE_V2 in book:
+        from ops.alfa_capital500_guard import verify_archive_registry
+        verify_archive_registry(book[ARCHIVE_V2],closure_dir)
     if event != event_index(state):
         raise ValueError('ALFA dashboard event index does not match its generation')
     return owner, asof
@@ -114,7 +118,7 @@ def copy_group(src: Path, dst: Path, pattern: re.Pattern[str], *, merge=False) -
 
 
 def restore(transport: Path, root: Path) -> None:
-    _, asof = inspect(transport / 'identity.json', transport / 'state')
+    _, asof = inspect(transport / 'identity.json', transport / 'state', transport/'closure_events')
     if root.name != '.alfa-state' or root.exists() or root.is_symlink():
         raise ValueError('ALFA import requires a new isolated .alfa-state directory')
     current = root / 'snapshots' / (str(asof) + '-000000000000')
@@ -137,16 +141,25 @@ def export(root: Path, transport: Path) -> int:
     current = root / rel
     if current.is_symlink() or not current.is_dir():
         raise ValueError('Unexpected ALFA snapshot target')
-    owner, asof = inspect(root / 'identity.json', current)
+    owner, asof = inspect(root / 'identity.json', current, root/'closure_events')
     previous = transport / 'state'
     if previous.exists():
-        last_owner, prior_asof = inspect(transport / 'identity.json', previous)
+        last_owner, prior_asof = inspect(transport / 'identity.json', previous, transport/'closure_events')
         if last_owner != owner or asof <= prior_asof:
             raise ValueError('ALFA state is not a monotonic advance of the same ledger')
-        validate_transition(data(previous / NAMES[0]), data(previous / NAMES[1]),
-                            data(current / NAMES[0]), data(current / NAMES[1]), consecutive=False,
-                            archive_dir=current/'research_archive',
-                            prior_runtime_sha=subprocess.check_output(['git','-C',str(transport),'rev-parse','HEAD'],text=True).strip() if (transport/'.git').exists() else None)
+        previous_state=data(previous / NAMES[0]);current_state=data(current / NAMES[0])
+        parent=subprocess.check_output(['git','-C',str(transport),'rev-parse','HEAD'],text=True).strip() if (transport/'.git').exists() else None
+        from mexc_paper_session_reset import RESET_ID_V2,RESET_ID_V3
+        session=lambda x:x.get('main_summary',{}).get('financial_session',{}).get('id')
+        v3_cut=session(previous_state)==RESET_ID_V2 and session(current_state)==RESET_ID_V3
+        if v3_cut:
+            from ops.alfa_capital500_guard import authorize
+            if authorize(os.environ,root)!=parent:
+                raise ValueError('ALFA V3 export parent mismatch')
+        validate_transition(previous_state, data(previous / NAMES[1]),
+                            current_state, data(current / NAMES[1]), consecutive=False,
+                            archive_dir=current/'research_archive',prior_runtime_sha=parent,
+                            closure_dir=transport/'closure_events',allow_v3=v3_cut)
         shutil.rmtree(previous)
     else:
         shutil.copyfile(root / 'identity.json', transport / 'identity.json')

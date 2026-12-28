@@ -20,7 +20,7 @@ MAX_AFTER_NATIVE_MS=60000
 MAX_CHILD_S=6
 HEX40=re.compile(r'[a-f0-9]{40}\Z')
 HEX64=re.compile(r'[a-f0-9]{64}\Z')
-ALLOWED_INPUTS={'bootstrap','reset_session_v2','candidate_only_v2','dna_v2_prospective_permit','dna_v2_successor_permit','persist','shared_off_permit'}
+ALLOWED_INPUTS={'bootstrap','reset_session_v2','candidate_only_v2','dna_v2_prospective_permit','dna_v2_successor_permit','persist','shared_off_permit','reset_session_v3_parent'}
 
 class Hold(RuntimeError):pass
 
@@ -102,7 +102,7 @@ def authorize(event,env,expected_prior,now):
     inp=event.get('inputs')
     need(type(inp) is dict and set(inp)<=ALLOWED_INPUTS and _bool_input(inp.get('persist'),True)
         and all(_bool_input(inp.get(k),False) for k in ('bootstrap','reset_session_v2','candidate_only_v2'))
-        and all(inp.get(k,'')=='' for k in ('dna_v2_prospective_permit','dna_v2_successor_permit')),
+        and all(inp.get(k,'')=='' for k in ('dna_v2_prospective_permit','dna_v2_successor_permit','reset_session_v3_parent')),
         'SHARED_OFF_CONFLICTING_SCOPE')
     raw=inp.get('shared_off_permit')
     need(type(raw) is str and 0<len(raw)<=2048,'SHARED_OFF_PERMIT_MISSING')

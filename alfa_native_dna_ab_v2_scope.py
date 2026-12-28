@@ -114,7 +114,7 @@ def owner_launch_context(previous,env=None,now_ms=None):
             (event.get('repository') or {}).get('private') is not False or
             (event.get('sender') or {}).get('id')!=int(OWNER_ID) or
             inputs.get('persist')!='true' or inputs.get('bootstrap','false')!='false' or
-            inputs.get('reset_session_v2','false')!='false' or inputs.get('candidate_only_v2','false')!='false' or
+            inputs.get('reset_session_v3_parent','')!='' or inputs.get('reset_session_v2','false')!='false' or inputs.get('candidate_only_v2','false')!='false' or
             env.get(s.FLAG)!='true' or any(env.get(k,'false').lower() in ('true','success','1') for k in s.PRIVATE_FLAGS)):
             raise ValueError('V2_OWNER_PROVENANCE')
         p=_strict_json(raw)

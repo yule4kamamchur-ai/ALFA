@@ -129,6 +129,8 @@ def _paper_environment() -> None:
             os.environ.pop(key, None)
     os.environ.pop('ALFA_OWNER_SESSION_RESET', None)
     os.environ.pop('ALFA_OWNER_SESSION_RESET_V2_INTERNAL', None)
+    os.environ.pop('ALFA_OWNER_SESSION_RESET_V3_INTERNAL', None)
+    os.environ.pop('ALFA_OWNER_SESSION_RESET_V3_ARCHIVE', None)
     os.environ.update(PROFILE)
 
 
@@ -314,6 +316,10 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
             previous_state, previous_memory = _json(previous / STATE), _json(previous / MEMORY)
             book, _, _, previous_hot = validate_pair(previous_state, previous_memory)
             validate_existing_archive(previous_memory, book, previous/'research_archive')
+            from mexc_paper_session_reset import ARCHIVE_V2
+            if ARCHIVE_V2 in book:
+                from ops.alfa_capital500_guard import verify_archive_registry
+                verify_archive_registry(book[ARCHIVE_V2],root/'closure_events')
             if _json(previous / EVENTS) != event_index(previous_state):
                 raise ValueError('ALFA existing dashboard events do not match their generation')
             _reconcile_closures(root, {'closed_history':previous_hot})
@@ -322,13 +328,26 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
         stage = snapshots / f'.stage-{uuid4().hex}'
         stage.mkdir(mode=0o700)
         pending_link = None
+        v3_authorized = False
         try:
             if previous:
                 _copy_previous(previous, stage)
             if run is None:
                 _paper_environment()
-                from mexc_paper_session_reset import RESET_INSTANCE, RESET_ID_V2, KEY, flat_v2
-                if os.environ.pop('ALFA_OWNER_SESSION_RESET_V2_APPROVED','false')=='true':
+                from mexc_paper_session_reset import (RESET_INSTANCE, RESET_ID_V2, KEY, flat_v2,
+                    RESET_ID_V3, V3_PARENT_ENV, V3_INTERNAL, V3_ARCHIVE_ENV, flat_v3, archive_v2)
+                if os.getenv(V3_PARENT_ENV):
+                    from ops.alfa_capital500_guard import authorize,registry_snapshot
+                    parent=authorize(os.environ,root,bootstrap=bootstrap,experimental=experimental)
+                    if (previous is None or identity.get('instance')!=RESET_INSTANCE
+                            or not flat_v3(book,previous_state.get('main_summary'),previous_state['updated_ts'])
+                            or not flat_v3(book,book.get('last_summary'),previous_state['updated_ts'])):
+                        raise ValueError('ALFA V3 reset requires confirmed flat V2')
+                    archive=archive_v2(book,parent,registry_snapshot(root/'closure_events',book))
+                    os.environ[V3_ARCHIVE_ENV]=json.dumps(archive,allow_nan=False,separators=(',',':'))
+                    os.environ[V3_INTERNAL]=RESET_ID_V3
+                    v3_authorized=True
+                elif os.environ.pop('ALFA_OWNER_SESSION_RESET_V2_APPROVED','false')=='true':
                     if previous is None or identity.get('instance')!=RESET_INSTANCE:
                         raise ValueError('ALFA V2 reset wrong ledger')
                     if book.get(KEY,{}).get('id')!=RESET_ID_V2:
@@ -338,7 +357,7 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
                 elif previous is not None and identity.get('instance') == RESET_INSTANCE and book.get(KEY) is None:
                     os.environ['ALFA_OWNER_SESSION_RESET']='true'
                 if experimental and any(os.getenv(k) not in (None, '', 'false') for k in (
-                        'ALFA_OWNER_SESSION_RESET', 'ALFA_OWNER_SESSION_RESET_V2_INTERNAL',
+                        'ALFA_OWNER_SESSION_RESET', 'ALFA_OWNER_SESSION_RESET_V2_INTERNAL', 'ALFA_OWNER_SESSION_RESET_V3_INTERNAL',
                         'ALFA_NATIVE_DNA_AB_SOURCE_CAPTURE', 'ALFA_PAPER_TARGET10',
                         'ALFA_STAGED_CAPTURE', 'ALFA_CANDIDATE_AUTO_CAPTURE',
                         'ALFA_CANDIDATE_ONLY_CAPTURE','ALFA_AUDITED_NEW_SEGMENT_CAPTURE',
@@ -372,8 +391,10 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
             when = state.get('updated_ts')
             if health.get('status') not in {'OK', 'DEGRADED'} or not (health.get('fresh_quotes', 0) > 0 and health.get('fresh_analysis_count', 0) > 0):
                 raise ValueError('Market data not ready; retained the previous ALFA snapshot')
-            if state.get('main_status') != 'OK' or summary.get('mode') != 'PAPER_SEPARATE_ACCOUNT' or summary.get('initial_deposit') != 100 or state.get('manual_control', {}).get('mode') != 'DISABLED':
-                raise ValueError('Engine did not confirm independent 100-USDT PAPER mode')
+            if state.get('main_status') != 'OK' or summary.get('mode') != 'PAPER_SEPARATE_ACCOUNT' or state.get('manual_control', {}).get('mode') != 'DISABLED':
+                raise ValueError('Engine did not confirm independent PAPER mode')
+            # Exact session-bound deposit is independently enforced by validate_pair
+            # on bootstrap and transition; never accept arbitrary seed here.
             if type(when) is not int or when < 10**12 or when <= (0 if previous is None else previous_state['updated_ts']) or summary.get('asof_ts') != when:
                 raise ValueError('ALFA market state is stale or mismatched')
             staged_memory = _json(memory)
@@ -382,7 +403,7 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
                 if initial['cycles'] != 1 or initial['trades'] != 0 or initial['balance_usdt'] != 100:
                     raise ValueError('Bootstrap did not create a new independent ALFA PAPER ledger')
             else:
-                validate_transition(previous_state, previous_memory, state, staged_memory, archive_dir=stage/'research_archive', prior_runtime_sha=os.getenv('ALFA_RESET_PRIOR_RUNTIME_SHA'))
+                validate_transition(previous_state, previous_memory, state, staged_memory, archive_dir=stage/'research_archive', prior_runtime_sha=os.getenv('ALFA_RESET_PRIOR_RUNTIME_SHA'), closure_dir=root/'closure_events', allow_v3=v3_authorized)
             # Detached optional native replay reads only the already-written
             # verified stage and prior snapshot. One ordinary atomic persist;
             # research failure is never a reason to block PAPER.
@@ -423,6 +444,8 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
                     shutil.rmtree(older)
             return state
         finally:
+            os.environ.pop('ALFA_OWNER_SESSION_RESET_V3_INTERNAL',None)
+            os.environ.pop('ALFA_OWNER_SESSION_RESET_V3_ARCHIVE',None)
             if stage.exists():
                 shutil.rmtree(stage)
             if pending_link is not None:
@@ -449,7 +472,7 @@ def _ordinary_atlas_cli(root, bootstrap, *, shadow=False):
             or os.getenv('ALFA_PRIMARY_DEPTH_LAST')!='true'
             or os.getenv('ALFA_SHADOW_PREPARE')=='success'
             or any(os.getenv(k) not in (None,'','false') for k in (
-                'ALFA_OWNER_SESSION_RESET_V2_APPROVED','ALFA_CANDIDATE_ONLY_REQUESTED',
+                'ALFA_OWNER_SESSION_RESET_V2_APPROVED','ALFA_OWNER_SESSION_RESET_V3_PARENT','ALFA_CANDIDATE_ONLY_REQUESTED',
                 'ALFA_CANDIDATE_ONLY_CAPTURE','ALFA_CANDIDATE_AUTO_CAPTURE','ALFA_AUDITED_NEW_SEGMENT_CAPTURE',
                 'ALFA_STAGED_CAPTURE','ALFA_STAGED_MARKET_RECEIPTS_CAPTURE','ALFA_STAGED_DEPTH_RECEIPTS_CAPTURE',
                 'ALFA_NATIVE_DNA_V2_REQUESTED','ALFA_NATIVE_DNA_V2_SUCCESSOR_REQUESTED'))):

@@ -7,6 +7,7 @@ import math
 import os
 import re
 import hashlib
+import json
 import mexc_universe_v1718 as universe
 import mexc_manual_v17165 as manual
 
@@ -14,6 +15,27 @@ KEY = 'v172_financial_session'
 RESET_ID = 'ALFA_PAPER_CLEAN_START_20261220_V1'
 RESET_ID_V2 = 'ALFA_PAPER_CLEAN_START_20261223_V2'
 ARCHIVE_V1 = 'v172_financial_session_v1_archive'
+RESET_ID_V3 = 'ALFA_PAPER_CLEAN_START_20261228_V3_500'
+ARCHIVE_V2 = 'v172_financial_session_v2_archive'
+SEED_V3 = 500.
+STARTING_SEEDS = {None: 100., RESET_ID: 100., RESET_ID_V2: 100., RESET_ID_V3: SEED_V3}
+V3_PARENT_INPUT = 'reset_session_v3_parent'
+V3_PARENT_ENV = 'ALFA_OWNER_SESSION_RESET_V3_PARENT'
+V3_INTERNAL = 'ALFA_OWNER_SESSION_RESET_V3_INTERNAL'
+V3_ARCHIVE_ENV = 'ALFA_OWNER_SESSION_RESET_V3_ARCHIVE'
+# Exact publicly observed LIVE AVAX identity at owner instruction. Only a
+# naturally closed native row with this identity permits the one-shot V3.
+V3_AVAX = dict(symbol='AVAX_USDT', side=1,
+    trade_id='AVAX_USDT:1:ATLAS_INTRADAY_RECLAIM_1:1798427220000',
+    opened_ts=1798428060000, placed_ts=1798427630887,
+    signal_event_key='AVAX_USDT:1:EVENT:5994757', entry=5.621, initial_stop=5.576, tp=5.722,
+    closed_ts=1798441380000, exit=5.576, final_stop=5.576, reason='STOP',
+    close_origin='BOT', net_usd=-6.74, net_r=-1.1227)
+V3_AVAX_REGISTRY_SHA256='1d176a082fe58ef715affb435e0cc66f7ff24bff9c0c7430783779125a210085'
+V3_NATURAL_REASONS = frozenset(('STOP','TAKE_PROFIT','BE_STOP','PROFIT_LOCK_STOP',
+                                'TP1_BE_STOP','TP1_RUNNER_TP','V1713_IMPULSE_EXHAUSTED',
+                                'V1715_THESIS_INVALIDATED','V172_LOCAL_REVERSAL',
+                                'THESIS_DECAY','STALE_EXIT','TIME_EXIT'))
 RESET_INSTANCE = '87ce9395a35a493788c238a09162ebd1'
 FIELDS = ('trades','wins','net_usd','net_r','gross_profit','gross_loss')
 
@@ -72,6 +94,116 @@ def attempt_v2(book, now):
     b['peak']=p.INITIAL_BALANCE;b['mdd']=0.
     book.clear();book.update(b)
     return {'status':'RESET_DONE','closed':0,'cancelled':0,'prior_balance_usdt':round(bal,2),'started_ts':now}
+
+
+
+def requested_v3():
+    return os.getenv(V3_INTERNAL) == RESET_ID_V3
+
+
+def starting_seed(session_id):
+    if session_id not in STARTING_SEEDS:
+        raise ValueError('Unknown PAPER financial session')
+    return STARTING_SEEDS[session_id]
+
+
+def flat_v3(book, summary, now):
+    import mexc_profit_v168 as p
+    try:
+        if (not isinstance(summary, dict) or book.get(KEY,{}).get('id')!=RESET_ID_V2
+                or ARCHIVE_V1 not in book or ARCHIVE_V2 in book
+                or summary.get('initial_deposit')!=100
+                or summary.get('open_positions',[])!=[]
+                or book.get('last_summary',{}).get('open_positions')!=[]):
+            return False
+        if any(v is not None for k,v in book.items() if k.startswith('v168_') and k.endswith('_active')):
+            return False
+        if any(type(summary.get(k)) not in (int,float) or summary[k]!=0 for k in
+               ('open_count','protected_count','unprotected_count','reserved_usdt','reserved_notional_usdt','margin_used_usdt')):
+            return False
+        if type(summary.get('free_slots')) is not int or summary['free_slots']!=2:
+            return False
+        bal,eq=p.account_equity(book)
+        return (p.positions(book)==[] and p.reservations(book,now)==(0,0,0)
+                and p.risk_slots(book,now)['free_slots']==2 and math.isfinite(bal)
+                and math.isfinite(eq) and bal==eq
+                and math.isclose(bal,summary['balance_usdt'],rel_tol=0.,abs_tol=1e-8)
+                and math.isclose(eq,summary['equity_usdt'],rel_tol=0.,abs_tol=1e-8))
+    except (AttributeError,ValueError,TypeError,KeyError,OverflowError):
+        return False
+
+
+def v3_closed_avax(book, now):
+    """Exact original native AVAX closure, never disappearance or manual exit."""
+    import mexc_profit_v168 as p
+    rows=[h for h in p.rows(book,'_history') if isinstance(h,dict)
+          and h.get('trade_id')==V3_AVAX['trade_id']]
+    if len(rows)!=1:
+        raise ValueError('V3 needs exactly one native AVAX close')
+    h=rows[0]
+    if (any(h.get(k)!=v for k,v in V3_AVAX.items())
+            or h.get('close_origin')!='BOT' or h.get('reason') not in V3_NATURAL_REASONS
+            or any(k in h for k in ('financial_reset_id','manual_request_id','manual_requested_ts','manual_actor'))
+            or type(h.get('closed_ts')) is not int or not h['opened_ts']<h['closed_ts']<=now
+            or h['opened_ts']<=book[KEY]['started_ts']
+            or type(h.get('net_usd')) not in (float,int) or not math.isfinite(h['net_usd'])):
+        raise ValueError('V3 needs exact naturally closed native AVAX')
+    return h
+
+
+def _close_id(row):
+    key=row.get('trade_id') or row.get('signal_event_key')
+    closed=row.get('closed_ts')
+    if not isinstance(key,str) or not key or type(closed) is not int:
+        raise ValueError('V3 closure identity missing')
+    return hashlib.sha256(f'{key}:{closed}'.encode()).hexdigest()
+
+
+def archive_v2(book, source_sha, registry):
+    """Immutable index of all outbox events plus the complete old V2 session."""
+    import mexc_profit_v168 as p
+    if not isinstance(source_sha,str) or not re.fullmatch('[a-f0-9]{40}',source_sha):
+        raise ValueError('V3 prior runtime SHA missing')
+    rows=session_history(book,p.rows(book,'_history'))
+    avax=v3_closed_avax(book,book['last_summary']['asof_ts'])
+    ids=[_close_id(h) for h in rows]
+    if len(ids)!=len(set(ids)) or not isinstance(registry,list):
+        raise ValueError('V3 registry identity missing')
+    indexed={x['event_id']:x['sha256'] for x in registry}
+    if len(indexed)!=len(registry) or any(i not in indexed for i in ids):
+        raise ValueError('V3 registry lacks prior native closes')
+    return dict(prior_runtime_sha=source_sha,closure_registry_path='closure_events',
+                closure_registry_manifest=deepcopy(registry),visible_closure_ids=ids,
+                natural_avax_event_id=_close_id(avax),session=deepcopy(book[KEY]),
+                capital=deepcopy(book.get(p.CAPITAL_KEY)),
+                summary={k:deepcopy(book['last_summary'][k]) for k in
+                         ('asof_ts','started_ts','balance_usdt','equity_usdt','realised_usdt',
+                          'trades','wins','wr_pct','pf','scan_mdd_usdt','cycles','admissions')})
+
+
+def attempt_v3(book, now):
+    import mexc_profit_v168 as p
+    if not requested_v3() or not flat_v3(book,book.get('last_summary'),now):
+        return {'status':'WAITING_CONFIRMED_FLAT'}
+    supplied=json.loads(os.environ[V3_ARCHIVE_ENV])
+    expected=archive_v2(book,os.getenv('ALFA_RESET_PRIOR_RUNTIME_SHA'),
+                        supplied['closure_registry_manifest'])
+    if expected!=supplied:
+        raise ValueError('V3 prior archive mismatch')
+    b=deepcopy(book);hist=p.rows(b,'_history');totals=_totals(b,hist);bal,eq=p.account_equity(b)
+    b[ARCHIVE_V2]=expected
+    b[KEY]=dict(id=RESET_ID_V3,started_ts=now,baseline=totals,asset_baseline=universe.asset_stats(b,hist),
+                origin_baseline=manual.origin_stats(b,hist,totals['trades'],totals['wins'],totals['net_usd']),
+                prior_capital=deepcopy(b.get(p.CAPITAL_KEY)),prior_balance_usdt=bal,
+                prior_peak_usdt=b.get('peak'),prior_mdd_usdt=b.get('mdd'),prior_cycles=b.get('cycles',0),
+                prior_admissions=b.get('admissions',0),closed=[],cancelled=[])
+    b[p.CAPITAL_KEY]=dict(effective_ts=now,starting_balance_usdt=SEED_V3,
+                          pre_upgrade_realised_usdt=totals['net_usd'],cash_adjustment_usdt=SEED_V3-bal,
+                          prior_peak_usdt=b.get('peak',100.),prior_mdd_usdt=b.get('mdd',0.))
+    b['peak']=SEED_V3;b['mdd']=0.
+    book.clear();book.update(b)
+    return {'status':'RESET_DONE','closed':0,'cancelled':0,'prior_balance_usdt':round(bal,2),
+            'starting_balance_usdt':SEED_V3,'started_ts':now}
 
 
 def session_history(book, history):
