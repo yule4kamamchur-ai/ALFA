@@ -98,7 +98,7 @@ def _geometry(sc,base,spec,ctx,trig,m15,h1,route,quote,limit,defer_target=False)
     return c,'READY'
 
 
-def select(sc,base,consumed,now,*,m1,m5,m15,h1,spec,defer_target=False):
+def select(sc,base,consumed,now,*,m1,m5,m15,h1,spec,defer_target=False,share_pullback=None):
     """Return one candidate per new route and independent diagnostics.
     Revalidate quote, all intervening M1 bars, anchor, trigger age and chase.
     """
@@ -131,18 +131,24 @@ def select(sc,base,consumed,now,*,m1,m5,m15,h1,spec,defer_target=False):
         # Do not place a pending limit if the market already traversed its target.
         if c and any(s*((x.high if s==1 else x.low)-c['tp'])>=0 for x in later):return None,'MOVE_SPENT'
         return c,reason
+    if share_pullback is None:
+        import atlas_entry_quality as quality
+        share_pullback = quality.primary_clock() == now
     # Examine M1 confirmations newest first; a 120s cycle can miss a bar.
     for offset in (0,1,2):
         p=m[:-offset] if offset else m;known=p[-1].ts+60000
         old=st.context(fifteen,hour,known)
         if not old:continue
-        if SHORT not in {x['setup'] for x in out}:
-            t=short_pullback(p,old['side'],tick,sc.atr)
+        # The two routes share only a pure pattern lookup for this exact prefix.
+        # Keep their independent validations, IDs, fallback and execution types.
+        need_short=SHORT not in {x['setup'] for x in out}
+        if need_short:
+            pullback=t=short_pullback(p,old['side'],tick,sc.atr)
             if t:
                 c,r=validate(SHORT,t,old);reasons[SHORT]=r
                 if c:out.append(c)
         if RETEST not in {x['setup'] for x in out}:
-            t=short_pullback(p,old['side'],tick,sc.atr)
+            t=pullback if share_pullback and need_short else short_pullback(p,old['side'],tick,sc.atr)
             if not t:
                 v=st.micro_pullback(p,old['side'],tick,sc.atr)
                 if v:t={**v,'side':old['side'],'level':(p[-2].high+p[-2].low)/2,'bar_ts':p[-1].ts,'tf':'M1'}

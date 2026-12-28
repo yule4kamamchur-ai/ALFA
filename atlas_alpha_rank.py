@@ -1,4 +1,4 @@
-"""Order-only PAPER Phase 2 experiment. No API, lifecycle or admission authority."""
+"""PAPER Phase 2 ranking with optional veto-only screening. No order creation."""
 import math
 import os
 
@@ -82,6 +82,10 @@ def order(baseline, instruments, report):
     scored = [(_score(c, rows.get(c.get('symbol'), {}), i), c)
               for i, c in enumerate(baseline, 1)]
     scored.sort(key=lambda pair: -pair[0]['rank_score'])
+    import atlas_entry_quality as quality
+    now = quality.primary_clock()
+    if now is not None:
+        scored = quality.screen(scored, rows, report, now)
     report.update(version=1, weights=dict(WEIGHTS), count=len(scored),
                   top=[item for item, _ in scored[:10]])
     return [c for _, c in scored]
