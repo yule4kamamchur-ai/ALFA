@@ -3,6 +3,7 @@ No changes to v16.6 controls or main account. All decision features are causal.
 """
 from __future__ import annotations
 import math, os
+import alfa_clean_path_diag as clean_diag
 import mexc_universe_v1718 as universe
 from copy import deepcopy
 from mexc_direction import closed_prefix, trigger_age_limit, contiguous
@@ -136,12 +137,14 @@ def passive(sc,c,base,spec,m1,m5,m15,h1,now,force_alt=False):
 def prepare(sc,base,raw,history,unfilled,consumed,now,m1,m5,m15,h1,spec,correlations,*,supertrend_route=False,defer_target=False,clean_primary=False):
     c={**base,**raw};c.pop('_alpha_candidates',None)
     reasons=list(c.get('rejection_codes') or []);is_st=supertrend_route or c.get('setup')=='SUPERTREND_M15_M1_PULLBACK'
-    if is_st and c.get('status')!='READY':return None
+    if is_st and c.get('status')!='READY':
+        clean_diag.note('PREPARE_DETECTOR_NOT_READY');return None
     if not is_st:
         # Activate original shadow-only detector families in this experimental account only.
         if c.get('research_variant') in ('STRUCTURE_CONTINUATION','COUNTERTREND_WAVE','RETEST_12','MEMORY_RETEST'):
             c['v167_variant']=c.pop('research_variant');reasons=[x for x in reasons if x!='RESEARCH_ONLY']
-        if c.get('research_variant') or c.get('family') not in FAMILY_ARCH:return None
+        if c.get('research_variant') or c.get('family') not in FAMILY_ARCH:
+            clean_diag.note('PREPARE_RESEARCH_OR_FAMILY_BLOCKED');return None
         # Existing M5 context requirement may be replaced by a fresh, strong
         # closed M1 reaction; never override invalidation, spread or chase.
         if c.get('trigger_tf')=='M1' and contiguous(m1,60000,3) and 0<=now-c.get('signal_known_ts',0)<60000 and 'M1_NO_M5_CONTEXT' in reasons:
@@ -157,24 +160,36 @@ def prepare(sc,base,raw,history,unfilled,consumed,now,m1,m5,m15,h1,spec,correlat
         c['rejection_codes']=reasons
         if reasons:
             c=passive(sc,c,base,spec,m1,m5,m15,h1,now)
-            if c is None:return None
-        if not c.get('valid'):return None
+            if c is None:
+                clean_diag.note('PREPARE_PASSIVE_REVALIDATION_FAILED');return None
+        if not c.get('valid'):
+            clean_diag.note('PREPARE_NATIVE_GEOMETRY_INVALID');return None
         c['spread_cost_rate']=max(0.,(float(base['ask'])-float(base['bid']))/(2*float(c['entry'])))+st.EXTRA_SPREAD
     known=c.get('signal_known_ts',0)
-    if not 0<=now-known<trigger_age_limit(c.get('trigger_tf')) or c.get('signal_id') in consumed or c.get('signal_event_key') in consumed:return None
-    if known<=max((h['closed_ts'] for h in history if h.get('symbol')==c['symbol']),default=0):return None
+    if not 0<=now-known<trigger_age_limit(c.get('trigger_tf')):
+        clean_diag.note('PREPARE_SIGNAL_AGE');return None
+    if c.get('signal_id') in consumed or c.get('signal_event_key') in consumed:
+        clean_diag.note('PREPARE_SIGNAL_CONSUMED');return None
+    if known<=max((h['closed_ts'] for h in history if h.get('symbol')==c['symbol']),default=0):
+        clean_diag.note('PREPARE_SIGNAL_BEFORE_LAST_CLOSE');return None
     c.update(v167=True,model_schema=ST_SCHEMA if is_st else LEGACY_SCHEMA,alpha_profile=PROFILE,v167_route='SUPERTREND' if is_st else 'LEGACY',alpha_execution=True,alpha_limit_strict=True,contract_spec=base['contract_spec'],v167_correlations=correlations,status='READY',rejection_codes=[])
     quote=base['ask' if c['side']==1 else 'bid'];tick=c['tick']
-    if c['order_type']=='MARKET' and not is_st and abs(quote-float(c['reference']))>float(c['chase_cap'])+1e-9:return None
-    if c['order_type']=='LIMIT' and c['side']*(quote-c['entry'])<tick*.5:return None
-    if not recover_ok(c,unfilled,now,m1,sc.atr,quote):return None
+    if c['order_type']=='MARKET' and not is_st and abs(quote-float(c['reference']))>float(c['chase_cap'])+1e-9:
+        clean_diag.note('PREPARE_MARKET_CHASE');return None
+    if c['order_type']=='LIMIT' and c['side']*(quote-c['entry'])<tick*.5:
+        clean_diag.note('PREPARE_LIMIT_NOT_RESTING');return None
+    if not recover_ok(c,unfilled,now,m1,sc.atr,quote):
+        clean_diag.note('PREPARE_RETRY_BLOCKED');return None
     if not is_st and c['family']=='MOMENTUM':
         f=momentum_evidence(c,m1,m5,now,quote,sc.atr);c['v167_momentum']=f
-        if f['lost'] or f['reversed_impulse']:return None
-        if c['order_type']=='MARKET' and (f['late'] or f['fading']):return None
+        if f['lost'] or f['reversed_impulse']:
+            clean_diag.note('PREPARE_MOMENTUM_LOST_OR_REVERSED');return None
+        if c['order_type']=='MARKET' and (f['late'] or f['fading']):
+            clean_diag.note('PREPARE_MARKET_MOMENTUM_LATE_OR_FADING');return None
         c['risk_multiplier']=float(c.get('risk_multiplier',1.))*clip(.65+.35*f['quality'],.5,1.)
     c=exit_policy(c,clean_primary=True) if clean_primary is True else exit_policy(c);loss=1+cost_r(c,c['stop'],partial=False)
-    if min(c['entry'],c['stop'],c['tp'],c['risk'])<=0 or c['side']*(c['entry']-c['stop'])<=0 or (clean_primary is not True and c['net_rr']<(1.5*loss if is_st else 1.15) and not (defer_target and c.get('v1684_deferred_target'))):return None
+    if min(c['entry'],c['stop'],c['tp'],c['risk'])<=0 or c['side']*(c['entry']-c['stop'])<=0 or (clean_primary is not True and c['net_rr']<(1.5*loss if is_st else 1.15) and not (defer_target and c.get('v1684_deferred_target'))):
+        clean_diag.note('PREPARE_FINAL_GEOMETRY_INVALID' if clean_primary is True else 'PREPARE_FINAL_GEOMETRY_OR_LEGACY_NET_RR');return None
     feat=regime_features(m1,now,tick);pot=economic_geometry(c,feat);c['v167_potential']=pot
     # Soft regime sizing, never a family gate. Unknown prior remains neutral.
     arch=c['alpha_exit_policy'];aligned=feat['side']==c['side'];w=1.
