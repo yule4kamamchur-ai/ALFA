@@ -130,6 +130,7 @@ def legacy_allowed(c):
 def final_coexistence_model(c, nominal, decision, wall):
     # Actual create boundary. Scope authority comes only from run(), not a
     # candidate marker, and never from a replay or isolated Shadow.
+    if c.get('_clean_v2_adaptive_baseline') is True:return None
     scope = _SCOPE.get()
     end = scoped_coexistence_end(nominal)
     if (not coexistence_mode(nominal)
@@ -169,6 +170,7 @@ def legacy_deals_authorized(c, nominal, wall):
 
 def phase_two_authorized(c, nominal, wall):
     """Explicit protected native phase2 authority; never extends Legacy."""
+    if c.get('_clean_v2_adaptive_baseline') is True:return False
     scope=_SCOPE.get()
     if not (scope and scope.get("two_phase") is True and scope.get("nominal_ms")==nominal
             and type(wall) is int and type(nominal) is int and nominal<=wall
@@ -362,8 +364,13 @@ def _side_edge(b, side):
     return b.low if side == 1 else b.high
 
 
-def detect(base, series, now, consumed, spec):
+def detect(base, series, now, consumed, spec, *, clean_primary=None):
     """Closed M1 stop run through a prior M5 extreme followed by a micro structure break."""
+    if clean_primary is None:
+        # Nomination and protected requote both run this exact detector.
+        from alfa_clean_profile import economics_v2
+        clean_primary=_SCOPE.get() is not None and economics_v2()
+    clean=clean_primary is True
     m = [b for b in series[0] if b.ts + MINUTE <= now][-30:]
     f = [b for b in series[1] if b.ts + 5*MINUTE <= now][-72:]
     def reject(reason, **kwargs):
@@ -446,7 +453,9 @@ def detect(base, series, now, consumed, spec):
     levels = []
     for i in range(2,len(f)-2):
         price = far(f[i])
-        if not 2 <= side*(price-e)/risk <= 3.5:
+        if clean:
+            if side*(price-e)<=0:continue
+        elif not 2 <= side*(price-e)/risk <= 3.5:
             continue
         if not contiguous(f[i-2:],5*MINUTE,len(f)-i+2):
             continue
@@ -456,7 +465,7 @@ def detect(base, series, now, consumed, spec):
         return reject_candidate('NO_CONFIRMED_TARGET',order=order)
     tp = directional_round(min(levels,key=lambda p: side*p),tick,-side)
     rr = side*(tp-e)/risk
-    if rr<2:
+    if (clean and not 1.70 <= rr <= 3.5) or (not clean and rr<2):
         return reject_candidate('TARGET_RR',order=order)
     if side*(tp-quote)<=tick:
         return reject_candidate('TARGET_NOT_AHEAD',order=order)
@@ -517,7 +526,17 @@ def nominate(base,series,now,consumed,spec):
                 if book.get(slot+'_active'):
                     _observe('NOMINATION','ACTIVE_POSITION',base,now)
                     return []
-        detected = detect(base,series,now,consumed,spec)
+        from alfa_clean_profile import economics_v2
+        baseline=[]
+        if economics_v2():
+            # Preserve the old detector's separately issued observation
+            # identity. It is never an authority for native admission/JIT.
+            baseline=[dict(c,_clean_v2_adaptive_baseline=True) for c in detect(base,series,now,consumed,spec,clean_primary=False) if not cooling(book,c,now)]
+            for c in baseline:
+                scope.setdefault('baseline_issued',{})[c['signal_id']]=(now,identity(c))
+            detected=[dict(c,_clean_v2_adaptive_primary=True) for c in detect(base,series,now,consumed,spec,clean_primary=True)]
+        else:
+            detected = detect(base,series,now,consumed,spec)
         rows = [c for c in detected if not cooling(book,c,now)]
         if not detected:
             _observe('NOMINATION','NO_DETECTOR_CANDIDATE',base,now)
@@ -529,7 +548,7 @@ def nominate(base,series,now,consumed,spec):
             scope['issued'][c['signal_id']] = (now,identity(c))
             scope['counts'][c['order_type']] += 1
             _observe_candidate('NOMINATION','NOMINATED',base,now,c)
-        return rows
+        return baseline+rows
     except (KeyError,TypeError,ValueError,OverflowError,ArithmeticError,IndexError):
         scope['counts']['errors'] += 1
         _observe('NOMINATION','DETECTOR_ERROR',base,now)
@@ -544,7 +563,7 @@ def verified(c,now):
     scope = _SCOPE.get()
     return (scope is not None and c.get('status')=='READY' and not c.get('rejection_codes')
             and c.get('v167_route')=='SMC_SWEEP_MSS' and marked(c)
-            and scope['issued'].get(c.get('signal_id')) == (now,identity(c)))
+            and scope.get('baseline_issued' if c.get('_clean_v2_adaptive_baseline') is True else 'issued',{}).get(c.get('signal_id')) == (now,identity(c)))
 
 
 def reversal(c,verdict,now):

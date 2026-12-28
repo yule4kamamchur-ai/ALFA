@@ -11,6 +11,66 @@ ROUTES=frozenset(('LIQUIDITY_SWEEP','SMC_SWEEP_MSS','SMC_FVG','SMC_ORDER_BLOCK',
 SYMBOLS=frozenset(s+'_USDT' for s in ('SOL','LINK','LTC','APT','ORDI','SUI','NEAR','AVAX','ETH','XRP','DOGE','BNB'))
 MAX_RISK_USD=7.50
 TARGET_RISK_USD=4.50
+ECONOMICS_V2='ALFA_CLEAN_ECONOMICS_V2'
+EXCEPTION_CAP_USD=8.25
+MIN_GROSS_RR=Decimal('1.70')
+MAX_COST_R=Decimal('.12')
+
+def economics_v2():
+    # Only the existing protected clean native PAPER ContextVar grants scope.
+    if not enabled() or draining() or os.getenv(ECONOMICS_V2)!='true':return False
+    from alfa_target10_shadow import current_policy
+    return current_policy() is None
+
+def structural_scope(c):
+    return economics_v2() and canonical_route(c) is not None
+
+def cost_proof(c):
+    """Explicit native nonpartial fee/slippage/spread inputs at original geometry."""
+    from mexc_opportunity import cost_r
+    try:
+        if any(type(c.get(k,c.get(f))) not in (int,float) or not math.isfinite(c.get(k,c.get(f))) or c.get(k,c.get(f))<0
+               for k,f in (('entry_fee_rate','fee_rate'),('exit_fee_rate','fee_rate'),('entry_slip_rate','slippage_rate'),('exit_slip_rate','slippage_rate'))):return None
+        if type(c.get('spread_cost_rate')) not in (int,float) or not math.isfinite(c['spread_cost_rate']) or c['spread_cost_rate']<0:return None
+        values=[cost_r(c,c[k],partial=False) for k in ('stop','tp')]
+        if not all(math.isfinite(v) and v>=0 for v in values):return None
+        # Exact equivalent of cost_r(partial=False), using decimal exchange
+        # geometry rather than a floating-point subtraction at the boundary.
+        dec=lambda v:Decimal(str(v))
+        e,sl,tp=map(dec,(c['entry'],c['stop'],c['tp']))
+        d=abs(e-sl)
+        if d<=0:return None
+        ir=dec(c.get('entry_fee_rate',c.get('fee_rate')))+dec(c.get('entry_slip_rate',c.get('slippage_rate')))
+        er=dec(c.get('exit_fee_rate',c.get('fee_rate')))+dec(c.get('exit_slip_rate',c.get('slippage_rate')))+dec(c['spread_cost_rate'])
+        exact=max(ir*e+er*sl,ir*e+er*tp)
+        return {'sl_cost_r':values[0],'tp_cost_r':values[1],'max_cost_r':max(values),
+                'max_cost_r_numerator':str(exact),'cost_r_denominator':str(d),
+                'within_cap':exact<=MAX_COST_R*d}
+    except (KeyError,TypeError,ValueError,OverflowError,ZeroDivisionError):return None
+
+def gross_reason(c):
+    """Pure historical-replayable policy; caller must enforce scope or witness."""
+    try:
+        s=c['side'];e,sl,tp=(Decimal(str(c[k])) for k in ('entry','stop','tp'))
+        if type(s) is not int or s not in (-1,1) or not all(v.is_finite() and v>0 for v in (e,sl,tp)):return 'ALFA_PRIMARY_GROSS_RR_UNKNOWN'
+        d=s*(e-sl);g=s*(tp-e)
+        if min(d,g)<=0:return 'ALFA_PRIMARY_GROSS_RR_UNKNOWN'
+        # All V2 targets must be observed natural structure, not synthetic R
+        # multiples. BASE proof and native frozen identity remain independent gates.
+        if c.get('target_kind') not in ('CONFIRMED_LIQUIDITY','V1684_CONFIRMED_ZONE','V168_CONFIRMED_SWING'):
+            return 'ALFA_CLEAN_STRUCTURAL_TARGET_UNKNOWN'
+        if g>=2*d:return None
+        if g<MIN_GROSS_RR*d:return 'ALFA_CLEAN_GROSS_RR_LT_1_70'
+        proof=cost_proof(c)
+        if proof is None:return 'ALFA_CLEAN_COST_R_UNKNOWN'
+        if proof['within_cap'] is not True:return 'ALFA_CLEAN_COST_R_GT_0_12'
+        # Existing ALTERNATIVE_BASE remains subject to its full separate
+        # historical/live proof (including its unchanged 1.8 minimum).
+        if c.get('primary_target_origin') not in ('NATIVE_DETECTOR','NATIVE_BASE','ALTERNATIVE_BASE'):
+            return 'ALFA_CLEAN_LOW_RR_TARGET_UNKNOWN'
+        return None
+    except (KeyError,TypeError,ValueError,InvalidOperation):return 'ALFA_PRIMARY_GROSS_RR_UNKNOWN'
+
 H1_STOP_MIN=Decimal('.012')
 H1_STOP_MAX=Decimal('.030')
 ROUTE_BLOCKED='ALFA_CLEAN_PROFILE_ROUTE_BLOCKED'

@@ -216,7 +216,7 @@ def detector_continuation_retest_proposal(sc,c,series,zones,now,*,base,consumed,
     return out
 
 
-def displaced(c,series,zones,now,*,reachability_research=None,_confirmed_continuation_retest_token=None):
+def displaced(c,series,zones,now,*,reachability_research=None,_confirmed_continuation_retest_token=None,clean_primary=False):
     """Rest behind confirmed M5 liquidity or a live OB distal edge. H1 stop
     must be beyond a confirmed, unbroken swing in the requested 1.2--3.0% band.
     No invented H1 anchor or widening just to meet a dollar risk target.
@@ -273,6 +273,10 @@ def displaced(c,series,zones,now,*,reachability_research=None,_confirmed_continu
     if reachability_research is not None:
         screen=ttl_reach_budget(five,s,a,now,reachability_research.get('ttl_seconds'))
         reachability_research.update(screen,screened=0,native_valid_examined=0)
+    clean=clean_primary is True
+    original_anchor=c.get('structural_stop')
+    if clean and (type(original_anchor) not in (float,int) or not math.isfinite(original_anchor) or original_anchor<=0):
+        return [],'V171_ORIGINAL_INVALIDATION_UNKNOWN'
     anchors=list(_pivots(hour[-96:],s,3600000));out=[];seen=set()
     for price,level,known,kind in sorted(levels,key=lambda x:abs(quote-x[0])):
         e=directional_round(price,tick,-s)
@@ -281,6 +285,7 @@ def displaced(c,series,zones,now,*,reachability_research=None,_confirmed_continu
         stops=[]
         for anchor,anchor_known in anchors:
             stop=directional_round(anchor-s*max(2*tick,.1*ah),tick,-s);d=s*(e-stop)
+            if clean and s*(original_anchor-stop)+tick*1e-6<max(2*tick,.1*ah):continue
             if source and (s*(distal-stop)<tick*.5 or s*(float(c.get('structural_stop') or c['stop'])-stop)<-tick*1e-6):continue
             if kind=='ORIGIN_RETEST' and s*(float(c.get('structural_stop') or c['stop'])-stop)<-tick*1e-6:continue
             if stop>0 and H1_STOP_MIN-1e-10<=d/e<=H1_STOP_MAX+1e-10 and s*(quote-stop)>0:stops.append((d,stop,anchor,anchor_known))
@@ -303,7 +308,7 @@ def displaced(c,series,zones,now,*,reachability_research=None,_confirmed_continu
         return [],'V171_REACHABILITY_RESEARCH_SCREENED'
     return out,'V171_NO_DISPLACED_STRUCTURE' if not out else 'V171_DISPLACED_LIMIT'
 
-def market_variant_reason(c,series,now):
+def market_variant_reason(c,series,now,*,clean_primary=False):
     """Return (variant_or_None, reason_code) for passive MARKET diagnostics.
     Identical decision logic to market_variant(); never alters eligibility.
     """
@@ -328,9 +333,14 @@ def market_variant_reason(c,series,now):
         return None,'V171_MKT_STRUCTURE_STALE'
     ah=scale(hour)
     if not ah:return None,'V171_MKT_NO_ATR'
+    clean=clean_primary is True
+    original_anchor=c.get('structural_stop')
+    if clean and (type(original_anchor) not in (float,int) or not math.isfinite(original_anchor) or original_anchor<=0):
+        return None,'V171_ORIGINAL_INVALIDATION_UNKNOWN'
     stops=[]
     for anchor,known in _pivots(hour[-96:],s,3600000):
         stop=directional_round(anchor-s*max(2*tick,.1*ah),tick,-s);d=s*(e-stop)
+        if clean and s*(original_anchor-stop)+tick*1e-6<max(2*tick,.1*ah):continue
         if stop>0 and H1_STOP_MIN-1e-10<=d/e<=H1_STOP_MAX+1e-10 and s*(old_stop-stop)>=-tick*1e-6 and s*((bid if s==1 else ask)-stop)>0 and ask-bid<=.20*d:
             stops.append((d,stop,anchor,known))
     if not stops:return None,'V171_MKT_NO_H1_ANCHOR_IN_BAND'
@@ -338,19 +348,27 @@ def market_variant_reason(c,series,now):
     # Original detector TP is preserved only if its structural level remains
     # valid with the new stop. Otherwise potential_targets searches fresh zones.
     tp=float(c['tp']);kind=c.get('target_kind')
-    if kind=='SMC_PLACEHOLDER' or not math.isfinite(tp) or s*(tp-e)<1.8*d:
+    if clean:
+        # Retain a real original level regardless of RR. The target search
+        # must never promote a farther target to NATIVE_BASE because the
+        # original missed the economic threshold.
+        if kind=='SMC_PLACEHOLDER':
+            tp=e+s*d
+        elif not math.isfinite(tp) or tp<=0 or s*(tp-e)<=0:
+            return None,'V171_MKT_ORIGINAL_TARGET_INVALID'
+    elif kind=='SMC_PLACEHOLDER' or not math.isfinite(tp) or s*(tp-e)<1.8*d:
         tp=e+s*d;kind='SMC_PLACEHOLDER'
     return ({**c,**cost,'entry':e,'stop':stop,'risk':d,'tp':tp,'target_kind':kind,'order_type':'MARKET','maker_pullback':False,
             'fee_rate':(cost['entry_fee_rate']+cost['exit_fee_rate'])/2,'slippage_rate':(cost['entry_slip_rate']+cost['exit_slip_rate'])/2,
             'spread_cost_rate':st.EXTRA_SPREAD+(ask-bid)/(2*e),'v1684_entry_optimizer':True,'structural_anchor':anchor,
             'v171_entry':{'kind':'MARKET_H1_CONFIRMED','level':e,'known':now,'h1_anchor':anchor,'h1_known':known}},'OK')
 
-def market_variant(c,series,now):
+def market_variant(c,series,now,*,clean_primary=False):
     """Keep an independently READY MARKET signal, not a converted pending LIMIT.
     Same confirmed H1 anchors, stop band, spread and cost requirements as DNA.
     Rebuild TP for the actual executable entry; never chase a displaced level.
     """
-    return market_variant_reason(c,series,now)[0]
+    return (market_variant_reason(c,series,now,clean_primary=True) if clean_primary is True else market_variant_reason(c,series,now))[0]
 
 def tag(c):
     # DNA has rebuilt entry/stop. The legacy SMC reprice coordinates are no
