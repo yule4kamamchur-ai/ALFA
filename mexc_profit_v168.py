@@ -2418,6 +2418,10 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
             if positions(book) or {r['issue'] for r in receipts}!=expected or any(r['status'] not in ('EXECUTED','ALREADY_CLOSED') for r in receipts):
                 raise ValueError('Clean evaluation cutover requires exact terminal native closures and flat account')
             evaluation_epoch.start(book,now,bal,totals,operation_id=clean_cutover['operation_id'],flat=True)
+            from ops.alfa_clean_cutover_guard import RECEIPT,record
+            receipt=record(clean_cutover,now)
+            book[evaluation_epoch.KEY][RECEIPT]=deepcopy(receipt)
+            summary[RECEIPT]=receipt
         if evaluation_epoch.KEY in book:evaluation_epoch.present(book,summary,totals,now)
         if clean_profile.enabled():summary['clean_profile']={'version':clean_profile.PROFILE,'allowed_routes':sorted(clean_profile.ROUTES),'target_risk_usd':clean_profile.TARGET_RISK_USD,'max_risk_usd':clean_profile.MAX_RISK_USD}
     book['last_summary']=summary;return summary
