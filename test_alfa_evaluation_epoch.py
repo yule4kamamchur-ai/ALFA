@@ -133,4 +133,131 @@ class EpochTest(unittest.TestCase):
         self.assertEqual(v['losses'],0);self.assertEqual(v['wins'],0)
         self.assertIsNone(v['pf'])
 
+
+    def test_floor_bands_exact_boundaries_new_and_unknown(self):
+        b=book();self.start(b)
+        fixtures=[(103.399999999, 'GROSS_LT1_70', -3.),
+                  (103.4, 'GROSS_1_70_TO_LT2', 5.),
+                  (103.999999999, 'GROSS_1_70_TO_LT2', 0.),
+                  (104., 'GROSS_GE2', 11.),
+                  (110.2, 'GROSS_GE2', -2.),
+                  (None,'UNKNOWN', -1.)]
+        expected={}
+        t=copy.deepcopy(BASE)
+        for i,(tp,band,net) in enumerate(fixtures,4):
+            r=row(t=1100+i,trade=str(i),net=net)
+            r['alfa_rr_plan']=epoch.rr_plan(active(tp=tp)) if tp is not None else None
+            before=copy.deepcopy(r)
+            self.assertEqual(epoch.record_close(b,r,ordinal=i)['status'],'RECORDED')
+            self.assertEqual(r,before)
+            self.assertEqual(epoch.record_close(b,r,ordinal=i)['status'],'DUPLICATE')
+            t['trades']+=1;t['wins']+=int(net>0);t['net_usd']+=net
+            t['gross_profit']+=max(net,0.);t['gross_loss']+=max(-net,0.)
+            expected.setdefault(band,[]).append(net)
+        s=summary(balance=500.+t['net_usd'],equity=500.+t['net_usd'],now=1200)
+        v=epoch.present(b,s,t,1200)
+        self.assertEqual(v['status'],'OBSERVED')
+        bands=v['rr_floor_bands']
+        self.assertEqual(set(bands),set(expected)|{'LEGACY_LT2_UNSPLIT'})
+        for band,values in expected.items():
+            self.assertEqual(bands[band]['trades'],len(values))
+            self.assertEqual(bands[band]['net_usd'],sum(values))
+            self.assertEqual(bands[band]['wins'],sum(x>0 for x in values))
+            self.assertEqual(bands[band]['losses'],sum(x<0 for x in values))
+        self.assertEqual(bands['GROSS_GE2']['planned_gross_rr_n'],2)
+        self.assertEqual(bands['LEGACY_LT2_UNSPLIT']['trades'],0)
+        self.assertEqual(v['rr_buckets']['GROSS_LT2']['trades'],3)
+        self.assertEqual(sum(z['trades'] for z in bands.values()),v['origins']['BOT']['trades'])
+
+    def test_floor_band_legacy_unsplit_migration_and_exact_short(self):
+        b=book();self.start(b)
+        r=row(net=-2.,item=active(tp=103.8))
+        self.assertEqual(epoch.record_close(b,r,ordinal=4)['status'],'RECORDED')
+        del b[epoch.KEY]['rr_sub2']
+        before=copy.deepcopy(b)
+        self.assertEqual(epoch.record_close(b,r,ordinal=4)['status'],'DUPLICATE')
+        self.assertEqual(b,before)
+        t=dict(trades=4,wins=1,net_usd=-6.25,gross_profit=5.,gross_loss=11.25)
+        s=summary(balance=493.75,equity=493.75,now=1100)
+        bands=epoch.present(b,s,t,1100)['rr_floor_bands']
+        self.assertEqual(bands['LEGACY_LT2_UNSPLIT']['trades'],1)
+        self.assertEqual(bands['GROSS_1_70_TO_LT2']['trades'],0)
+        # Legacy close digest and receipt remain untouched.
+        item=active(entry=100,stop=110,tp=83);item['side']=-1
+        r=row(t=1200,trade='short',net=5.,item=item)
+        self.assertEqual(epoch.record_close(b,r,ordinal=5)['status'],'RECORDED')
+        t=dict(trades=5,wins=2,net_usd=-1.25,gross_profit=10.,gross_loss=11.25)
+        s=summary(balance=498.75,equity=498.75,now=1200)
+        bands=epoch.present(b,s,t,1200)['rr_floor_bands']
+        self.assertEqual(bands['LEGACY_LT2_UNSPLIT']['net_usd'],-2.)
+        self.assertEqual(bands['GROSS_1_70_TO_LT2']['net_usd'],5.)
+        self.assertEqual(bands['GROSS_1_70_TO_LT2']['planned_gross_rr_mean'],1.7)
+        # A manual close in the low RR band never counts.
+        r=row(t=1300,trade='manual',net=-1.,origin='MANUAL',item=item)
+        self.assertEqual(epoch.record_close(b,r,ordinal=6)['status'],'RECORDED')
+        t=dict(trades=6,wins=2,net_usd=-2.25,gross_profit=10.,gross_loss=12.25)
+        s=summary(balance=497.75,equity=497.75,now=1300)
+        self.assertEqual(epoch.present(b,s,t,1300)['rr_floor_bands'],bands)
+
+    def test_floor_bands_corruption_does_not_poison_existing_epoch(self):
+        b=book();self.start(b);b[epoch.KEY]['rr_sub2']={'GROSS_LT1_70':{'trades':99}}
+        before=copy.deepcopy(b)
+        s=summary()
+        v=epoch.present(b,s,BASE,1000)
+        self.assertEqual(v['status'],'OBSERVED')
+        self.assertIsNone(v['rr_floor_bands'])
+        r=row(item=active(tp=103.8))
+        self.assertEqual(epoch.record_close(b,r,ordinal=4)['status'],'RECORDED')
+        t=dict(trades=4,wins=2,net_usd=8.05,gross_profit=17.3,gross_loss=9.25)
+        s=summary(balance=508.05,equity=508.05,now=1100)
+        v=epoch.present(b,s,t,1100)
+        self.assertEqual(v['status'],'OBSERVED')
+        self.assertEqual(v['rr_buckets']['GROSS_LT2']['trades'],1)
+        self.assertIsNone(v['rr_floor_bands'])
+        self.assertEqual(b[epoch.KEY]['rr_sub2'],before[epoch.KEY]['rr_sub2'])
+
+
+    def test_floor_band_semantically_impossible_plan_witness_unknown(self):
+        # Corrupt only aggregate telemetry, while canonical money/counters and
+        # receipt order still reconcile. Never publish an impossible RR band.
+        fixtures=[(103.8,'GROSS_LT2','GROSS_1_70_TO_LT2',3.,1,False),
+                  (103.2,'GROSS_LT2','GROSS_LT1_70',1.8,1,False),
+                  (104.,'GROSS_2_TO_LT3',None,1.9,1,False),
+                  (103.8,'GROSS_LT2',None,2.00000001,1,True),
+                  (None,'UNKNOWN',None,1.8,1,False),
+                  (103.8,'GROSS_LT2','GROSS_1_70_TO_LT2',0.,0,False)]
+        for tp,oldband,subband,total,n,legacy in fixtures:
+            with self.subTest(tp=tp,subband=subband,total=total,n=n,legacy=legacy):
+                b=book();self.start(b)
+                r=row(net=1.)
+                r['alfa_rr_plan']=epoch.rr_plan(active(tp=tp)) if tp is not None else None
+                self.assertEqual(epoch.record_close(b,r,ordinal=4)['status'],'RECORDED')
+                state=b[epoch.KEY]
+                raw=state['rr_buckets'][oldband]
+                raw.update(planned_gross_rr_sum=total,planned_gross_rr_n=n)
+                if subband:
+                    state['rr_sub2'][subband].update(planned_gross_rr_sum=total,planned_gross_rr_n=n)
+                if legacy:del state['rr_sub2']
+                t=dict(trades=4,wins=2,net_usd=-3.25,gross_profit=6.,gross_loss=9.25)
+                s=summary(balance=496.75,equity=496.75,now=1100)
+                v=epoch.present(b,s,t,1100)
+                self.assertEqual(v['status'],'OBSERVED')
+                self.assertEqual(v['rr_buckets'][oldband]['trades'],1)
+                self.assertIsNone(v['rr_floor_bands'])
+
+
+    def test_floor_band_repeated_exact_boundary_roundoff_not_unknown(self):
+        b=book();self.start(b)
+        for i in range(13):
+            r=row(t=1101+i,trade='boundary-'+str(i),net=1.,item=active(tp=103.4))
+            self.assertEqual(r['alfa_rr_plan']['planned_gross_rr'],1.7)
+            self.assertEqual(epoch.record_close(b,r,ordinal=4+i)['status'],'RECORDED')
+        t=dict(trades=16,wins=14,net_usd=8.75,gross_profit=18.,gross_loss=9.25)
+        s=summary(balance=508.75,equity=508.75,now=1200)
+        v=epoch.present(b,s,t,1200)
+        self.assertEqual(v['status'],'OBSERVED')
+        self.assertEqual(v['rr_floor_bands']['GROSS_1_70_TO_LT2']['trades'],13)
+        self.assertAlmostEqual(v['rr_floor_bands']['GROSS_1_70_TO_LT2']['planned_gross_rr_mean'],1.7)
+        self.assertEqual(v['rr_floor_bands']['GROSS_LT1_70']['trades'],0)
+
 if __name__=='__main__':unittest.main()

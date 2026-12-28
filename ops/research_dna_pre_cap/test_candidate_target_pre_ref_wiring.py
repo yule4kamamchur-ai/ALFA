@@ -29,7 +29,7 @@ def _native_seams():
     if "PRE_REF_SEAM" in globals() and "BIND_SEAM" in globals():
         return PRE_REF_SEAM,BIND_SEAM
     source=(SOURCE_ROOT/"mexc_profit_v168.py").read_bytes()
-    if hashlib.sha256(source).hexdigest()!="a7b1e6c80099618c5d82ea46d8cabeb22ac542c4a259eedd2cfc844f16128971":
+    if hashlib.sha256(source).hexdigest()!="3a63fb1cba0d2306231a9de13e7e076506af70ef3dea0991087f4b76f19e6664":
         raise AssertionError("exact reviewed target-source profit fixture required")
     src=source.decode("utf-8")
     start="                target_source_ref=None\n"
@@ -78,7 +78,7 @@ def run(enable,changed=False):
                     return None
                 # Compile only exact native source statements bracketing the
                 # one existing first-reference size and actual audit.target.
-                ctx=dict(target_source_ref=None,private_policy=None,target_pre_ref=target,audit=audit,audit_id=raw_id,
+                ctx=dict(clean_ref=False,target_source_ref=None,private_policy=None,target_pre_ref=target,audit=audit,audit_id=raw_id,
                     rawc=raw,c=c,book=b,candidate_book=b,cap=cap,replaceable=None,state=state,now=NOW,size=size,
                     option={"fixture":True})
                 exec(pre_ref_seam,ctx)

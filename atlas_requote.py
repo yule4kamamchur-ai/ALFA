@@ -60,11 +60,13 @@ def _geometry(c, snap, ticker, decision):
                  and c.get('limit_ttl_min')==15 and not c.get('v177_two_step_limit')
                  and Decimal(str(entry))%Decimal(str(tick))==0
                  and side*(Decimal(str(price))-Decimal(str(entry)))>=Decimal(str(tick)),'PASSIVE_TICK')
+    from alfa_clean_profile import structural_scope
+    clean_v2=engine._primary_budget_enabled() and structural_scope(c)
     risk = side*(entry-c['stop'])
     _require(risk>0 and side*(c['tp']-price)>0 and side*(price-c['stop'])>0
-             and not engine._primary_final_gross_reason(entry,c['stop'],c['tp'],side),'GROSS_RR')
+             and (clean_v2 or not engine._primary_final_gross_reason(entry,c['stop'],c['tp'],side)),'GROSS_RR')
     rr = side*(c['tp']-entry)/risk
-    _require(not c.get('v168_tp_band') or engine.tp_band(rr)==c['v168_tp_band'],'TARGET_BAND')
+    _require(not c.get('v168_tp_band') or (engine.tp_band(rr) or ('BASE' if clean_v2 and rr>=1.70-1e-10 else None))==c['v168_tp_band'],'TARGET_BAND')
     # Never improve costs using a narrower new quote. Charge any spread increase.
     spread = float(c['spread_cost_rate'])+max(0.,(ask-bid)/(2*entry)-(c['ask']-c['bid'])/(2*c['entry']))
     _require(math.isfinite(spread) and spread>=0,'COST')
@@ -77,6 +79,7 @@ def _geometry(c, snap, ticker, decision):
     fresh.update(bid=bid,ask=ask,entry=entry,price=float(ticker['lastPrice']),reference=price,
                  quote_ts=q,liquidation_mark=mark,risk=risk,rr=rr,spread_cost_rate=spread)
     fresh['net_rr']=fresh['net_rr_estimate']=rr-cost_r(fresh,c['tp'],partial=False)
+    if clean_v2:_require(not engine._active_gross_reason(fresh),'GROSS_RR_COST')
     _require(jit._fresh_quote(fresh,snap,decision),'QUOTE')
     # Only native SL and TP may be carried to a new entry. ALT proofs bind
     # their original quote and cannot be transferred to another price.
@@ -95,7 +98,11 @@ def _fund(fresh,book,budget,now):
     z=p.size(fresh,trial,budget,primary_final=True)
     _require(p._primary_funded_preview_money_ok(fresh,z),'SIZING')
     reserve=z['portfolio_reserved_risk_usd']
-    _require(p.reservations(trial,now)[0]+reserve<=15 and 0<reserve<=7.5 and z['v168_net_tp_usd']>=10 and z['v168_net_rr_usd']<=5
+    from alfa_clean_profile import structural_scope,EXCEPTION_CAP_USD
+    w=z.get('primary_leverage_witness') or {}
+    exception=(structural_scope(fresh) and w.get('funded_economics_policy')==p.CLEAN_ECONOMICS_V2_POLICY
+               and type(w.get('risk_exception')) is dict and 0<z['risk_usd']<=7.5)
+    _require(p.reservations(trial,now)[0]+reserve<=15 and 0<reserve<=(EXCEPTION_CAP_USD if exception else 7.5) and z['v168_net_tp_usd']>=10 and z['v168_net_rr_usd']<=5
              and 1<=z['v168_leverage']<=10 and not p.is_quiet_hours(now),'MONEY')
     fresh['sizing']=z
     _require(p._cat_a_admit_check(trial,fresh,now)[0],'CATEGORY_A')

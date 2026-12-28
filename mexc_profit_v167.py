@@ -61,14 +61,14 @@ def estimate(c,history,unfilled,now):
     p=1. if route=='MARKET' else (2+fills)/(4+fills+misses)
     return {'expected_r':total/(12+weight),'p_fill':p,'effective_n':weight,'n':n,'fill_weight':fills,'miss_weight':misses,'status':'SHRUNK_PAPER' if n else 'COLD_START_NEUTRAL'}
 
-def exit_policy(c):
+def exit_policy(c,*,clean_primary=False):
     a='TREND' if c['model_schema']==ST_SCHEMA else FAMILY_ARCH[c['family']]
     c.update(alpha_exit_policy='V167_'+a,tp1_enabled=False,tp1=None,time_stop_enabled=False,idea_review_enabled=False,be_trigger=None)
     e,d,s,t=float(c['entry']),float(c['risk']),int(c['side']),float(c['tick'])
     # Cap, never extend past the detector's structural liquidity target.
     max_r={'TREND':2.5,'RETEST':2.5,'REVERSAL':2.0}[a]
     original=float(c['tp'])
-    if c['model_schema']!=ST_SCHEMA:
+    if c['model_schema']!=ST_SCHEMA and clean_primary is not True:
         candidate=directional_round(e+s*min(max_r*d,s*(original-e)),t,-s)
         # Do not reject an otherwise valid original target just because the
         # experimental archetype's shorter target is uneconomic after costs.
@@ -133,7 +133,7 @@ def passive(sc,c,base,spec,m1,m5,m15,h1,now,force_alt=False):
     if not g['valid'] or g['net_rr']<1.15 or base['ask']-base['bid']>.20*g['risk']:return None
     return {**c,**g,**costs,'entry':level,'order_type':'LIMIT','fee_rate':fee,'slippage_rate':slip,'spread_cost_rate':max(0.,(base['ask']-base['bid'])/(2*level)),'maker_pullback':True,'limit_ttl_min':15,'status':'READY','rejection_codes':[],'v167_recovery':'PASSIVE_RETEST'}
 
-def prepare(sc,base,raw,history,unfilled,consumed,now,m1,m5,m15,h1,spec,correlations,*,supertrend_route=False,defer_target=False):
+def prepare(sc,base,raw,history,unfilled,consumed,now,m1,m5,m15,h1,spec,correlations,*,supertrend_route=False,defer_target=False,clean_primary=False):
     c={**base,**raw};c.pop('_alpha_candidates',None)
     reasons=list(c.get('rejection_codes') or []);is_st=supertrend_route or c.get('setup')=='SUPERTREND_M15_M1_PULLBACK'
     if is_st and c.get('status')!='READY':return None
@@ -173,8 +173,8 @@ def prepare(sc,base,raw,history,unfilled,consumed,now,m1,m5,m15,h1,spec,correlat
         if f['lost'] or f['reversed_impulse']:return None
         if c['order_type']=='MARKET' and (f['late'] or f['fading']):return None
         c['risk_multiplier']=float(c.get('risk_multiplier',1.))*clip(.65+.35*f['quality'],.5,1.)
-    c=exit_policy(c);loss=1+cost_r(c,c['stop'],partial=False)
-    if min(c['entry'],c['stop'],c['tp'],c['risk'])<=0 or c['side']*(c['entry']-c['stop'])<=0 or (c['net_rr']<(1.5*loss if is_st else 1.15) and not (defer_target and c.get('v1684_deferred_target'))):return None
+    c=exit_policy(c,clean_primary=True) if clean_primary is True else exit_policy(c);loss=1+cost_r(c,c['stop'],partial=False)
+    if min(c['entry'],c['stop'],c['tp'],c['risk'])<=0 or c['side']*(c['entry']-c['stop'])<=0 or (clean_primary is not True and c['net_rr']<(1.5*loss if is_st else 1.15) and not (defer_target and c.get('v1684_deferred_target'))):return None
     feat=regime_features(m1,now,tick);pot=economic_geometry(c,feat);c['v167_potential']=pot
     # Soft regime sizing, never a family gate. Unknown prior remains neutral.
     arch=c['alpha_exit_policy'];aligned=feat['side']==c['side'];w=1.

@@ -16,6 +16,7 @@ VERSION='ALFA_EVALUATION_EPOCH_V1'
 PLAN_VERSION='ALFA_INITIAL_RR_PLAN_V1'
 BUCKETS=('GROSS_LT2','GROSS_2_TO_LT3','GROSS_3_TO_5','GROSS_GT5','UNKNOWN')
 ORIGINS=('BOT','MANUAL','UNKNOWN')
+SUB2=('GROSS_LT1_70','GROSS_1_70_TO_LT2')
 TOTAL_FIELDS=('trades','wins','net_usd','gross_profit','gross_loss')
 PLAN_FIELDS=('planned_net_rr','planned_gross_rr','planned_net_tp','planned_loss',
              'planned_loss_cost','planned_tp_cost')
@@ -106,6 +107,128 @@ def _geometry(side,entry,stop,tp):
         return None,'UNKNOWN'
 
 
+
+def _sub2_empty():
+    return {k:_empty(plan=True) for k in SUB2}
+
+
+def _sub2_band(value):
+    # Only called for a verified original GROSS_LT2 plan. Compare exact
+    # original price distances; rounded RR in a label is not evidence.
+    side=value['side']
+    e,sl,t=(Decimal(str(value[k])) for k in ('entry','initial_stop','original_tp'))
+    return SUB2[0] if 100*side*(t-e)<170*side*(e-sl) else SUB2[1]
+
+
+def _valid_plan_row(row):
+    keys=_empty(plan=True)
+    if not isinstance(row,dict) or set(row)!=set(keys):
+        return False
+    if not all(_count(row[k]) for k in ('trades','wins','losses')):
+        return False
+    if row['wins']+row['losses']>row['trades']:
+        return False
+    if not all(_number(row[k]) for k in ('net_usd','gross_profit','gross_loss')):
+        return False
+    if min(row['gross_profit'],row['gross_loss'])<0 or not _near(row['net_usd'],row['gross_profit']-row['gross_loss']):
+        return False
+    return all(_count(row[f+'_n']) and row[f+'_n']<=row['trades']
+               and _number(row[f+'_sum']) and row[f+'_sum']>=0
+               and (row[f+'_n']!=0 or _near(row[f+'_sum'],0.)) for f in PLAN_FIELDS)
+
+
+def _sum_plan_rows(rows):
+    out=_empty(plan=True)
+    for row in rows:
+        if not _valid_plan_row(row):
+            raise ValueError('invalid floor telemetry aggregate')
+        for k,v in row.items():
+            out[k]+=v
+    return out
+
+
+def _valid_floor_semantics(band,row):
+    if not _valid_plan_row(row):
+        return False
+    n=row['planned_gross_rr_n']
+    total=row['planned_gross_rr_sum']
+    if band=='UNKNOWN':
+        return n==0 and total==0.
+    if n!=row['trades']:
+        return False
+    # Receipt classification used exact Decimal geometry. This epsilon is
+    # solely for display validation of aggregated binary float sums, not a
+    # trading gate or cohort membership tolerance. Match dashboard semantics.
+    eps=1e-12
+    if n==0:
+        return abs(total)<=eps
+    mean=total/n
+    if not _number(mean) or mean<=0:
+        return False
+    if band=='GROSS_LT1_70':return mean<1.7+eps
+    if band=='GROSS_1_70_TO_LT2':return 1.7-eps<=mean<2.+eps
+    if band=='GROSS_GE2':return mean>=2.-eps
+    if band=='LEGACY_LT2_UNSPLIT':return mean<2.+eps
+    return False
+
+
+def _floor_view(state):
+    """Additive view; no original receipt or historic epoch state is rewritten.
+
+    Existing sub-2 aggregate alone cannot identify pre-upgrade sub-bands.
+    Retain that residual as explicitly unsplit, including closes made during
+    rollback. A missing extension is not permission to reconstruct history.
+    """
+    try:
+        old=state['rr_buckets']
+        split=state.get('rr_sub2',_sub2_empty())
+        if not isinstance(split,dict) or set(split)!=set(SUB2):
+            return None
+        total=_sum_plan_rows(split.values())
+        orig=old['GROSS_LT2']
+        if not _valid_plan_row(orig):
+            return None
+        residual={k:orig[k]-total[k] for k in orig}
+        # Subtract floating monetary aggregates without manufacturing negative
+        # counts or magnitudes from cancellation noise.
+        for k,v in residual.items():
+            if type(v) is float and abs(v)<1e-7:
+                # Preserve legitimate small negative/positive net amounts.
+                if k!='net_usd' and v<0:residual[k]=0.
+        if not _valid_plan_row(residual):
+            return None
+        ge2=_sum_plan_rows(old[k] for k in ('GROSS_2_TO_LT3','GROSS_3_TO_5','GROSS_GT5'))
+        rows={**split,'GROSS_GE2':ge2,'UNKNOWN':old['UNKNOWN'],
+              'LEGACY_LT2_UNSPLIT':residual}
+        if not all(_valid_floor_semantics(k,v) for k,v in rows.items()):
+            return None
+        combined=_sum_plan_rows(rows.values())
+        bot=state['origins']['BOT']
+        if not all(_near(combined[k],bot[k]) for k in (*TOTAL_FIELDS,'losses')):
+            return None
+        return {k:_public(v,plan=True) for k,v in rows.items()}
+    except (KeyError,TypeError,ValueError,OverflowError,AttributeError):
+        return None
+
+
+def _record_sub2(state,value,net,plan):
+    # Optional observer cannot poison the established epoch accounting.
+    try:
+        split=state.get('rr_sub2',_sub2_empty())
+        if (not isinstance(split,dict) or set(split)!=set(SUB2)
+                or not all(_valid_plan_row(z) for z in split.values())):
+            return
+        new=deepcopy(split)
+        rr=new[_sub2_band(value)]
+        _append(rr,net)
+        for f,val in plan.items():
+            if val is not None:
+                rr[f+'_n']+=1;rr[f+'_sum']+=val
+        if _valid_plan_row(rr):state['rr_sub2']=new
+    except (KeyError,TypeError,ValueError,OverflowError,AttributeError,InvalidOperation):
+        return
+
+
 def rr_plan(active):
     """Freeze a sanitized initial geometry/sizing receipt at native admission only."""
     if not isinstance(active,dict):
@@ -177,7 +300,7 @@ def start(book,now,balance,totals,*,operation_id,flat):
         baseline_admissions=admissions,peak_usdt=float(balance),scan_mdd_usdt=0.,
         last_present_ts=None,last_present_equity=None,last_ordinal=t['trades'],
         last_close_digest=None,origins={k:_empty() for k in ORIGINS},
-        rr_buckets={k:_empty(plan=True) for k in BUCKETS})
+        rr_buckets={k:_empty(plan=True) for k in BUCKETS},rr_sub2=_sub2_empty())
     return {'status':'STARTED'}
 
 
@@ -226,6 +349,8 @@ def record_close(book,row,*,ordinal):
             for f,val in plan.items():
                 if val is not None:
                     rr[f+'_n']+=1;rr[f+'_sum']+=val
+            if bucket=='GROSS_LT2':
+                _record_sub2(new,row['alfa_rr_plan'],net,plan)
         new['last_ordinal']=ordinal;new['last_close_digest']=digest
     except (KeyError,TypeError,ValueError,OverflowError,AttributeError):
         return {'status':'INCOMPLETE','reason':'INVALID_EPOCH_AGGREGATES'}
@@ -279,7 +404,8 @@ def present(book,summary,totals,now):
             'wr_pct':100*w/n if n else None,'pf':max(0.,delta['gross_profit'])/delta['gross_loss'] if delta['gross_loss']>1e-7 else None,
             'scan_mdd_usdt':mdd,'cycles':cycles,'admissions':adm,
             'origins':{k:_public(v) for k,v in origins.items()},
-            'rr_buckets':{k:_public(v,plan=True) for k,v in buckets.items()}}
+            'rr_buckets':{k:_public(v,plan=True) for k,v in buckets.items()},
+            'rr_floor_bands':_floor_view(state)}
         state['peak_usdt']=peak;state['scan_mdd_usdt']=mdd
         state['last_present_ts']=now;state['last_present_equity']=eq
         summary['evaluation_epoch']=view

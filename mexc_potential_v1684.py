@@ -74,13 +74,19 @@ def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None):
     return out
 
 
-def levels(c,series,now,smc_zones=(),*,capture_alt=False):
+def levels(c,series,now,smc_zones=(),*,capture_alt=False,clean_primary=False):
     """Preserve the detector target; add real structural targets without an R cap.
     One closest zone per R band is selected by caller to bound shadow memory.
     """
     if capture_alt and '_primary_alt_source' in c:c={k:v for k,v in c.items() if k!='_primary_alt_source'}
     s,e,tick,d=int(c['side']),float(c['entry']),float(c['tick']),float(c['risk'])
     trace=horizon_diag.source_trace(now) if capture_alt else None
+    clean=clean_primary is True
+    if clean:
+        # The caller's native structure map is causal. Do not let malformed
+        # or future zones create a structural target even in a direct fixture.
+        smc_zones=tuple(q for q in smc_zones if isinstance(q,dict)
+            and type(q.get('known')) is int and 0<q['known']<=now)
     z=zones(c,series,now,smc_zones,capture_alt=True,_source_trace=trace) if capture_alt else zones(c,series,now,smc_zones);tol=max(2*tick,.12*d)
     def info(tp):
         dist=s*(tp-e);between=[x for x in z if x['distance']+tol<dist]
@@ -90,15 +96,34 @@ def levels(c,series,now,smc_zones=(),*,capture_alt=False):
     after=[b for b in complete(series[0],60000,now) if known and b.ts>=known]
     def reachable(tp):
         return c.get('order_type')!='LIMIT' or (s*(tp-quote)>tick*.5 and not any(s*((b.high if s==1 else b.low)-tp)>=0 for b in after))
-    out=[{**c,**{'v1684_'+k:v for k,v in info(float(c['tp'])).items()}}] if c.get('target_kind')!='SMC_PLACEHOLDER' and reachable(float(c['tp'])) else []
+    native=c.get('target_kind')!='SMC_PLACEHOLDER'
+    if clean:
+        # Detector target is native only if it is an actual observed level;
+        # legacy volatility projections and measured moves aren't liquidity.
+        native=c.get('target_kind') in ('CONFIRMED_LIQUIDITY','V1684_CONFIRMED_ZONE','V168_CONFIRMED_SWING')
+        if native and (not math.isfinite(float(c['tp'])) or float(c['tp'])<=0 or s*(float(c['tp'])-e)<=0):
+            return []
+    out=[{**c,**{'v1684_'+k:v for k,v in info(float(c['tp'])).items()}}] if native and reachable(float(c['tp'])) else []
     for x in z:
         tp=directional_round(e+s*x['distance'],tick,-s)
-        if tp<=0 or s*(tp-e)<1.8*d-1e-9 or (c.get('target_kind')!='SMC_PLACEHOLDER' and abs(tp-c['tp'])<tick*.5) or not reachable(tp):continue
+        if clean:
+            if tp<=0 or s*(tp-e)<=0 or (native and abs(tp-c['tp'])<tick*.5) or not reachable(tp):continue
+        elif tp<=0 or s*(tp-e)<1.8*d-1e-9 or (c.get('target_kind')!='SMC_PLACEHOLDER' and abs(tp-c['tp'])<tick*.5) or not reachable(tp):continue
         kind=next((q['kind'] for q in smc_zones if q['side']==-s and abs((q['low'] if s==1 else q['high'])-tp)<=tick),None)
         out.append({**c,'tp':tp,'target_kind':'V1684_CONFIRMED_ZONE',**({'v1686_target_zone':kind} if kind else {}),**{'v1684_'+k:v for k,v in info(tp).items()}})
         alt_receipts.target_level(out[-1],x)
         if capture_alt and '_primary_alt_source' in x:out[-1]['_primary_alt_source']=x['_primary_alt_source']
         horizon_diag.source_target(trace,x,out[-1],now)
+    if clean:
+        # One nearest reachable observed target, fixed before RR or cost.
+        # Even a 0.9R target must be returned and rejected by the host, never
+        # skipped in favour of a farther target just to reach a money floor.
+        nearest=min(out,key=lambda x:s*(float(x['tp'])-e),default=None)
+        from atlas_intraday import marked
+        if marked(c) and (nearest is None or not native or nearest['tp']!=c['tp']):
+            # Do not mutate a detector's cycle-issued Adaptive identity.
+            return []
+        return [nearest] if nearest is not None else []
     # Measured move from a real, closed pre-break range. Projection, not an
     # observed resistance level. Never increase the projection to meet $7.
     trig=c.get('v1688_trigger')
