@@ -37,3 +37,10 @@ jobs:
       - name: Verify isolated P0 replay and causal receipt regressions
         run: |
           "$RUNNER_TEMP/alfa-research/bin/python" -m unittest -v research.test_p0_capital research.test_p0_passage research.test_p0_router
+      - name: Verify isolated entry probability calibration contracts
+        env:
+          OMP_NUM_THREADS: '1'
+          OPENBLAS_NUM_THREADS: '1'
+          MKL_NUM_THREADS: '1'
+        run: |
+          "$RUNNER_TEMP/alfa-research/bin/python" -m unittest -v research.test_entry_probability
