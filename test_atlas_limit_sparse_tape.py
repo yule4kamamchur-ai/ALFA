@@ -91,6 +91,43 @@ class SparseLimitTests(TestCase):
             sel,book,cyc,calls,_,_=self.run_case(**kw)
             self.assertFalse(sel);self.assertEqual(len(calls),1)
             self.assertFalse(p.positions(book))
+    def test_phase2_market_depth_not_requested_attribution_only(self):
+        # Actual native path: unchanged MARKET reject, not a failed Depth GET.
+        for side in (1,-1):
+            with self.subTest(side=side):
+                selected,book,cycle,calls,_,_=self.run_case(order='MARKET',side=side)
+                self.assertFalse(selected)
+                self.assertFalse(p.positions(book))
+                self.assertEqual([x.rsplit('/',2)[-2] for x in calls],['deals'])
+                self.assertEqual(cycle.report()['jit_records'][0]['reason'],
+                                 'JIT_DEALS_TRADE_FLOW_INVALID')
+                before_book=deepcopy(book);before_jit=cycle.report()
+                with patch.dict(os.environ,{'ALFA_PHASE2_DEPTH_ATTRIBUTION_ENABLED':'false'}):
+                    legacy=cycle.phase2_report()
+                self.assertNotIn('depth_not_requested',legacy)
+                with patch.dict(os.environ,{'ALFA_PHASE2_DEPTH_ATTRIBUTION_ENABLED':'true'}):
+                    report=cycle.phase2_report()
+                self.assertEqual(report.pop('depth_not_requested'),[
+                    {'symbol':cycle.report()['jit_records'][0]['symbol'],
+                     'variant_sha256':cycle.report()['jit_records'][0]['variant_sha256'],
+                     'order_type':'MARKET',
+                     'reason':'NOT_REQUESTED_TRADE_FLOW_INVALID'}])
+                self.assertEqual(report,legacy)
+                self.assertEqual(report['depth_fetch_attempts'],0)
+                self.assertEqual(report['ticker_recheck_attempts'],0)
+                self.assertEqual(report['deals_fetch_attempts'],1)
+                self.assertEqual(book,before_book)
+                self.assertEqual(cycle.report(),before_jit)
+    def test_phase2_depth_attribution_never_marks_limit_or_other_failures(self):
+        for args in ({'order':'LIMIT'}, {'order':'LIMIT','tape':{'success':True,'data':[]}},
+                     {'order':'MARKET','tape':{'success':False,'code':429}},
+                     {'order':'MARKET','tape':{'success':True,'data':[{'invalid':True}]}}):
+            with self.subTest(args=args):
+                selected,book,cycle,calls,_,_=self.run_case(**args)
+                baseline=cycle.report()
+                with patch.dict(os.environ,{'ALFA_PHASE2_DEPTH_ATTRIBUTION_ENABLED':'true'}):
+                    self.assertEqual(cycle.phase2_report()['depth_not_requested'],[])
+                self.assertEqual(cycle.report(),baseline)
     def test_malformed_empty_all_old_future_wrong_side_and_not_ordered_fail_closed(self):
         for case in ('empty','allold','future','wrongside','unknownM','missingM','badp','badv','boolt','unordered','wrong_response_symbol','wrong_row_symbol','429','failed','timeout'):
             tape=raw_tape()

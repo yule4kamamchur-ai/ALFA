@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import os
 import re
 import time
 
@@ -354,7 +355,7 @@ class Cycle:
             v=sorted(values)
             return {'n':len(v),'median':v[(len(v)-1)//2] if v else None,
                     'p95':v[max(0,math.ceil(.95*len(v))-1)] if v else None,'max':v[-1] if v else None}
-        return dict(status='OBSERVED' if rows else 'NO_FINALIST_REQUEST',
+        report=dict(status='OBSERVED' if rows else 'NO_FINALIST_REQUEST',
                     attempted_symbols=sorted(self._attempted),attempts=len(rows),selected=len(selected),
                     standard_pass=sum(r.get('status')=='PASS' and r.get('depth_policy_tag') in (None,fallback.STANDARD) for r in rows),
                     fallback_market_pass=sum(r.get('status')=='PASS' and r.get('depth_policy_tag')==fallback.MARKET for r in rows),
@@ -368,6 +369,20 @@ class Cycle:
                     decided_market_le_3000=sum(r.get('order_type')=='MARKET' and r['after']['total_age_ms']<=3000 for r in rows if type(r.get('after')) is dict),
                     decided_limit_le_3500=sum(r.get('order_type')=='LIMIT' and r['after']['total_age_ms']<=3500 for r in rows if type(r.get('after')) is dict),
                     rate_limited=self._rate_limited)
+        # Read-only attribution from already-public bounded JIT receipts. An
+        # unrequested Depth is not a failed Depth fetch. Preserve all existing
+        # rejection codes, network budgets and account/lifecycle decisions.
+        if self._two_phase and os.getenv('ALFA_PHASE2_DEPTH_ATTRIBUTION_ENABLED','false').strip().lower()=='true':
+            report['depth_not_requested']=[
+                dict(symbol=r['symbol'],variant_sha256=r['variant_sha256'],
+                     order_type='MARKET',reason='NOT_REQUESTED_TRADE_FLOW_INVALID')
+                for r in rows if r.get('order_type')=='MARKET'
+                and r.get('depth_fetch_attempted') is not True
+                and r.get('pr150_ticker_fetch_attempted') is not True
+                and r.get('after') is None
+                and r.get('trade_refresh',{}).get('outcome')=='JIT_DEALS_TRADE_FLOW_INVALID'
+                and r.get('trade_refresh',{}).get('parser',{}).get('parse_status')=='NO_QUALIFYING_TRADES']
+        return report
 
     def _deals_allowed(self,c,nominal,wall):
         if self._two_phase:
