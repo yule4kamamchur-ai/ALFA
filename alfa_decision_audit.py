@@ -159,6 +159,35 @@ class CycleAudit:
         candidate_v2.target(candidate,self.now,raw_id)
 
     @_safe
+    def atr_selected(self,original,actual,pair):
+        # One existing ranked opportunity produced one actual native child.
+        # Replace only this *audit* target reference after confirmed selection;
+        # retain the original rank-time geometry explicitly. No extra target,
+        # no invented admission, and no mutation of either native object.
+        matches=[i for i,(_,c,_) in enumerate(self.targets) if c is original]
+        if len(matches)!=1 or pair.base is not original or pair.adjusted is not actual:
+            self.errors+=1;return
+        i=matches[0];raw,_,option=self.targets[i]
+        from alfa_primary_depth_gate import variant_id
+        option['atr_buffer']={'status':'SELECTED_NATIVE_VARIANT','factor':pair.factor,'atr_pct':pair.atr_pct,
+            'baseline_variant_sha256':pair.base_variant,'selected_variant_sha256':variant_id(actual),
+            'baseline_entry':original.get('entry'),'baseline_stop':original.get('stop'),
+            'baseline_rr':original.get('rr'),'baseline_net_tp_usd':(original.get('sizing') or {}).get('v168_net_tp_usd')}
+        option.update(rr=actual.get('rr'),entry=actual.get('entry'),stop=actual.get('stop'),
+            tp=actual.get('tp'),stop_pct=100*actual['risk']/actual['entry'],
+            net_tp_usd=actual['sizing']['v168_net_tp_usd'],
+            planned_loss_usd=actual['sizing']['portfolio_reserved_risk_usd'],
+            risk_status=actual['sizing'].get('v171_risk_status'))
+        self.targets[i]=(raw,actual,option)
+        if self.target_origins is not None and i<len(self.target_origins):
+            self.target_origins[i]=origin_diag.snapshot(actual)
+            self.target_horizons[i]=horizon_diag.diagnostic_status(actual,self.now)
+        # Existing base-context row is a rank-time baseline observation, not
+        # an actual alternate fill. Label it honestly without adding a row.
+        if self.base_context_cycle is not None:
+            self.base_context_cycle.outcome(original,'ADMITTED_ATR_VARIANT')
+
+    @_safe
     def finish(self, diag, pool, available, after_gate, after_pressure, selected, *, after_pilot=None, pilot_reasons=None, final_rejections=None, native_active=(), unavailable_reasons=None):
         if after_pilot is None:after_pilot=after_pressure
         pilot_reasons=pilot_reasons or {}

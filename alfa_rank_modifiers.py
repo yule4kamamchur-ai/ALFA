@@ -122,6 +122,29 @@ def note_created(active,candidate,jit_result,decision_ms,cycle):
         scope[-1]['creation']=(active,candidate,jit_result,decision_ms,cycle)
 
 
+def _atr_identity(scope, active, candidate, result, cycle, pair):
+    if pair is None:return scope[0] is candidate
+    try:
+        from alfa_primary_depth_gate import variant_id
+        return (pair.base is scope[0] and pair.adjusted is candidate and pair.cycle is cycle
+                and getattr(cycle,'_atr_pairs',{}).get(id(pair.base)) is pair
+                and result.ready and result.variant==variant_id(candidate)==variant_id(active)
+                and (active.get('primary_depth_admission') or {}).get('variant_sha256')==result.variant
+                and result.row.get('status')=='PASS' and any(row is result.row for row in cycle._rows))
+    except Exception:return False
+
+
+def note_atr_created(active,pair,jit_result,decision_ms,cycle):
+    # The baseline's rank-time observation remains immutable, but actual
+    # admission telemetry belongs to the verified selected child only.
+    scope=_SCOPE.get()
+    # Pointer-only at this boundary, just like note_created. All candidate
+    # hash comparisons happen in stamp after the actual native slot commit.
+    if (scope and scope[0] is pair.base and pair.cycle is cycle
+            and active.get('clean_profile')=='ALFA_CLEAN_PROFILE_V1'):
+        scope[-1]['creation']=(active,pair.adjusted,jit_result,decision_ms,cycle,pair)
+
+
 def finalize(active,holder):
     """Passively attach only to the actual committed native slot, after JIT."""
     if not isinstance(holder,dict) or not isinstance(active,dict):return
@@ -129,11 +152,11 @@ def finalize(active,holder):
     if creation and creation[0] is active:stamp(*creation)
 
 
-def stamp(active,candidate,jit_result,decision_ms,cycle=None):
+def stamp(active,candidate,jit_result,decision_ms,cycle=None,atr_pair=None):
     """The allocator calls after all native creation checks and commit."""
     scope=_SCOPE.get()
     try:
-        if not scope or scope[0] is not candidate or not any(flags()) or active.get('phase') not in ('OPEN','PENDING_LIMIT'):
+        if not scope or not _atr_identity(scope,active,candidate,jit_result,cycle,atr_pair) or not any(flags()) or active.get('phase') not in ('OPEN','PENDING_LIMIT'):
             return
         _,series,flow,nominal,switches,rank,_=scope
         if not any(switches) or not isinstance(rank,dict) or decision_ms<nominal:return
@@ -163,15 +186,21 @@ def stamp(active,candidate,jit_result,decision_ms,cycle=None):
                                     delta_trade_count=aggregate.get('trade_count'),delta_ts=aggregate.get('trade_ts'),
                                     delta_received_ts=aggregate.get('trade_received_ts'),
                                     delta_trade_window_ms=aggregate.get('trade_window_ms'))
+        if atr_pair is not None:final['atr_buffer_status']='APPLIED_NATIVE'
         receipt={'version':VERSION,'rank_asof_ms':nominal,'admission_ms':decision_ms,
                  'flags':dict(zip(FLAGS,switches)),'rank_observation':deepcopy(rank),
                  'admission_observation':final}
+        if atr_pair is not None:
+            receipt['atr_buffer']={'baseline_variant_sha256':atr_pair.base_variant,
+                'selected_variant_sha256':jit_result.variant,
+                'baseline_stop':atr_pair.base.get('stop'),'selected_stop':candidate.get('stop'),
+                'factor':atr_pair.factor,'atr_pct':atr_pair.atr_pct}
         active[RECEIPT]=receipt
         active.update({k:final[k] for k in FIELDS})
     except Exception:
         # Passive observation cannot fail an otherwise valid entry. Preserve
         # explicit NULLs if an unexpected observer failed on the actual trade.
-        if scope and scope[0] is candidate and active.get('clean_profile')=='ALFA_CLEAN_PROFILE_V1':
+        if scope and _atr_identity(scope,active,candidate,jit_result,cycle,atr_pair) and active.get('clean_profile')=='ALFA_CLEAN_PROFILE_V1':
             try:
                 _,_,_,nominal,switches,rank,_=scope
                 fallback=unknown_observation(decision_ms,switches)

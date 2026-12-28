@@ -1072,6 +1072,8 @@ def _advance_single_slot(
     primary_depth_snapshot=None,
     primary_depth_refresh=None,
     primary_depth_resizer=None,
+    primary_atr_pair=None,
+    primary_atr_selected=None,
 ) -> dict[str, Any]:
     """Advance one paper slot, then admit a new candidate within shared budget."""
     import atlas_passive_gates as passive
@@ -1237,250 +1239,324 @@ def _advance_single_slot(
                     admission_now=jit_result.decision_ms
                     pick["sizing"]=jit_result.sizing
                     pick["v176_gate"]=jit_result.verdict
-            risk = abs(float(pick["entry"]) - float(pick["stop"]))
-            if risk > 0:
-                if admission_observer is not None:
-                    try:
-                        admission_observer(pick, memory, budget, group_name, now_ms, split_metal)
-                    except Exception:
-                        logging.exception("Admission Shadow observer failed")
-                pending=pick["order_type"]=="LIMIT"
-                fee,slip=(pick["fee_rate"],pick["slippage_rate"]) if "fee_rate" in pick and "slippage_rate" in pick else ((0.,0.) if (pick.get("maker_pullback") or pick.get("fee_tag")=="0% FEE") else (cost_rates() if pick.get("signal_id") else (0.,0.)))
-                init_alert = None
-                if pick.get("funding_regime") == "CROWDED_WITH_US" and pick.get("tp1_enabled",False):
-                    init_alert = {
-                        "code": "FUNDING_EARLY_TP1",
-                        "level": "warn",
-                        "ts": admission_now,
-                        "title_ua": f"⚠ ПЕРЕГРІТИЙ FUNDING ({pick.get('funding_pct', 0):+.3f}%) · ДОСТРОКОВИЙ TP1 (+{pick.get('tp1_r', 0.85):.2f} R)",
-                        "detail_ua": "Натовп перегрітий у наш бік: ризик знижено (×0.75), фіксуємо 50% раніше та переводимо в Б/У.",
-                    }
-                # JIT decision is not an identical nominal baseline cohort.
-                # Existing TARGET10 policy remains untouched and OFF.
-                jit_ready=jit_result is not None and jit_result.ready
-                target10_observation=None if jit_ready else target10_audit.observe(pick,memory,budget)
-                adaptive_cohort=None if jit_ready else target10_adaptive.capture(pick,memory,budget,admission_now)
-                active = {
-                    **({target10_adaptive.COHORT:adaptive_cohort} if adaptive_cohort is not None else {}),
-                    **({target10_audit.OBS:target10_observation} if target10_observation is not None else {}),
-                    "phase": "PENDING_LIMIT" if pending else "OPEN",
-                    **{k:pick[k] for k in ("alpha_profile","alpha_exit_policy","alpha_limit_strict","v167_route","v167_expected","v168_tp_band","v168_barrier_count","v168_barrier_class","v1684_policy","v1684_predicted_tp","v1684_raw_tp","setup_timeframe","v1685_features","v1686_zone","v1686_target_zone","v1688_projection","target_kind","primary_target_origin","primary_target_frozen","primary_alt_horizon_sha256","v171_runner","v171_asset_class","v171_entry","v178_origin","v178_context","v1713_policy","v177_two_step_limit","v177_limit_stage","v177_distal_entry","v177_prox_entry","v177_prox_risk","v177_repriced_ts","v177_reversal_risk","v177_reversal_risk_ts") if k in pick},
-                    "placed_ts":admission_now,"processed_until_ts":admission_now,"expires_ts":min(admission_now+int(pick.get("limit_ttl_min") or 8)*60000,((pick.get("v167_expected") or {}).get("v180_activation") or {}).get("expires_ts",admission_now+int(pick.get("limit_ttl_min") or 8)*60000)),
-                    "stop_effective_ts":admission_now,"quality":"OBSERVED_M1",
-                    "alignment_tier":pick.get("alignment_tier"),"risk_multiplier":pick.get("risk_multiplier"),
-                    "funding_rate":pick.get("funding_rate",0.0),"funding_pct":pick.get("funding_pct",0.0),
-                    "open_interest":pick.get("open_interest",0.0),"funding_regime":pick.get("funding_regime","NEUTRAL"),
-                    "early_close_hint_ua":pick.get("early_close_hint_ua"),
-                    "maker_pullback":bool(pick.get("maker_pullback",False)),
-                    "tp1_enabled":False if pick.get("model_schema")==MODEL_SCHEMA and not pick.get("alpha_exit_policy") else pick.get("tp1_enabled",False),"tp1_hit":False,"tp1":pick.get("tp1"),"tp1_r":pick.get("tp1_r",1.0),"partial_pct":pick.get("partial_pct",0.50),
-                    "time_stop_enabled":False if pick.get("model_schema")==MODEL_SCHEMA and not pick.get("alpha_exit_policy") else pick.get("time_stop_enabled",False),"idea_review_enabled":False if pick.get("model_schema")==MODEL_SCHEMA and not pick.get("alpha_exit_policy") else pick.get("idea_review_enabled",False),"stale_tighten_min":pick.get("stale_tighten_min",120),"stale_exit_min":pick.get("stale_exit_min",180),"stale_tightened":False,
-                    "action_alert":init_alert,
-                    "model_schema":pick.get("model_schema",MODEL_SCHEMA) if v167 else MODEL_SCHEMA,"trade_id":pick.get("signal_id",f"{pick['symbol']}:{admission_now}"),
-                    "signal_id":pick.get("signal_id"),"signal_event_key":pick.get("signal_event_key"),"family":pick.get("family"),"regime":pick.get("regime"),
-                    "trigger_tf":pick.get("trigger_tf"),"trigger_offset":pick.get("trigger_offset"),"signal_known_ts":pick.get("signal_known_ts"),
-                    "fee_rate":fee,"slippage_rate":slip,**{k:pick[k] for k in ("entry_fee_rate","exit_fee_rate","entry_slip_rate","exit_slip_rate","spread_cost_rate") if k in pick},
-                    "symbol": pick["symbol"],
-                    "short": pick["short"],
-                    "label": pick["label"],
-                    "cluster": pick["cluster"],
-                    "cluster_ua": pick["cluster_ua"],
-                    "fee_tag": pick["fee_tag"],
-                    "mexc_url": pick["mexc_url"],
-                    "tick": pick["tick"],
-                    "side": pick["side"],
-                    "side_ua": pick["side_ua"],
-                    "setup": pick["setup"],
-                    "setup_ua": pick["setup_ua"],
-                    "order_type": pick["order_type"],
-                    "entry": float(pick["entry"]),
-                    "stop": float(pick["stop"]),
-                    "initial_stop": float(pick["stop"]),
-                    "tp": float(pick["tp"]),
-                    "be_trigger": None if pick.get("geometry_policy")==POLICY else pick.get("be_trigger"),
-                    "geometry_policy":pick.get("geometry_policy"),"trail_start_ts":admission_now,
-                    "trail_atr_m5":pick.get("trail_atr_m5"),"trail_start_r":pick.get("trail_start_r",1.25),
-                    "target_kind":pick.get("target_kind"),"structural_anchor":pick.get("structural_anchor"),
-                    "risk": risk,
-                    "rr": pick["rr"],
-                    "score": pick["score"],
-                    "sizing": pick["sizing"],
-                    "opened_ts": None if pending else admission_now,
-                    "opened_kyiv": None if pending else datetime.fromtimestamp(admission_now / 1000, tz=timezone.utc).astimezone(KYIV_TZ).strftime("%d.%m %H:%M"),
-                    "current_price": float(pick["price"]),
-                    "pnl_r": 0.0,
-                    "pnl_usd": 0.0,
-                    "peak_r": 0.0,
-                    "be_armed": False,
-                }
-                if pending:
-                    from mexc_pending_priority import capture_placement_snapshot as _snap_lim
-                    _snap_lim(active, pick, by_sym.get(pick["symbol"]), admission_now)
-                # Actual creation boundary, AFTER native second sizing and
-                # local preparation, BEFORE any persistent active/reservation
-                # or consumed-signal mutation. Existing active lifecycle is
-                # completely outside this check.
-                if primary_depth_required:
-                    from alfa_primary_depth_gate import check as _depth_check
-                    checked=time.time_ns()//1000000
-                    # Deferred native admission MUST carry an actual phase2
-                    # result with its authentic fresh tape receipt. A skipped
-                    # attempt can never fall back to an injected old snapshot.
-                    phase2=getattr(primary_depth_refresh,'_two_phase',False) is True
-                    if phase2 and (jit_result is None or not jit_result.ready or jit_result.trade_capture is None):
-                        witness=_depth_check(pick,None,now_ms,checked)
-                    else:
-                        witness=(primary_depth_refresh.final_check(pick,jit_result,primary_depth_snapshot,checked)
-                                 if jit_result is not None else _depth_check(pick,primary_depth_snapshot,now_ms,checked))
-                    pick["primary_depth_admission"]=witness
-                    if witness["status"]!="PASS":
-                        pick.update(status="WATCH",status_ua="DEPTH НЕСВІЖИЙ АБО НЕПІДТВЕРДЖЕНИЙ",
-                                    alpha_execution_reason=witness["reason"])
-                        pick.setdefault("rejection_codes",[]).append(witness["reason"])
-                        active=None
-                        if jit_result is not None and jit_result.ready:
-                            pick["sizing"]=prior_sizing
-                            if prior_flow is None:pick.pop("v176_gate",None)
-                            else:pick["v176_gate"]=prior_flow
-                    else:
-                        active["primary_depth_admission"]=witness
-                        if witness.get("alt_t1_sha256"):
-                            # Final typed receipt is now known at the actual
-                            # creation boundary. Bind it before any ledger
-                            # mutation to the t1 leverage witness's digest.
-                            import alfa_primary_alt_horizon as _ah
-                            from mexc_profit_v168 import _leverage_witness_digest
-                            z=active["sizing"];leverage=z["primary_leverage_witness"]
-                            marker=leverage["candidate"][_ah.JIT_ORIGIN]
-                            marker["depth_receipt_sha256"]=_ah.jit_depth_receipt_digest(witness)
-                            z["primary_leverage_witness_sha256"]=_leverage_witness_digest(leverage)
-                            active["primary_alt_horizon_sha256"]=witness["alt_t1_sha256"]
-                            # Hashing a retained historical proof is work too:
-                            # refuse if actual commit time crossed the 2s or
-                            # same-minute bound, without mutating reservations.
-                            if jit_result.trade_capture is None:
-                                final_wall=time.time_ns()//1000000
-                                from alfa_primary_depth_gate import MAX_AGE_MS,STALE,UNKNOWN
-                                if (final_wall<witness["checked_ms"] or final_wall//60000!=admission_now//60000
-                                        or final_wall-witness["source_ts"]>MAX_AGE_MS):
-                                    reason=STALE if final_wall>=witness["checked_ms"] and final_wall-witness["source_ts"]>MAX_AGE_MS else UNKNOWN
-                                    witness.update(status="STALE" if reason==STALE else "UNKNOWN",reason=reason)
-                                    jit_result.row.update(status=witness["status"],reason=reason,after=primary_depth_refresh._timing(witness["source_ts"],witness["receive_ts"],final_wall))
-                                    pick.update(status="WATCH",alpha_execution_reason=reason)
-                                    pick.setdefault("rejection_codes",[]).append(reason)
-                                    pick["sizing"]=prior_sizing
-                                    if prior_flow is None:pick.pop("v176_gate",None)
-                                    else:pick["v176_gate"]=prior_flow
-                                    active=None
-                # Bounded coexistence authority ends at the actual creation
-                # boundary, including a later JIT decision. No consumed
-                # signal, active position or reservation may commit after it.
+            def prepare_admission(pick,jit_result,admission_now,prior_sizing,prior_flow):
+                active=None
                 coexist_checked_wall=None
-                if active is not None:
-                    import atlas_intraday as atlas_pilot
-                    if atlas_pilot.coexistence_active():
-                        wall=time.time_ns()//1000000
-                        model=(atlas_pilot.final_coexistence_model(pick,now_ms,admission_now,wall)
-                               if primary_depth_required and active.get("tp1_enabled") is False else None)
-                        final_wall=time.time_ns()//1000000
-                        coexist_checked_wall=final_wall
-                        reason="ATLAS_COEXISTENCE_ADMISSION_BLOCKED"
-                        if not primary_depth_required:
-                            model=None
+                risk = abs(float(pick["entry"]) - float(pick["stop"]))
+                if risk > 0:
+                    if admission_observer is not None:
+                        try:
+                            admission_observer(pick, memory, budget, group_name, now_ms, split_metal)
+                        except Exception:
+                            logging.exception("Admission Shadow observer failed")
+                    pending=pick["order_type"]=="LIMIT"
+                    fee,slip=(pick["fee_rate"],pick["slippage_rate"]) if "fee_rate" in pick and "slippage_rate" in pick else ((0.,0.) if (pick.get("maker_pullback") or pick.get("fee_tag")=="0% FEE") else (cost_rates() if pick.get("signal_id") else (0.,0.)))
+                    init_alert = None
+                    if pick.get("funding_regime") == "CROWDED_WITH_US" and pick.get("tp1_enabled",False):
+                        init_alert = {
+                            "code": "FUNDING_EARLY_TP1",
+                            "level": "warn",
+                            "ts": admission_now,
+                            "title_ua": f"⚠ ПЕРЕГРІТИЙ FUNDING ({pick.get('funding_pct', 0):+.3f}%) · ДОСТРОКОВИЙ TP1 (+{pick.get('tp1_r', 0.85):.2f} R)",
+                            "detail_ua": "Натовп перегрітий у наш бік: ризик знижено (×0.75), фіксуємо 50% раніше та переводимо в Б/У.",
+                        }
+                    # JIT decision is not an identical nominal baseline cohort.
+                    # Existing TARGET10 policy remains untouched and OFF.
+                    jit_ready=jit_result is not None and jit_result.ready
+                    target10_observation=None if jit_ready else target10_audit.observe(pick,memory,budget)
+                    adaptive_cohort=None if jit_ready else target10_adaptive.capture(pick,memory,budget,admission_now)
+                    active = {
+                        **({target10_adaptive.COHORT:adaptive_cohort} if adaptive_cohort is not None else {}),
+                        **({target10_audit.OBS:target10_observation} if target10_observation is not None else {}),
+                        "phase": "PENDING_LIMIT" if pending else "OPEN",
+                        **{k:pick[k] for k in ("alpha_profile","alpha_exit_policy","alpha_limit_strict","v167_route","v167_expected","v168_tp_band","v168_barrier_count","v168_barrier_class","v1684_policy","v1684_predicted_tp","v1684_raw_tp","setup_timeframe","v1685_features","v1686_zone","v1686_target_zone","v1688_projection","target_kind","primary_target_origin","primary_target_frozen","primary_alt_horizon_sha256","v171_runner","v171_asset_class","v171_entry","v178_origin","v178_context","v1713_policy","v177_two_step_limit","v177_limit_stage","v177_distal_entry","v177_prox_entry","v177_prox_risk","v177_repriced_ts","v177_reversal_risk","v177_reversal_risk_ts") if k in pick},
+                        "placed_ts":admission_now,"processed_until_ts":admission_now,"expires_ts":min(admission_now+int(pick.get("limit_ttl_min") or 8)*60000,((pick.get("v167_expected") or {}).get("v180_activation") or {}).get("expires_ts",admission_now+int(pick.get("limit_ttl_min") or 8)*60000)),
+                        "stop_effective_ts":admission_now,"quality":"OBSERVED_M1",
+                        "alignment_tier":pick.get("alignment_tier"),"risk_multiplier":pick.get("risk_multiplier"),
+                        "funding_rate":pick.get("funding_rate",0.0),"funding_pct":pick.get("funding_pct",0.0),
+                        "open_interest":pick.get("open_interest",0.0),"funding_regime":pick.get("funding_regime","NEUTRAL"),
+                        "early_close_hint_ua":pick.get("early_close_hint_ua"),
+                        "maker_pullback":bool(pick.get("maker_pullback",False)),
+                        "tp1_enabled":False if pick.get("model_schema")==MODEL_SCHEMA and not pick.get("alpha_exit_policy") else pick.get("tp1_enabled",False),"tp1_hit":False,"tp1":pick.get("tp1"),"tp1_r":pick.get("tp1_r",1.0),"partial_pct":pick.get("partial_pct",0.50),
+                        "time_stop_enabled":False if pick.get("model_schema")==MODEL_SCHEMA and not pick.get("alpha_exit_policy") else pick.get("time_stop_enabled",False),"idea_review_enabled":False if pick.get("model_schema")==MODEL_SCHEMA and not pick.get("alpha_exit_policy") else pick.get("idea_review_enabled",False),"stale_tighten_min":pick.get("stale_tighten_min",120),"stale_exit_min":pick.get("stale_exit_min",180),"stale_tightened":False,
+                        "action_alert":init_alert,
+                        "model_schema":pick.get("model_schema",MODEL_SCHEMA) if v167 else MODEL_SCHEMA,"trade_id":pick.get("signal_id",f"{pick['symbol']}:{admission_now}"),
+                        "signal_id":pick.get("signal_id"),"signal_event_key":pick.get("signal_event_key"),"family":pick.get("family"),"regime":pick.get("regime"),
+                        "trigger_tf":pick.get("trigger_tf"),"trigger_offset":pick.get("trigger_offset"),"signal_known_ts":pick.get("signal_known_ts"),
+                        "fee_rate":fee,"slippage_rate":slip,**{k:pick[k] for k in ("entry_fee_rate","exit_fee_rate","entry_slip_rate","exit_slip_rate","spread_cost_rate") if k in pick},
+                        "symbol": pick["symbol"],
+                        "short": pick["short"],
+                        "label": pick["label"],
+                        "cluster": pick["cluster"],
+                        "cluster_ua": pick["cluster_ua"],
+                        "fee_tag": pick["fee_tag"],
+                        "mexc_url": pick["mexc_url"],
+                        "tick": pick["tick"],
+                        "side": pick["side"],
+                        "side_ua": pick["side_ua"],
+                        "setup": pick["setup"],
+                        "setup_ua": pick["setup_ua"],
+                        "order_type": pick["order_type"],
+                        "entry": float(pick["entry"]),
+                        "stop": float(pick["stop"]),
+                        "initial_stop": float(pick["stop"]),
+                        "tp": float(pick["tp"]),
+                        "be_trigger": None if pick.get("geometry_policy")==POLICY else pick.get("be_trigger"),
+                        "geometry_policy":pick.get("geometry_policy"),"trail_start_ts":admission_now,
+                        "trail_atr_m5":pick.get("trail_atr_m5"),"trail_start_r":pick.get("trail_start_r",1.25),
+                        "target_kind":pick.get("target_kind"),"structural_anchor":pick.get("structural_anchor"),
+                        "risk": risk,
+                        "rr": pick["rr"],
+                        "score": pick["score"],
+                        "sizing": pick["sizing"],
+                        "opened_ts": None if pending else admission_now,
+                        "opened_kyiv": None if pending else datetime.fromtimestamp(admission_now / 1000, tz=timezone.utc).astimezone(KYIV_TZ).strftime("%d.%m %H:%M"),
+                        "current_price": float(pick["price"]),
+                        "pnl_r": 0.0,
+                        "pnl_usd": 0.0,
+                        "peak_r": 0.0,
+                        "be_armed": False,
+                    }
+                    if pending:
+                        from mexc_pending_priority import capture_placement_snapshot as _snap_lim
+                        _snap_lim(active, pick, by_sym.get(pick["symbol"]), admission_now)
+                    # Actual creation boundary, AFTER native second sizing and
+                    # local preparation, BEFORE any persistent active/reservation
+                    # or consumed-signal mutation. Existing active lifecycle is
+                    # completely outside this check.
+                    if primary_depth_required:
+                        from alfa_primary_depth_gate import check as _depth_check
+                        checked=time.time_ns()//1000000
+                        # Deferred native admission MUST carry an actual phase2
+                        # result with its authentic fresh tape receipt. A skipped
+                        # attempt can never fall back to an injected old snapshot.
+                        phase2=getattr(primary_depth_refresh,'_two_phase',False) is True
+                        if phase2 and (jit_result is None or not jit_result.ready or jit_result.trade_capture is None):
+                            witness=_depth_check(pick,None,now_ms,checked)
                         else:
-                            from alfa_primary_depth_gate import MAX_AGE_MS,STALE,UNKNOWN
-                            # The additional scoped authorization is after
-                            # native Depth proof/hash work. Recheck final
-                            # wall, but never rewrite a successful JIT hash.
-                            depth_limit=(primary_depth_refresh.authorized_age_limit(pick,jit_result,final_wall)
-                                         if jit_ready else MAX_AGE_MS)
-                            if (final_wall<wall or final_wall<witness["checked_ms"] or
-                                    (jit_ready and final_wall//60000!=admission_now//60000)
-                                    or final_wall-witness["source_ts"]>depth_limit):
-                                reason=STALE if (final_wall>=witness["checked_ms"] and
-                                                   final_wall-witness["source_ts"]>depth_limit) else UNKNOWN
-                                witness.update(status="STALE" if reason==STALE else "UNKNOWN",reason=reason)
-                                if jit_ready:
-                                    jit_result.row.update(status=witness["status"],reason=reason,
-                                        after=primary_depth_refresh._timing(witness["source_ts"],witness["receive_ts"],final_wall))
-                                model=None
-                        coexist_end=atlas_pilot.scoped_coexistence_end(now_ms)
-                        if (model is None or coexist_end is None or atlas_pilot.scoped_coexistence_end(final_wall)!=coexist_end
-                                or (model==atlas_pilot.MODEL and coexist_end-final_wall<=30*atlas_pilot.MINUTE)):
-                            pick.update(status="WATCH",alpha_execution_reason=reason)
-                            pick.setdefault("rejection_codes",[]).append(reason)
-                            if jit_ready:
+                            witness=(primary_depth_refresh.final_check(pick,jit_result,primary_depth_snapshot,checked)
+                                     if jit_result is not None else _depth_check(pick,primary_depth_snapshot,now_ms,checked))
+                        pick["primary_depth_admission"]=witness
+                        if witness["status"]!="PASS":
+                            pick.update(status="WATCH",status_ua="DEPTH НЕСВІЖИЙ АБО НЕПІДТВЕРДЖЕНИЙ",
+                                        alpha_execution_reason=witness["reason"])
+                            pick.setdefault("rejection_codes",[]).append(witness["reason"])
+                            active=None
+                            if jit_result is not None and jit_result.ready:
                                 pick["sizing"]=prior_sizing
                                 if prior_flow is None:pick.pop("v176_gate",None)
                                 else:pick["v176_gate"]=prior_flow
-                            if jit_ready and jit_result.trade_capture is not None:
-                                status="STALE" if witness.get("status")=="STALE" else "UNKNOWN"
-                                witness.update(status=status,reason=reason)
-                                jit_result.row.update(status=status,reason=reason,
-                                    after=primary_depth_refresh._timing(witness["source_ts"],witness["receive_ts"],final_wall))
-                                jit_result.row["trade_refresh"].update(final_status=status,creation_checked_ms=final_wall)
-                            active=None
                         else:
-                            active[atlas_pilot.ADMISSION_MODEL]=model
-                if active is not None and jit_result is not None and jit_result.trade_capture is not None:
-                    # Last wall AFTER the coexistence authority and its Depth
-                    # check; no tape PASS can survive a crossed cutoff or age.
-                    final_wall=time.time_ns()//1000000
-                    reason=primary_depth_refresh.creation_recheck(pick,jit_result,witness,final_wall,
-                        minimum_wall=coexist_checked_wall)
-                    if reason is not None:
-                        pick.update(status="WATCH",alpha_execution_reason=reason)
-                        pick.setdefault("rejection_codes",[]).append(reason)
-                        pick["sizing"]=prior_sizing
-                        if prior_flow is None:pick.pop("v176_gate",None)
-                        else:pick["v176_gate"]=prior_flow
-                        active=None
-                if active is not None and jit_result is not None and jit_result.fallback_receipt is not None:
-                    final_wall=time.time_ns()//1000000
-                    reason=primary_depth_refresh.creation_fallback_check(pick,jit_result,witness,final_wall)
-                    if reason is not None:
-                        pick.update(status="WATCH",alpha_execution_reason=reason)
-                        pick.setdefault("rejection_codes",[]).append(reason)
-                        pick["sizing"]=prior_sizing
-                        if prior_flow is None:pick.pop("v176_gate",None)
-                        else:pick["v176_gate"]=prior_flow
-                        active=None
-                if active is not None and jit_result is not None and type(jit_result.trade_capture) is tape_absence.Bound:
-                    if not tape_absence.stamp(active,witness,jit_result.row):
-                        reason="JIT_NO_QUALIFYING_RECENT_DEALS_RECEIPT_UNKNOWN"
-                        pick.update(status="WATCH",alpha_execution_reason=reason)
-                        pick.setdefault("rejection_codes",[]).append(reason)
-                        witness.update(status="UNKNOWN",reason=reason)
-                        jit_result.row.update(status="UNKNOWN",reason=reason)
-                        jit_result.row["trade_refresh"].update(final_status="UNKNOWN")
-                        pick["sizing"]=prior_sizing
-                        if prior_flow is None:pick.pop("v176_gate",None)
-                        else:pick["v176_gate"]=prior_flow
-                        active=None
-                # New clean-profile lifecycle identity is frozen at the actual
-                # admission boundary, after all native quote/sizing checks.
-                if active is not None and active.get("alpha_profile")=="V168_PROFIT_5_7":
-                    import alfa_clean_profile as _clean
-                    import alfa_evaluation_epoch as _eval_epoch
-                    if _clean.enabled():
-                        why=_clean.final_reason(pick)
-                        if why:
-                            pick.update(status="WATCH",alpha_execution_reason=why)
-                            pick.setdefault("rejection_codes",[]).append(why)
+                            active["primary_depth_admission"]=witness
+                            if witness.get("alt_t1_sha256"):
+                                # Final typed receipt is now known at the actual
+                                # creation boundary. Bind it before any ledger
+                                # mutation to the t1 leverage witness's digest.
+                                import alfa_primary_alt_horizon as _ah
+                                from mexc_profit_v168 import _leverage_witness_digest
+                                z=active["sizing"];leverage=z["primary_leverage_witness"]
+                                marker=leverage["candidate"][_ah.JIT_ORIGIN]
+                                marker["depth_receipt_sha256"]=_ah.jit_depth_receipt_digest(witness)
+                                z["primary_leverage_witness_sha256"]=_leverage_witness_digest(leverage)
+                                active["primary_alt_horizon_sha256"]=witness["alt_t1_sha256"]
+                                # Hashing a retained historical proof is work too:
+                                # refuse if actual commit time crossed the 2s or
+                                # same-minute bound, without mutating reservations.
+                                if jit_result.trade_capture is None:
+                                    final_wall=time.time_ns()//1000000
+                                    from alfa_primary_depth_gate import MAX_AGE_MS,STALE,UNKNOWN
+                                    if (final_wall<witness["checked_ms"] or final_wall//60000!=admission_now//60000
+                                            or final_wall-witness["source_ts"]>MAX_AGE_MS):
+                                        reason=STALE if final_wall>=witness["checked_ms"] and final_wall-witness["source_ts"]>MAX_AGE_MS else UNKNOWN
+                                        witness.update(status="STALE" if reason==STALE else "UNKNOWN",reason=reason)
+                                        jit_result.row.update(status=witness["status"],reason=reason,after=primary_depth_refresh._timing(witness["source_ts"],witness["receive_ts"],final_wall))
+                                        pick.update(status="WATCH",alpha_execution_reason=reason)
+                                        pick.setdefault("rejection_codes",[]).append(reason)
+                                        pick["sizing"]=prior_sizing
+                                        if prior_flow is None:pick.pop("v176_gate",None)
+                                        else:pick["v176_gate"]=prior_flow
+                                        active=None
+                    # Bounded coexistence authority ends at the actual creation
+                    # boundary, including a later JIT decision. No consumed
+                    # signal, active position or reservation may commit after it.
+                    coexist_checked_wall=None
+                    if active is not None:
+                        import atlas_intraday as atlas_pilot
+                        if atlas_pilot.coexistence_active():
+                            wall=time.time_ns()//1000000
+                            model=(atlas_pilot.final_coexistence_model(pick,now_ms,admission_now,wall)
+                                   if primary_depth_required and active.get("tp1_enabled") is False else None)
+                            final_wall=time.time_ns()//1000000
+                            coexist_checked_wall=final_wall
+                            reason="ATLAS_COEXISTENCE_ADMISSION_BLOCKED"
+                            if not primary_depth_required:
+                                model=None
+                            else:
+                                from alfa_primary_depth_gate import MAX_AGE_MS,STALE,UNKNOWN
+                                # The additional scoped authorization is after
+                                # native Depth proof/hash work. Recheck final
+                                # wall, but never rewrite a successful JIT hash.
+                                depth_limit=(primary_depth_refresh.authorized_age_limit(pick,jit_result,final_wall)
+                                             if jit_ready else MAX_AGE_MS)
+                                if (final_wall<wall or final_wall<witness["checked_ms"] or
+                                        (jit_ready and final_wall//60000!=admission_now//60000)
+                                        or final_wall-witness["source_ts"]>depth_limit):
+                                    reason=STALE if (final_wall>=witness["checked_ms"] and
+                                                       final_wall-witness["source_ts"]>depth_limit) else UNKNOWN
+                                    witness.update(status="STALE" if reason==STALE else "UNKNOWN",reason=reason)
+                                    if jit_ready:
+                                        jit_result.row.update(status=witness["status"],reason=reason,
+                                            after=primary_depth_refresh._timing(witness["source_ts"],witness["receive_ts"],final_wall))
+                                    model=None
+                            coexist_end=atlas_pilot.scoped_coexistence_end(now_ms)
+                            if (model is None or coexist_end is None or atlas_pilot.scoped_coexistence_end(final_wall)!=coexist_end
+                                    or (model==atlas_pilot.MODEL and coexist_end-final_wall<=30*atlas_pilot.MINUTE)):
+                                pick.update(status="WATCH",alpha_execution_reason=reason)
+                                pick.setdefault("rejection_codes",[]).append(reason)
+                                if jit_ready:
+                                    pick["sizing"]=prior_sizing
+                                    if prior_flow is None:pick.pop("v176_gate",None)
+                                    else:pick["v176_gate"]=prior_flow
+                                if jit_ready and jit_result.trade_capture is not None:
+                                    status="STALE" if witness.get("status")=="STALE" else "UNKNOWN"
+                                    witness.update(status=status,reason=reason)
+                                    jit_result.row.update(status=status,reason=reason,
+                                        after=primary_depth_refresh._timing(witness["source_ts"],witness["receive_ts"],final_wall))
+                                    jit_result.row["trade_refresh"].update(final_status=status,creation_checked_ms=final_wall)
+                                active=None
+                            else:
+                                active[atlas_pilot.ADMISSION_MODEL]=model
+                    if active is not None and jit_result is not None and jit_result.trade_capture is not None:
+                        # Last wall AFTER the coexistence authority and its Depth
+                        # check; no tape PASS can survive a crossed cutoff or age.
+                        final_wall=time.time_ns()//1000000
+                        reason=primary_depth_refresh.creation_recheck(pick,jit_result,witness,final_wall,
+                            minimum_wall=coexist_checked_wall)
+                        if reason is not None:
+                            pick.update(status="WATCH",alpha_execution_reason=reason)
+                            pick.setdefault("rejection_codes",[]).append(reason)
+                            pick["sizing"]=prior_sizing
+                            if prior_flow is None:pick.pop("v176_gate",None)
+                            else:pick["v176_gate"]=prior_flow
                             active=None
-                        else:
-                            active["clean_profile"]=_clean.PROFILE
-                            from alfa_rank_modifiers import note_created as _note_rank_features
-                            _note_rank_features(active,pick,jit_result,admission_now,primary_depth_refresh)
-                    if active is not None and _eval_epoch.KEY in memory:
-                        active["alfa_rr_plan"]=_eval_epoch.rr_plan(active)
-                # New trades use the restored v17.1.2 lifecycle; no later policy seed.
+                    if active is not None and jit_result is not None and jit_result.fallback_receipt is not None:
+                        final_wall=time.time_ns()//1000000
+                        reason=primary_depth_refresh.creation_fallback_check(pick,jit_result,witness,final_wall)
+                        if reason is not None:
+                            pick.update(status="WATCH",alpha_execution_reason=reason)
+                            pick.setdefault("rejection_codes",[]).append(reason)
+                            pick["sizing"]=prior_sizing
+                            if prior_flow is None:pick.pop("v176_gate",None)
+                            else:pick["v176_gate"]=prior_flow
+                            active=None
+                    if active is not None and jit_result is not None and type(jit_result.trade_capture) is tape_absence.Bound:
+                        if not tape_absence.stamp(active,witness,jit_result.row):
+                            reason="JIT_NO_QUALIFYING_RECENT_DEALS_RECEIPT_UNKNOWN"
+                            pick.update(status="WATCH",alpha_execution_reason=reason)
+                            pick.setdefault("rejection_codes",[]).append(reason)
+                            witness.update(status="UNKNOWN",reason=reason)
+                            jit_result.row.update(status="UNKNOWN",reason=reason)
+                            jit_result.row["trade_refresh"].update(final_status="UNKNOWN")
+                            pick["sizing"]=prior_sizing
+                            if prior_flow is None:pick.pop("v176_gate",None)
+                            else:pick["v176_gate"]=prior_flow
+                            active=None
+                    # New clean-profile lifecycle identity is frozen at the actual
+                    # admission boundary, after all native quote/sizing checks.
+                    if active is not None and active.get("alpha_profile")=="V168_PROFIT_5_7":
+                        import alfa_clean_profile as _clean
+                        import alfa_evaluation_epoch as _eval_epoch
+                        if _clean.enabled():
+                            why=_clean.final_reason(pick)
+                            if why:
+                                pick.update(status="WATCH",alpha_execution_reason=why)
+                                pick.setdefault("rejection_codes",[]).append(why)
+                                active=None
+                            else:
+                                active["clean_profile"]=_clean.PROFILE
+                        if active is not None and _eval_epoch.KEY in memory:
+                            active["alfa_rr_plan"]=_eval_epoch.rr_plan(active)
+                return active,coexist_checked_wall
+
+            active,coexist_checked_wall=prepare_admission(pick,jit_result,admission_now,prior_sizing,prior_flow)
+            # Optional native pair only after the baseline has independently
+            # passed final preparation. No second network call is permitted.
+            if (active is not None and primary_atr_pair is not None and primary_atr_selected is not None
+                    and primary_depth_required and primary_depth_refresh is not None and jit_result is not None
+                    and jit_result.ready and admission_observer is None and primary_atr_pair.base is pick
+                    and primary_atr_pair.cycle is primary_depth_refresh):
+                from alfa_h1_atr_dual import derive, accept, discard
+                challenger=primary_atr_pair.adjusted
+                # Native scanner constraints for the same symbol/entry event,
+                # before creating an independent actual receipt. The rank
+                # queue and baseline object remain unchanged.
+                eligible_alt=(challenger.get("status")=="READY" and not challenger.get("retired_symbol")
+                    and not challenger.get("research_variant") and challenger.get("cluster")==pick.get("cluster")
+                    and _slot_group(challenger["cluster"],split_metal)==group_name)
+                atr_checkpoint=None
+                try:
+                    alternative=(derive(primary_atr_pair,jit_result,memory,size_for_time=primary_depth_resizer,budget=budget)
+                                 if eligible_alt else None)
+                    if alternative is not None:
+                        old_alt_size=challenger.get("sizing")
+                        old_alt_flow=challenger.get("v176_gate")
+                        challenger["sizing"]=alternative.sizing
+                        challenger["v176_gate"]=alternative.verdict
+                        challenger_active,challenger_wall=prepare_admission(challenger,alternative,
+                            alternative.decision_ms,old_alt_size,old_alt_flow)
+                        if challenger_active is not None:
+                            atr_checkpoint=(list(primary_depth_refresh._rows),
+                                dict(primary_depth_refresh._phase2_observations),dict(primary_depth_refresh._phase2_verdicts))
+                            if accept(primary_atr_pair,jit_result,alternative):
+                                # Receipt-map work may itself cross the native
+                                # age/authority deadline. Re-enter exact native
+                                # final creation checks at the real wall, never
+                                # commit the earlier prepared witness.
+                                challenger_active,challenger_wall=prepare_admission(challenger,alternative,
+                                    alternative.decision_ms,old_alt_size,old_alt_flow)
+                                if challenger_active is not None:
+                                    pick=challenger
+                                    jit_result=alternative
+                                    admission_now=alternative.decision_ms
+                                    active,coexist_checked_wall=challenger_active,challenger_wall
+                        if pick is primary_atr_pair.base:
+                            discard(primary_atr_pair)
+                except Exception:
+                    discard(primary_atr_pair)
+                if pick is primary_atr_pair.base:
+                    if atr_checkpoint is not None:
+                        rows,observations,verdicts=atr_checkpoint
+                        primary_depth_refresh._rows[:]=rows
+                        primary_depth_refresh._phase2_observations.clear()
+                        primary_depth_refresh._phase2_observations.update(observations)
+                        primary_depth_refresh._phase2_verdicts.clear()
+                        primary_depth_refresh._phase2_verdicts.update(verdicts)
+                    # Recheck the exact retained baseline at the real wall
+                    # after any alternate computation, even an early decline.
+                    active,coexist_checked_wall=prepare_admission(pick,jit_result,admission_now,prior_sizing,prior_flow)
+                else:
+                    # The caller supplied a temporary one-candidate instrument
+                    # state; never project alternate SL into the baseline object.
+                    by_sym[pick['symbol']]=pick
+                    state['instruments']=[pick if x is primary_atr_pair.base else x for x in state['instruments']]
                 if active is not None:
-                    if coexist_checked_wall is not None:
-                        atlas_pilot.stamp_entry24(active,now_ms,coexist_checked_wall)
-                    if pick.get("signal_id"):
-                        memory.setdefault("consumed_signals",{})[pick["signal_id"]]=admission_now
-                    if pick.get("signal_event_key"):
-                        memory.setdefault("consumed_signals",{})[pick["signal_event_key"]]=admission_now
+                    primary_atr_selected["candidate"]=pick
+            # Only one native commit, after all proof and lifecycle preparation.
+            if active is not None:
+                if active.get("clean_profile")=="ALFA_CLEAN_PROFILE_V1":
+                    from alfa_rank_modifiers import note_created as _note_rank_features
+                    if primary_atr_pair is not None and pick is primary_atr_pair.adjusted:
+                        from alfa_rank_modifiers import note_atr_created
+                        note_atr_created(active,primary_atr_pair,jit_result,admission_now,primary_depth_refresh)
+                    else:
+                        _note_rank_features(active,pick,jit_result,admission_now,primary_depth_refresh)
+                if coexist_checked_wall is not None:
+                    import atlas_intraday as atlas_pilot
+                    atlas_pilot.stamp_entry24(active,now_ms,coexist_checked_wall)
+                if pick.get("signal_id"):
+                    memory.setdefault("consumed_signals",{})[pick["signal_id"]]=admission_now
+                if pick.get("signal_event_key"):
+                    memory.setdefault("consumed_signals",{})[pick["signal_event_key"]]=admission_now
 
     if closed_this_cycle and not v167:
         for row in state.get("instruments",[]):

@@ -1717,7 +1717,7 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=N
     return record
 
 
-def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,final_rejections=None,*,primary_depth_required=False,primary_depth_snapshots=None,primary_depth_refresh=None,alpha_context=None,rank_context=None):
+def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,final_rejections=None,*,primary_depth_required=False,primary_depth_snapshots=None,primary_depth_refresh=None,alpha_context=None,rank_context=None,primary_atr_pairs=None,primary_atr_prepare=None):
     if entry_quiet_hours(now):return []
     selected=[];depth_ordinal=0
     phase2=primary_depth_refresh is not None and getattr(primary_depth_refresh,'_two_phase',False) is True
@@ -1880,6 +1880,31 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
                     if not ok or _primary_final_floor_reason(staged,z.get('v168_net_tp_usd')):
                         return None
                     return z
+            # Optional ATR child. Only the baseline remains in the rank queue;
+            # the child must independently pass actual funded economics/CatA.
+            atr_pair=(primary_atr_pairs or {}).get(id(pick)) if primary_atr_pairs is not None else None
+            try:
+                if atr_pair is None and primary_atr_prepare is not None:
+                    atr_pair=primary_atr_prepare(pick,cap)
+                if atr_pair is not None:
+                    alternate=atr_pair.adjusted
+                    if (atr_pair.base is not pick or atr_pair.cycle is not primary_depth_refresh
+                            or not phase2 or _phase2_cooling(book,alternate,now)):
+                        atr_pair=None
+                    else:
+                        atr_z=size(alternate,book,cap,primary_final=True)
+                        if not _primary_funded_preview_money_ok(alternate,atr_z):
+                            atr_pair=None
+                        else:
+                            alternate['sizing']=atr_z
+                            trial=dict(book)
+                            for key in ('cat_a_counts','cat_a_cycle','cat_a_rejections'):
+                                if key in book:trial[key]=deepcopy(book[key])
+                            atr_ok,_r=_cat_a_admit_check(trial,alternate,now,diag=deepcopy({alternate['symbol']:diag.get(alternate['symbol'],{})}))
+                            if not atr_ok:atr_pair=None
+            except Exception:
+                atr_pair=None
+            atr_selected={}
             old_reasons=len(_observed_rejection_codes(pick))
             candidate_v2.recheck(pick)
             from contextlib import nullcontext
@@ -1900,9 +1925,11 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
                 sc._advance_single_slot(k,sc._slot_group(pick['cluster']),{'instruments':[pick]},book,now_ms=now,budget=cap,
                     **({'primary_depth_required':True,'primary_depth_snapshot':snapshot(pick)} if primary_depth_required else {}),
                     **({'primary_depth_refresh':primary_depth_refresh,'primary_depth_resizer':resize_for_jit}
-                       if primary_depth_required and primary_depth_refresh is not None else {}))
+                       if primary_depth_required and primary_depth_refresh is not None else {}),
+                    **({'primary_atr_pair':atr_pair,'primary_atr_selected':atr_selected} if atr_pair is not None else {}))
                 if rankmod is not None and rank_holder is not None:
                     rankmod.finalize(book.get(k+'_active'),rank_holder)
+            if atr_selected.get('candidate') is not None:pick=atr_selected['candidate']
             record_depth(pick)
             if not book.get(k+'_active'):
                 new=_observed_rejection_codes(pick)[old_reasons:]
@@ -1966,6 +1993,9 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     audit=CycleAudit(now,origin_diagnostics=_primary_budget_enabled(),market_diagnostics=_primary_budget_enabled(),base_context_diagnostics=_primary_budget_enabled(),
         native_ab_session=(book.get(paper_session.KEY) or {}).get('id') if private_policy is None and _primary_budget_enabled() else None,
         native_ab_build=os.getenv('GITHUB_SHA'))
+    import alfa_h1_atr_dual as atr_dual
+    atr_native=atr_dual.enabled(jit_cycle,book,now,audit)
+    atr_sources={};atr_final_sources={};atr_pairs={};atr_outcomes={}
     depth_target_counts={'threshold_ms':2000,'targets':0,'fresh':0,'stale':0,'unknown':0,'max_age_ms':None,'by_symbol':{}}
     measure_depth=_primary_budget_enabled() and (state.get('health') or {}).get('source')=='GITHUB_ACTIONS' and (state.get('health') or {}).get('microstructure_schedule')=='DEPTH_LAST'
     if book.get('last_run_ts',-1)>=now:raise ValueError('Non-monotonic v16.8 time')
@@ -2245,18 +2275,21 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                         if clean_market is not None:clean_entries.append(clean_market)
                     # Same retry barrier; no manufactured event identity.
                     clean_entries=[x for x in clean_entries if prev.recover_ok(x,[{**h,'model_schema':x['model_schema']} for h in unfilled if h.get('v167_route')==name],now,m1,sc.atr,base['ask'] if x['side']==1 else base['bid'])]
-                    clean_targets=[v for x in clean_entries for v in potential_targets(x,series,now,smc_zones,clean_primary=True)]
-                    for x in clean_targets:
-                        k=(x['signal_event_key'],x['signal_id'],x['order_type'],x['entry'],x['stop'],x['tp'])
-                        if k in seen_clean:continue
-                        seen_clean.add(k);targets.append(x)
+                    for source_entry in clean_entries:
+                        for x in potential_targets(source_entry,series,now,smc_zones,clean_primary=True):
+                            k=(x['signal_event_key'],x['signal_id'],x['order_type'],x['entry'],x['stop'],x['tp'])
+                            if k in seen_clean:continue
+                            seen_clean.add(k);targets.append(x)
+                            if atr_native:atr_sources[id(x)]=(source_entry,primary_c,series,smc_zones,base,htf_ctx,local)
             if not targets:
                 route_diag[name]='SMC_NO_STRUCTURAL_TARGET' if name in smc.ROUTES+early.ROUTES else 'V168_TARGET_R_RANGE'
                 rejections.append(route_diag[name])
             audit.raw_result(audit_id,'TARGET_VARIANTS' if targets else route_diag[name])
             for c in targets:
+                atr_source=atr_sources.pop(id(c),None) if atr_native else None
                 if use_dna:c=dna.tag(c)
                 c=gate.apply_ttl(c)
+                if atr_source is not None:atr_final_sources[id(c)]=(dict(c),*atr_source)
                 clean_ref=bool(c.get('_clean_v2_primary_target') is True and private_policy is None and clean_profile.structural_scope(c))
                 target_source_ref=None
                 if private_policy is None:
@@ -2475,10 +2508,37 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         import alfa_rank_modifiers
         if any(alfa_rank_modifiers.flags()):
             rank_args['rank_context']=({sym:tuple(row[2:]) for sym,row in data.items()},flow_snaps)
+    def native_atr_prepare(baseline,actual_cap):
+        src=atr_final_sources.get(id(baseline))
+        if src is None:return None
+        if 60000-time.time_ns()//1000000%60000<2000:return None
+        pair,reason=atr_dual.prepare_pair(jit_cycle,baseline,src,book,actual_cap,now,
+            btc_macro=state.get('btc_macro'),trend_frames=alt_trend_frames,flow=flow_snaps,
+            history=evidence_history,unfilled=unfilled,atr_function=sc.atr)
+        atr_outcomes[id(baseline)]=reason
+        if pair is not None:atr_pairs[id(baseline)]=pair
+        return pair
     selected=admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable,final_rejections,
         **({'alpha_context':(state['instruments'],alpha_report)} if phase2 and native_depth_required else {}),
         **({'primary_depth_required':True,'primary_depth_snapshots':flow_snaps} if native_depth_required else {}),
-        **({'primary_depth_refresh':jit_cycle} if native_depth_required and jit_cycle is not None else {}),**rank_args)
+        **({'primary_depth_refresh':jit_cycle} if native_depth_required and jit_cycle is not None else {}),**rank_args,
+        **({'primary_atr_prepare':native_atr_prepare} if atr_native else {}))
+    # Selected alternate owns the actual native receipt. Keep rank-time
+    # baseline objects untouched and replace only the cycle-local audit
+    # identity aliases, preserving one opportunity / one selected count.
+    atr_alias={}
+    if atr_native:
+        for ident,pair in atr_pairs.items():
+            if any(x is pair.adjusted for x in selected):
+                atr_alias[ident]=pair.adjusted
+                atr_outcomes[ident]='ATR_APPLIED_NATIVE'
+                audit.atr_selected(pair.base,pair.adjusted,pair)
+            elif any(x is pair.base for x in selected):
+                atr_outcomes[ident]='ATR_FALLBACK_BASELINE'
+            else:
+                atr_outcomes[ident]='ATR_NO_NATIVE_ADMISSION'
+    def atr_audit_rows(items):
+        return [atr_alias.get(id(x),x) for x in items] if atr_alias else items
     if phase2:jit_cycle.finish_phase2(book)
     if adaptive_plan is not None:
         try:
@@ -2567,10 +2627,14 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         if alpha_report:summary['two_phase_scan']['alpha_ranking']=alpha_report
     if native_depth_required:
         from alfa_primary_depth_gate import report as final_depth_report
-        summary['primary_depth_final_gate']=final_depth_report(eligible,selected)
+        summary['primary_depth_final_gate']=final_depth_report(atr_audit_rows(eligible),selected)
         if jit_cycle is not None:summary['primary_depth_final_gate'].update(jit_cycle.report(selected))
     summary['weak_route_paper_filter']=weak_report
-    summary['decision_audit']=audit.finish(diag,pool,audit_available,audit_after_gate,audit_after_pressure,selected,after_pilot=eligible,pilot_reasons=pilot_reasons,final_rejections=final_rejections,native_active=active,unavailable_reasons=unavailable) or {'version':'ALFA_DECISION_COVERAGE_1','status':'INCOMPLETE'}
+    summary['decision_audit']=audit.finish(diag,atr_audit_rows(pool),atr_audit_rows(audit_available),atr_audit_rows(audit_after_gate),atr_audit_rows(audit_after_pressure),selected,after_pilot=atr_audit_rows(eligible),pilot_reasons=pilot_reasons,final_rejections=final_rejections,native_active=active,unavailable_reasons=unavailable) or {'version':'ALFA_DECISION_COVERAGE_1','status':'INCOMPLETE'}
+    if atr_native:
+        from collections import Counter
+        summary['atr_buffer']={'version':'ALFA_NATIVE_H1_ATR_BUFFER_V1','mode':'SAFE_NATIVE_FALLBACK',
+            'evaluated':len(atr_outcomes),'applied':len(atr_alias),'outcomes':dict(Counter(atr_outcomes.values()))}
     # Continue measuring the unfiltered research challengers alongside the explicit PAPER pilot.
     try:
         summary['relative_research']=relative_research.summarize(relative_prepared,selected,active,{sym:row[0] for sym,row in data.items()},now)

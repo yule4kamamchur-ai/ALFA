@@ -198,8 +198,8 @@ jobs:
           ALFA_VOLUME_DELTA_MODE: ${{ vars.ALFA_VOLUME_DELTA_MODE || 'RANK_ONLY' }}
           ALFA_CONTEXT_ADAPTIVE_ENABLED: ${{ vars.ALFA_CONTEXT_ADAPTIVE_ENABLED == 'true' }}
           ALFA_CONTEXT_ADAPTIVE_MODE: ${{ vars.ALFA_CONTEXT_ADAPTIVE_MODE || 'RANK_ONLY' }}
-          # Proposal-only until same-snapshot dual native verification is proved.
-          ALFA_CONTEXT_ATR_BUFFER_ENABLED: 'false'
+          # Explicit OFF-by-default native dual proof; the ranked baseline remains the fallback.
+          ALFA_CONTEXT_ATR_BUFFER_ENABLED: ${{ vars.ALFA_CONTEXT_ATR_BUFFER_ENABLED == 'true' }}
           ALFA_CLEAN_PROFILE_ENABLED: ${{ vars.ALFA_CLEAN_PROFILE_ENABLED != 'false' }}
           ALFA_CLEAN_PROFILE_CUTOVER: ${{ inputs.clean_profile_cutover }}
           ALFA_CLEAN_PROFILE_OWNER_APPROVED: ${{ inputs.clean_profile_cutover != '' && github.actor_id == '286479969' && github.triggering_actor == github.actor && github.ref_protected && github.run_attempt == 1 && inputs.persist }}
