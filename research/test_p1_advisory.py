@@ -87,3 +87,64 @@ class Advisory(unittest.TestCase):
                 else:
                     b['h']=98.5
             self.assertEqual(build(s,None)['positions'][0]['status'],'UNKNOWN')
+
+    def test_detail_wait_for_first_full_m15_without_fabricated_readiness(self):
+        s=snap(20)
+        for p in (s['cm_slot']['active_positions'][0],s['instruments'][0]):
+            p.update(opened_ts=T+4*M+1,placed_ts=T)
+        row=build(s,None)['positions'][0]
+        self.assertEqual((row['status'],row['reason'],row['clock_status']),('UNKNOWN','DATA_UNKNOWN','OBSERVED'))
+        self.assertEqual(row['detail_reason'],'AWAIT_FULL_POST_FILL_M15')
+        self.assertEqual(row['first_full_post_fill_m15_ms'],T+30*M)
+        self.assertEqual(row['last_m1_close_ms'],T+20*M)
+        self.assertEqual(row['last_m5_close_ms'],T+20*M)
+        self.assertEqual(row['last_m15_close_ms'],T+15*M)
+        self.assertGreater(row['first_full_post_fill_m15_ms'],row['asof_ms'])
+
+    def test_detail_source_reasons_and_invalid_closes(self):
+        for change,detail in [('stale','SOURCE_ANALYSIS_STALE'),('identity','SOURCE_IDENTITY_MISMATCH'),
+                              ('tick','SOURCE_TICK_UNKNOWN'),('gap','SOURCE_DATA_GAP'),
+                              ('m1_future','STALE_END'),('cross_frame','CROSS_FRAME_OHLC_CONFLICT')]:
+            s=snap(20);x=s['instruments'][0]
+            if change=='stale':x['analysis_fresh']=False
+            if change=='identity':x['signal_id']='different'
+            if change=='tick':x['trend_tick_valid']=False
+            if change=='gap':s['cm_slot']['active_positions'][0]['data_gap']=True
+            if change=='m1_future':
+                x['chart_candles_1m'][19]['received_ms']=s['updated_ts']+1
+            if change=='cross_frame':x['candles_5m'][3]['h']+=1
+            row=build(s,None)['positions'][0]
+            self.assertEqual((row['status'],row['reason']),('UNKNOWN','DATA_UNKNOWN'),change)
+            self.assertEqual(row['detail_reason'],detail,change)
+            if change=='m1_future':self.assertNotIn('last_m1_close_ms',row)
+            if change=='cross_frame':self.assertNotIn('last_m5_close_ms',row)
+
+    def test_detail_success_and_no_future_bar_receipt(self):
+        s=snap(20);before=deepcopy(s)
+        row=build(s,None)['positions'][0]
+        self.assertEqual((row['status'],row['reason']),('EXIT_RECOMMENDED','CONFIRMED_BREAK'))
+        self.assertEqual(row['detail_reason'],'M15_BREAK_THEN_FAILED_M5_RECLAIM')
+        self.assertEqual(s,before)
+        for k in ('last_m1_close_ms','last_m5_close_ms','last_m15_close_ms'):
+            self.assertLessEqual(row[k],row['asof_ms'])
+        # Rows beyond the closed asof prefix must not change the passive receipt.
+        s['instruments'][0]['candles_5m'][-1]['h']+=100
+        self.assertEqual(build(s,None)['positions'][0],row)
+
+    def test_detail_is_bounded_and_prior_receipt_failures(self):
+        from unittest.mock import patch
+        from research.p1_advisory import DETAIL_REASONS
+        s=snap(20)
+        with patch('research.p1_advisory.thesis',side_effect=ValueError('raw payload must stay private')):
+            row=build(s,None)['positions'][0]
+        self.assertEqual(row['detail_reason'],'INPUT_INVALID')
+        self.assertNotIn('raw payload',json.dumps(row))
+        prior=snap(15);prior['p1_advisory']=build(prior,None)
+        prior['p1_advisory']['positions'][0]['anchor']='changed'
+        row=build(s,prior)['positions'][0]
+        self.assertEqual(row['detail_reason'],'ORIGIN_IDENTITY_CHANGED')
+        self.assertNotIn('last_m1_close_ms',row)
+        prior['p1_advisory']['version']=2
+        row=build(s,prior)['positions'][0]
+        self.assertEqual(row['detail_reason'],'PRIOR_RECEIPT_INVALID')
+        self.assertIn(row['detail_reason'],DETAIL_REASONS)
