@@ -98,7 +98,7 @@ def _geometry(sc,base,spec,ctx,trig,m15,h1,route,quote,limit,defer_target=False)
     return c,'READY'
 
 
-def select(sc,base,consumed,now,*,m1,m5,m15,h1,spec,defer_target=False,share_pullback=False):
+def select(sc,base,consumed,now,*,m1,m5,m15,h1,spec,defer_target=False,share_pullback=None):
     """Return one candidate per new route and independent diagnostics.
     Revalidate quote, all intervening M1 bars, anchor, trigger age and chase.
     """
@@ -131,6 +131,9 @@ def select(sc,base,consumed,now,*,m1,m5,m15,h1,spec,defer_target=False,share_pul
         # Do not place a pending limit if the market already traversed its target.
         if c and any(s*((x.high if s==1 else x.low)-c['tp'])>=0 for x in later):return None,'MOVE_SPENT'
         return c,reason
+    if share_pullback is None:
+        import atlas_entry_quality as quality
+        share_pullback = quality.primary_clock() == now
     # Examine M1 confirmations newest first; a 120s cycle can miss a bar.
     for offset in (0,1,2):
         p=m[:-offset] if offset else m;known=p[-1].ts+60000

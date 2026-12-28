@@ -73,15 +73,19 @@ class Phase2Finalists(TestCase):
             c["model_schema"] = profit.potential_schema("LOCAL_M5_BOS", "BASE")
             c["primary_target_frozen"] = [c[k] for k in profit.PRIMARY_TARGET_ID_FIELDS]
             cycle, calls = self.cycle(c)
+            import atlas_intraday as pilot
+            report = {}
             def run(*args, **kwargs):
-                return original(*args, **kwargs, entry_bars={})
+                return original(*args, **kwargs, alpha_context=([], report))
+            scope = dict(nominal_ms=self.now, two_phase=True)
             with patch.object(quality, 'RELEASE', release), patch.dict(os.environ, {quality.FLAG:'ON'}), \
-                 patch.object(profit, 'admit_ranked', run):
+                 patch.object(pilot, '_SCOPE') as context, patch.object(profit, 'admit_ranked', run):
+                context.get.return_value = scope
                 selected, book, rejected = self.fx.invoke(c, cycle, old={}, clock=self.now+310)
             self.assertEqual(len(selected), expected)
             self.assertEqual(len(calls), 2*expected)
             if release:
-                self.assertEqual(rejected[id(c)], 'ENTRY_EVIDENCE_UNKNOWN')
+                self.assertEqual(report['entry_quality']['rejected'], {'ENTRY_EVIDENCE_UNKNOWN': 1})
                 self.assertFalse(list(profit.positions(book)))
 
     def test_zero_calls_without_preview_or_category_or_authority_or_cooldown(self):
@@ -448,3 +452,24 @@ class EntryQualityTests(TestCase):
         self.assertEqual((len(profit.ALL_ROUTES), len(routes), sum(routes.values())), (19, 19, 14))
         self.assertFalse(routes['MEMORY_RETEST'])
         self.assertTrue(routes['SMC_SWEEP_MSS'])
+
+    def test_ranked_native_rows_preserve_identity_and_reject_only_matching_model(self):
+        import atlas_alpha_rank as ranking
+        import atlas_intraday as pilot
+        rows = [dict(t=b.ts//1000, o=b.open, h=b.high, l=b.low, c=b.close) for b in self.bars]
+        instruments = [dict(symbol='A', _potential_series={'Min1':rows})]
+        failed = dict(self.c, retest_level=102.)
+        sibling = dict(failed, v168_market_break_retest={'model':'LOCAL_M5_BREAK_RETEST_MARKET'})
+        queue = [self.c, failed, sibling]
+        original = deepcopy(queue)
+        with patch.object(self.q, 'RELEASE', True), patch.dict(os.environ, {self.q.FLAG:'ON'}):
+            self.assertEqual(ranking.order(queue, instruments, {}), queue)
+            token = pilot._SCOPE.set(dict(two_phase=True, nominal_ms=self.now))
+            try:
+                report = {}
+                result = ranking.order(queue, instruments, report)
+            finally:
+                pilot._SCOPE.reset(token)
+        self.assertEqual(original, queue)
+        self.assertEqual([id(c) for c in result], [id(self.c), id(sibling)])
+        self.assertEqual(report['entry_quality']['rejected'], {'ENTRY_LEVEL_LOST':1})

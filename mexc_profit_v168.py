@@ -1577,7 +1577,7 @@ def admit_market_replacement(sc,book,a,pick,now,cap,diag=None,final_rejections=N
     return record
 
 
-def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,final_rejections=None,*,primary_depth_required=False,primary_depth_snapshots=None,primary_depth_refresh=None,alpha_context=None,entry_bars=None):
+def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,final_rejections=None,*,primary_depth_required=False,primary_depth_snapshots=None,primary_depth_refresh=None,alpha_context=None):
     if entry_quiet_hours(now):return []
     selected=[];depth_ordinal=0
     phase2=primary_depth_refresh is not None and getattr(primary_depth_refresh,'_two_phase',False) is True
@@ -1621,13 +1621,6 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
             replaceable=None
         else:
             if book.get(k+'_active'):continue
-            if phase2 and primary_depth_required and entry_bars is not None:
-                import atlas_entry_quality
-                if atlas_entry_quality.enabled():
-                    reason=atlas_entry_quality.veto(pick,entry_bars.get(pick['symbol'],()),now)
-                    if reason:
-                        _record_final_rejection(final_rejections,pick,reason)
-                        continue
             actual=size(pick,book,cap,primary_final=True)
             if actual is None:
                 if pick.get('alpha_execution_reason'):
@@ -1866,10 +1859,6 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     alt_trend_frames={}
     evidence_history=history+probe_history
     dna_cache=dna.EvidenceCache(evidence_history,now) if dna.enabled() else None
-    quality_enabled=False
-    if phase2:
-        import atlas_entry_quality
-        quality_enabled=atlas_entry_quality.enabled()
     for sym,(base,raw,m1,m5,m15,h1,h4) in data.items():
         series=(m1,m5,m15,h1,h4)
         audit.symbol(sym,base,series,flow_snaps[sym])
@@ -1891,7 +1880,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         if not 0<float(base['bid'])<=float(base['ask']) or not math.isfinite(float(base['ask'])):
             d['entry_routes']=dict.fromkeys(ALL_ROUTES,'DATA_UNAVAILABLE');continue
         stc=st.select(sc,base,[],book['consumed_signals'],now,'ST_M15_CONTROL',m1=m1,m15=m15,h1=h1,contract=base['contract_spec'],spec=specs[sym]);d['st_reason']=stc.get('st166',{}).get('reason')
-        new,route_reasons=entries.select(sc,base,book['consumed_signals'],now,m1=m1,m5=m5,m15=m15,h1=h1,spec=specs[sym],defer_target=True,**(dict(share_pullback=True) if quality_enabled else {}))
+        new,route_reasons=entries.select(sc,base,book['consumed_signals'],now,m1=m1,m5=m5,m15=m15,h1=h1,spec=specs[sym],defer_target=True)
         smc_zones=smc.structure_map(series,now,float(base['tick']),symbol=sym)
         early_new,early_reasons,local=early.select(sc,base,book['consumed_signals'],now,m1=m1,m5=m5,m15=m15,h1=h1,spec=specs[sym],market_break_retest=(_primary_budget_enabled() and dna.enabled() and dna.asset_class(sym)=='ALT' and cat_a.guards_enabled() and early.market_break_retest_enabled() and replaceable is None and not book.get(slot(sym)+'_active')))
         smc_new,smc_reasons=smc.select(sc,base,series,specs[sym],now,book['consumed_signals'],smc_zones,local=local)
@@ -2214,7 +2203,6 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     native_depth_required=private_policy is None and _primary_budget_enabled()
     alpha_report={}
     selected=admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable,final_rejections,
-        **({'entry_bars':{sym:row[2] for sym,row in data.items()}} if quality_enabled else {}),
         **({'alpha_context':(state['instruments'],alpha_report)} if phase2 and native_depth_required else {}),
         **({'primary_depth_required':True,'primary_depth_snapshots':flow_snaps} if native_depth_required else {}),
         **({'primary_depth_refresh':jit_cycle} if native_depth_required and jit_cycle is not None else {}))

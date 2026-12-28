@@ -71,3 +71,42 @@ def veto(c, bars, now):
     if side*(quote-entry) + tick > reach + tick*1e-7:
         return 'ENTRY_LIMIT_OUT_OF_REACH'
     return None
+
+
+def primary_clock():
+    if not enabled():
+        return None
+    import atlas_intraday as pilot
+    import mexc_profit_v168 as engine
+    scope = pilot._SCOPE.get() or {}
+    now = scope.get('nominal_ms')
+    if (type(now) is int and scope.get('two_phase') is True
+            and engine._primary_budget_enabled()):
+        return now
+    return None
+
+
+def screen(scored, instruments, report, now):
+    """Stable subsequence only. The native sizing and execution gates still own admission."""
+    import mexc_multi_scanner as sc
+    from mexc_profit_v167 import bars
+    cache, kept, rejected = {}, [], {}
+    for item, candidate in scored:
+        symbol = candidate.get('symbol')
+        if candidate.get('v167_route') not in ('LOCAL_M5_BOS', 'R24_FRESH_BASE_CONTINUATION'):
+            kept.append((item, candidate))
+            continue
+        if symbol not in cache:
+            row = instruments.get(symbol, {})
+            series = row.get('_potential_series') or {}
+            try:
+                cache[symbol] = bars(sc, series.get('Min1', row.get('candles_1m')))
+            except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+                cache[symbol] = []
+        reason = veto(candidate, cache[symbol], now)
+        if reason:
+            rejected[reason] = rejected.get(reason, 0) + 1
+        else:
+            kept.append((item, candidate))
+    report['entry_quality'] = dict(checked_pool=len(scored), rejected=rejected)
+    return kept
