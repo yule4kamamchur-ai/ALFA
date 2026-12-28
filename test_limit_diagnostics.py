@@ -469,5 +469,56 @@ class LimitTerminalProjectionTests(unittest.TestCase):
         self.assertEqual(self._project()['status'],'UNKNOWN')
 
 
+    def test_contradictory_expiry_target_and_private_event_key(self):
+        from copy import deepcopy
+        native=deepcopy(self._expire())
+        early=deepcopy(native)
+        early['ts']=self.placed+60000
+        early['eval_events'][1]['ts']=early['ts']
+        self.new_book[self.slot+'_unfilled']=[early]
+        self.assertEqual(self._project()['rows'],[], 'cannot invent earlier ordinary expiry')
+        early['ttl_seconds']=60
+        self.assertEqual(self._project()['rows'],[], 'matching rounded TTL is not a native cap witness')
+        for end in (self.now-123,(self.expires//60000+1)*60000):
+            target=deepcopy(native)
+            target.update(reason='LIMIT_MISSED_TARGET',cancel_reason='LIMIT_MISSED_TARGET',ts=end)
+            target['eval_events'][1].update(step='ADVANCE_MISSED_TARGET',ts=end)
+            target['eval_events'][2]['step']='CANCEL:LIMIT_MISSED_TARGET'
+            self.new_book[self.slot+'_unfilled']=[target]
+            self.assertEqual(self._project()['rows'],[], 'missed-target terminal must be pre-expiry minute end')
+        self.old_book[self.slot+'_active']['signal_event_key']='PRIVATE_EVENT_A'
+        native['signal_event_key']='PRIVATE_EVENT_B'
+        self.new_book[self.slot+'_unfilled']=[native]
+        self.assertEqual(self._project()['rows'],[], 'conflicting event key')
+        native['signal_event_key']='PRIVATE_EVENT_A'
+        self.assertEqual(len(self._project()['rows']),1)
+        native.pop('signal_event_key')
+        self.assertEqual(self._project()['rows'],[])
+
+    def test_native_v176_cap_and_explicit_prior_quiet_cutoff(self):
+        import mexc_signal_gate_v176 as gate
+        from unittest.mock import patch
+        import os
+        # ALFA runtime strips inherited BZU overrides, V176 native max is15m.
+        old=self.old_book[self.slot+'_active']
+        current=self.new_book[self.slot+'_active']
+        old['expires_ts']=current['expires_ts']=self.placed+1800000
+        with patch.dict(os.environ,{},clear=True):
+            self.assertEqual(gate.cap_pending_expiry([current],self.now),1)
+        self.assertEqual(current['expires_ts'],self.expires)
+        row=self._expire()
+        self.assertEqual(row['ttl_seconds'],900)
+        self.assertEqual(self._project()['rows'][0]['terminal_effective_ts'],self.expires)
+        row['ttl_seconds']=899
+        self.assertEqual(self._project()['rows'],[])
+        self.setUp()
+        self.new_book[self.slot+'_active']['alfa_night_expiry_ts']=self.expires
+        row=self._expire()
+        self.assertEqual(row['reason'],'LIMIT_QUIET_HOURS')
+        self.assertEqual(self._project()['rows'],[], 'quiet cutoff must be previously witnessed')
+        self.old_book[self.slot+'_active']['alfa_night_expiry_ts']=self.expires
+        self.assertEqual(self._project()['rows'][0]['reason'],'LIMIT_QUIET_HOURS')
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -95,6 +95,14 @@ def _terminal(row, active, now):
             or not _stamp(ts) or not placed <= ts <= now or row.get('cancel_reason') != reason
             or not isinstance(reason, str)):
         return None
+    # Bind the native event key as well as the private signal ID whenever a
+    # key was recorded. An absent key on both old legacy records is allowed;
+    # mismatched, missing or malformed explicit keys are not.
+    prior_event, receipt_event = active.get('signal_event_key'), row.get('signal_event_key')
+    if prior_event is not None or receipt_event is not None:
+        if (not isinstance(prior_event,str) or not 0<len(prior_event)<=512
+                or receipt_event!=prior_event):
+            return None
     if reason in NORMAL:
         if row.get('quality') not in ('OBSERVED_M1', 'PARTIAL_ENTRY_BAR', 'DATA_GAP'):
             return None
@@ -128,12 +136,29 @@ def _terminal(row, active, now):
     if advance:
         if events[1]['ts']!=ts or events[1]['observed_at_ms']!=now:
             return None
-        if reason in ('LIMIT_EXPIRED','LIMIT_QUIET_HOURS'):
-            # The placement's expiry may have been shortened in the native
-            # cycle. Do not guess exact nominal TTL; the actual ADVANCE_EXPIRED
-            # witness is authoritative for the effective time.
-            if not _stamp(active.get('expires_ts')) or ts>active['expires_ts']:
+        # Ordinary guarded runtime clears inherited BZU_* overrides before
+        # the native v176 cap (default maximum 15 minutes). The only supported
+        # ordinary shortening is that exact documented frozen-placement cap.
+        # The quiet cutoff must already be evidenced by the prior placement;
+        # a newly supplied unsupported shortening stays UNKNOWN.
+        expiry=active.get('expires_ts')
+        if not _stamp(expiry) or expiry<placed:
+            return None
+        effective=min(expiry,placed+900000)
+        quiet=active.get('alfa_night_expiry_ts')
+        if reason=='LIMIT_QUIET_HOURS':
+            if quiet!=expiry or ts!=expiry or expiry>effective:
                 return None
+        elif reason=='LIMIT_EXPIRED':
+            if ts!=effective or quiet==effective:
+                return None
+        else:
+            # Native ADVANCE_MISSED_TARGET comes only from a completed M1
+            # before or at the frozen effective expiry, never a later quote.
+            if not placed<ts<=effective or ts%60000!=0:
+                return None
+        if type(row.get('ttl_seconds')) is not int or row['ttl_seconds']!=int(round((effective-placed)/1000.0)):
+            return None
     elif ts!=now:
         return None
     return dict(status='OBSERVED', symbol=symbol, placed_ts=placed,
@@ -147,7 +172,9 @@ def _matching(rows, active, cap):
     # Include conflicting same-public-key rows and same-private-signal
     # mismatches. Do not silently filter a contradictory duplicate.
     return [r for r in rows if r.get('placed_ts')==active['placed_ts']
-            or (isinstance(active.get('signal_id'),str) and r.get('signal_id')==active['signal_id'])]
+            or (isinstance(active.get('signal_id'),str) and r.get('signal_id')==active['signal_id'])
+            or (isinstance(active.get('signal_event_key'),str)
+                and r.get('signal_event_key')==active['signal_event_key'])]
 
 
 def _filled(book, slot, active, now):
