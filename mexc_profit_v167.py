@@ -174,7 +174,7 @@ def prepare(sc,base,raw,history,unfilled,consumed,now,m1,m5,m15,h1,spec,correlat
         if c['order_type']=='MARKET' and (f['late'] or f['fading']):return None
         c['risk_multiplier']=float(c.get('risk_multiplier',1.))*clip(.65+.35*f['quality'],.5,1.)
     c=exit_policy(c,clean_primary=True) if clean_primary is True else exit_policy(c);loss=1+cost_r(c,c['stop'],partial=False)
-    if min(c['entry'],c['stop'],c['tp'],c['risk'])<=0 or c['side']*(c['entry']-c['stop'])<=0 or (c['net_rr']<(1.5*loss if is_st else 1.15) and not (defer_target and c.get('v1684_deferred_target'))):return None
+    if min(c['entry'],c['stop'],c['tp'],c['risk'])<=0 or c['side']*(c['entry']-c['stop'])<=0 or (clean_primary is not True and c['net_rr']<(1.5*loss if is_st else 1.15) and not (defer_target and c.get('v1684_deferred_target'))):return None
     feat=regime_features(m1,now,tick);pot=economic_geometry(c,feat);c['v167_potential']=pot
     # Soft regime sizing, never a family gate. Unknown prior remains neutral.
     arch=c['alpha_exit_policy'];aligned=feat['side']==c['side'];w=1.

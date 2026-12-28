@@ -28,6 +28,29 @@ class CleanRRPolicy(unittest.TestCase):
             for bad in (self.candidate(gain=2.03999),{**c,'spread_cost_rate':.005}):
                 self.fx.fx.fx.native_target(bad)
                 self.assertIsNone(p.size(bad,self.book,primary_final=True))
+    def test_raw_prepare_old_money_rejection_independent_native_path(self):
+        import mexc_multi_scanner as scanner
+        for side in (-1,1):
+            c=self.candidate(side)
+            c.update(entry_fee_rate=.00144,exit_fee_rate=0.,entry_slip_rate=0.,exit_slip_rate=0.,
+                     spread_cost_rate=0.,family='BREAKOUT_RETEST',signal_known_ts=self.now-60000,
+                     trigger_tf='M5',rejection_codes=[],order_type='MARKET',reference=100.,chase_cap=1.)
+            spec=scanner.instrument_spec(c['symbol'])
+            def prepare(raw,*,clean_primary=False,consumed=None):
+                return p.prepare(scanner,raw,raw,[],[],consumed or {},self.now,[],[],[],[],spec,clean_primary=clean_primary)
+            self.assertIsNone(prepare(c))
+            # Explicit flag alone is not enough outside the protected clean scope.
+            self.assertIsNone(prepare(c,clean_primary=True))
+            with clean.cycle(True),patch.dict('os.environ',{'ALFA_CLEAN_ECONOMICS_V2':'true'}):
+                self.assertIsNone(prepare(c))
+                native=prepare(c,clean_primary=True)
+                self.assertIsNotNone(native)
+                self.assertAlmostEqual(native['net_rr'],1.58)
+                self.assertEqual((native['entry'],native['stop'],native['tp']),(c['entry'],c['stop'],c['tp']))
+                self.assertIsNone(clean.gross_reason(native))
+                for bad in ({**c,'status':'WATCH'},{**c,'signal_known_ts':self.now-600000},{**c,'stop':100.}):
+                    self.assertIsNone(prepare(bad,clean_primary=True))
+                self.assertIsNone(prepare(c,clean_primary=True,consumed={c['signal_id']:self.now-1}))
     def test_route_proof_and_cost_boundary(self):
         import mexc_early_v1687 as early
         import mexc_multi_scanner as sc

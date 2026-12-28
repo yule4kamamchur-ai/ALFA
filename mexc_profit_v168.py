@@ -2074,7 +2074,14 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
             if key in seen:
                 audit.raw_result(audit_id,'DUPLICATE');continue
             seen.add(key);d['detected']+=1
-            c=prepare(sc,base,rawc,history,unfilled,book['consumed_signals'],now,m1,m5,m15,h1,specs[sym])
+            baseline_c=prepare(sc,base,rawc,history,unfilled,book['consumed_signals'],now,m1,m5,m15,h1,specs[sym])
+            clean_route={**rawc,'v167_route':name}
+            if early.is_break_retest_candidate(rawc):clean_route['v178_context']={'entry_model':early.BREAK_RETEST}
+            clean_geom=private_policy is None and _primary_budget_enabled() and clean_profile.structural_scope(clean_route)
+            primary_c=(prepare(sc,base,rawc,history,unfilled,book['consumed_signals'],now,m1,m5,m15,h1,specs[sym],clean_primary=True)
+                if clean_geom and rawc.get('_clean_v2_adaptive_baseline') is not True else None)
+            baseline_ready=baseline_c is not None and rawc.get('_clean_v2_adaptive_primary') is not True
+            c=baseline_c if baseline_ready else primary_c
             if c is None:
                 audit.raw_result(audit_id,'V168_ROUTE_REVALIDATION')
                 rejections.append('V168_ROUTE_REVALIDATION');
@@ -2088,9 +2095,10 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                 c["v178_context"]["alt_trend_v1"]=alt_trend.trend_verdict(alt_trend_frames.get(sym),c["side"],c["v178_context"],now)
             except Exception:
                 pass
-            relative_prepared.append({"side":c["side"],"v178_context":c["v178_context"]})
-            entry_variants=[c]
-            use_dna=dna.enabled() and name not in RESEARCH_ROUTES
+            if baseline_ready:relative_prepared.append({"side":c["side"],"v178_context":c["v178_context"]})
+            entry_variants=[c] if baseline_ready else []
+            native_use_dna=dna.enabled() and name not in RESEARCH_ROUTES
+            use_dna=native_use_dna and baseline_ready
             if use_dna and dna.asset_class(sym)=='ALT':
                 dna_source_ref=None
                 if private_policy is None:
@@ -2134,16 +2142,16 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                     audit.raw_result(audit_id,why)
                     route_diag[name]=why;rejections.append(why);continue
                 entry_variants=[x for x in entry_variants if prev.recover_ok(x,[{**h,'model_schema':x['model_schema']} for h in unfilled if h.get('v167_route')==name],now,m1,sc.atr,base['ask'] if x['side']==1 else base['bid'])]
-            passive=None if use_dna else potential.passive_alternative(c,base,m1,m5,specs[sym],now)
+            passive=None if use_dna or not baseline_ready else potential.passive_alternative(c,base,m1,m5,specs[sym],now)
             if passive is not None:
                 relevant=[{**h,'model_schema':passive['model_schema']} for h in unfilled if h.get('v167_route')==name]
                 if prev.recover_ok(passive,relevant,now,m1,sc.atr,base['ask'] if passive['side']==1 else base['bid']):entry_variants.append(passive)
-            targets=[] if rawc.get('_clean_v2_adaptive_primary') is True else [v for x in entry_variants for v in potential_targets(x,series,now,smc_zones)]
-            clean_geom=private_policy is None and _primary_budget_enabled() and clean_profile.structural_scope(c)
-            if clean_geom and rawc.get('_clean_v2_adaptive_baseline') is not True:
-                # Keep the baseline hypotheses for existing passive consumers.
-                # Re-prepare only the same detector/event, using the same closed data.
-                primary_c=prepare(sc,base,rawc,history,unfilled,book['consumed_signals'],now,m1,m5,m15,h1,specs[sym],clean_primary=True)
+            targets=[v for x in entry_variants for v in potential_targets(x,series,now,smc_zones)]
+            use_dna=native_use_dna
+            if clean_geom:
+                # A baseline-only target-money rejection cannot prevent the
+                # independently prepared natural primary candidate. All other
+                # preparation checks remain identical.
                 if primary_c is not None:
                     primary_c['v178_origin']=deepcopy(c['v178_origin'])
                     primary_c['v178_context']=deepcopy(c['v178_context'])
