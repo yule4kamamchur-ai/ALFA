@@ -1,5 +1,6 @@
 """Synthetic-only test suite; no exchange or bot state access."""
 import unittest
+from research.test_trade_quality_engine import TradeQualityEngineTests  # dedicated OFF rubric tests via existing CI
 import optuna
 from hypothesis import given, settings, strategies as st
 from sklearn.metrics import brier_score_loss
