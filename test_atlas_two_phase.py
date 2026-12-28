@@ -68,9 +68,9 @@ class Phase2Finalists(TestCase):
         import atlas_entry_quality as quality
         original = profit.admit_ranked
         for release, expected in ((True, 0), (False, 1)):
-            c = self.fx.candidate()
-            c["v167_route"] = "LOCAL_M5_BOS"
-            c["model_schema"] = profit.potential_schema("LOCAL_M5_BOS", "BASE")
+            c = self.fx.candidate("LIMIT")
+            c["v167_route"] = "R24_FRESH_BASE_CONTINUATION"
+            c["model_schema"] = profit.potential_schema("R24_FRESH_BASE_CONTINUATION", "BASE")
             c["primary_target_frozen"] = [c[k] for k in profit.PRIMARY_TARGET_ID_FIELDS]
             cycle, calls = self.cycle(c)
             import atlas_intraday as pilot
@@ -368,8 +368,8 @@ class EntryQualityTests(TestCase):
         self.q = quality
         self.now = 1800000000000
         self.bars = [sc.Bar(self.now-i*60000, 100., 104., 96., 101., 1.) for i in range(100, 0, -1)]
-        self.c = dict(symbol='A', v167_route='LOCAL_M5_BOS', side=1, entry=102.,
-                      order_type='MARKET', retest_level=100., signal_known_ts=self.now,
+        self.c = dict(symbol='A', v167_route='R24_FRESH_BASE_CONTINUATION', side=1, entry=99.,
+                      order_type='LIMIT', signal_known_ts=self.now,
                       tick=1., bid=101., ask=102., quote_ts=self.now)
 
     def test_default_off_and_immediate_veto(self):
@@ -380,16 +380,11 @@ class EntryQualityTests(TestCase):
                 os.environ[self.q.FLAG] = 'OFF'
                 self.assertFalse(self.q.enabled())
 
-    def test_reclaim_must_close_through_level_and_have_body(self):
-        for s in (-1, 1):
-            c = dict(self.c, side=s)
-            def reason(o, close):
-                b = sc.Bar(self.now-60000, o, 104., 96., close, 1.)
-                return self.q.veto(c, self.bars[:-1]+[b], self.now)
-            self.assertIsNone(reason(100., 100.+s))
-            self.assertEqual(reason(100.-s, 100.), 'ENTRY_LEVEL_LOST')
-            self.assertEqual(reason(100.+2*s, 100.+s), 'ENTRY_BODY_UNCONFIRMED')
-            self.assertEqual(reason(100., 100.-s), 'ENTRY_M5_M15_OPPOSED')
+    def test_stale_quote_or_incomplete_inputs_cannot_establish_reach(self):
+        for changes in (dict(quote_ts=self.now-1), dict(signal_known_ts=self.now+1),
+                        dict(tick=0), dict(ask=float('nan')), dict(bid=103.)):
+            self.assertEqual(self.q.veto(dict(self.c, **changes), self.bars, self.now),
+                             'ENTRY_EVIDENCE_UNKNOWN')
 
     def test_limit_includes_penetration_and_keeps_adaptive(self):
         for s in (-1, 1):
@@ -407,8 +402,8 @@ class EntryQualityTests(TestCase):
         self.assertIsNone(self.q.veto(self.c, self.bars+[partial], self.now))
         for rows in (self.bars[1:], self.bars[:-1]+[self.bars[-2]], []):
             self.assertEqual(self.q.veto(self.c, rows, self.now), 'ENTRY_EVIDENCE_UNKNOWN')
-        for changes in (dict(v168_market_break_retest={}), dict(v167_route='ST_LIMIT_RETEST'),
-                        dict(order_type='LIMIT'), dict(v167_route='LOCAL_M5_CONTINUATION')):
+        for changes in (dict(v167_route='LOCAL_M5_BOS'), dict(v167_route='ST_LIMIT_RETEST'),
+                        dict(order_type='MARKET'), dict(v167_route='LOCAL_M5_CONTINUATION')):
             self.assertIsNone(self.q.veto(dict(self.c, **changes), [], self.now))
         self.assertEqual(original, self.c)
 
@@ -458,8 +453,8 @@ class EntryQualityTests(TestCase):
         import atlas_intraday as pilot
         rows = [dict(t=b.ts//1000, o=b.open, h=b.high, l=b.low, c=b.close) for b in self.bars]
         instruments = [dict(symbol='A', _potential_series={'Min1':rows})]
-        failed = dict(self.c, retest_level=102.)
-        sibling = dict(failed, v168_market_break_retest={'model':'LOCAL_M5_BREAK_RETEST_MARKET'})
+        failed = dict(self.c, entry=98.)
+        sibling = dict(failed, v167_route='R24_PULLBACK_CONTINUATION')
         queue = [self.c, failed, sibling]
         original = deepcopy(queue)
         with patch.object(self.q, 'RELEASE', True), patch.dict(os.environ, {self.q.FLAG:'ON'}):
@@ -472,4 +467,4 @@ class EntryQualityTests(TestCase):
                 pilot._SCOPE.reset(token)
         self.assertEqual(original, queue)
         self.assertEqual([id(c) for c in result], [id(self.c), id(sibling)])
-        self.assertEqual(report['entry_quality']['rejected'], {'ENTRY_LEVEL_LOST':1})
+        self.assertEqual(report['entry_quality']['rejected'], {'ENTRY_LIMIT_OUT_OF_REACH':1})

@@ -27,10 +27,8 @@ def _windows(rows, minutes):
 def veto(c, bars, now):
     """Return only an additional rejection reason for a new candidate."""
     route = c.get('v167_route')
-    market = (route == 'LOCAL_M5_BOS' and c.get('order_type') == 'MARKET'
-              and 'v168_market_break_retest' not in c)
     limit = route == 'R24_FRESH_BASE_CONTINUATION' and c.get('order_type') == 'LIMIT'
-    if not (market or limit) or looks_adaptive(c):
+    if not limit or looks_adaptive(c):
         return None
     unknown = 'ENTRY_EVIDENCE_UNKNOWN'
     side, known, clock = c.get('side'), c.get('signal_known_ts'), c.get('quote_ts')
@@ -46,18 +44,6 @@ def veto(c, bars, now):
             for i, b in enumerate(rows)):
         return unknown
     five = _windows(rows, 5)
-    if market:
-        level = c.get('retest_level')
-        if not _positive(level):
-            return unknown
-        if all(side*(w[-1].close-w[0].open) < 0 for w in (five[-1], _windows(rows, 15)[-1])):
-            return 'ENTRY_M5_M15_OPPOSED'
-        if side*(rows[-1].close-level) <= 0:
-            return 'ENTRY_LEVEL_LOST'
-        if side*(rows[-1].close-rows[-1].open) <= 0:
-            return 'ENTRY_BODY_UNCONFIRMED'
-        return None
-
     bid, ask, tick, entry = (c.get(k) for k in ('bid', 'ask', 'tick', 'entry'))
     if not all(map(_positive, (bid, ask, tick, entry))) or bid > ask:
         return unknown
@@ -93,7 +79,7 @@ def screen(scored, instruments, report, now):
     cache, kept, rejected = {}, [], {}
     for item, candidate in scored:
         symbol = candidate.get('symbol')
-        if candidate.get('v167_route') not in ('LOCAL_M5_BOS', 'R24_FRESH_BASE_CONTINUATION'):
+        if candidate.get('v167_route') != 'R24_FRESH_BASE_CONTINUATION':
             kept.append((item, candidate))
             continue
         if symbol not in cache:
