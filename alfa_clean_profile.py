@@ -15,14 +15,15 @@ H1_STOP_MIN=Decimal('.012')
 H1_STOP_MAX=Decimal('.030')
 ROUTE_BLOCKED='ALFA_CLEAN_PROFILE_ROUTE_BLOCKED'
 STOP_RANGE='ALFA_CLEAN_PROFILE_H1_STOP_RANGE'
-_SCOPE=ContextVar('alfa_clean_profile',default=(False,None))
+_SCOPE=ContextVar('alfa_clean_profile',default=(False,None,False))
 @contextmanager
-def cycle(active,cutover=None):
-    token=_SCOPE.set((active is True,cutover))
+def cycle(active,cutover=None,*,drain=False):
+    token=_SCOPE.set((active is True,cutover,drain is True or cutover is not None))
     try:yield
     finally:_SCOPE.reset(token)
 def enabled():return _SCOPE.get()[0] is True
 def cutover():return _SCOPE.get()[1]
+def draining():return _SCOPE.get()[2] is True
 
 def canonical_route(c):
     if not isinstance(c,dict) or type(c.get('symbol')) is not str or c.get('symbol') not in SYMBOLS or c.get('research_variant') or c.get('v167_variant'):

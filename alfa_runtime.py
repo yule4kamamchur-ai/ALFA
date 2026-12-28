@@ -354,7 +354,7 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
                 # positions only. Only explicit guarded OFF restores old admissions.
                 clean_drain=bool(has_epoch and (not permitted or profile_flag not in ('true','false')))
                 clean_on=bool(has_epoch and permitted and profile_flag=='true')
-                contexts.enter_context(clean.cycle(clean_on,clean_operation))
+                contexts.enter_context(clean.cycle(clean_on,clean_operation,drain=clean_drain))
                 from mexc_paper_session_reset import (RESET_INSTANCE, RESET_ID_V2, KEY, flat_v2,
                     RESET_ID_V3, V3_PARENT_ENV, V3_INTERNAL, V3_ARCHIVE_ENV, flat_v3, archive_v2)
                 if os.getenv(V3_PARENT_ENV):
@@ -395,7 +395,7 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
             if jit_deals_refresh is True:extra['jit_deals_refresh']=True
             if two_phase is True:extra['two_phase']=True
             if depth_fallback is True:extra['depth_fallback']=True
-            if clean_drain:extra={'allow_new':False}
+            if clean_drain or clean_operation is not None:extra={'allow_new':False,'clean_drain_market':True}
             if keep_alive is True:
                 with _market_session() as session:
                     try:

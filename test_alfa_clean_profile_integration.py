@@ -130,6 +130,111 @@ class CleanIntegration(unittest.TestCase):
         self.assertEqual(p.positions(b),[a])
         self.assertNotIn(epoch.KEY,b)
 
+    def test_active_manual_cutover_preserves_funding_get_and_quote_without_extra_micro(self):
+        import atlas_roster
+        import alfa_public_market_session as market
+        from mexc_storage_v17181 import pack_memory,load_memory
+        from test_atlas_intraday import NOW
+        from threading import Lock
+        with TemporaryDirectory() as d,patch.dict(os.environ,{},clear=True),patch.object(fixture,'SYMBOLS',fixture.SYMBOLS+tuple(atlas_roster.NAMES)):
+            runtime._paper_environment()
+            book={'_v167_slots':[p.slot(sym) for sym in clean.SYMBOLS], '_v168_asof':NOW,
+                  'started_ts':NOW-600000,'cycles':1,'last_run_ts':NOW-120000}
+            active=self.fx.fx.put(self.fx.fx.candidate('LINK_USDT'),'OPEN')
+            active.update(opened_ts=NOW-180000,placed_ts=NOW-180000,
+                          processed_until_ts=NOW-120000,stop_effective_ts=NOW-180000)
+            book[p.slot(active['symbol'])+'_active']=active
+            base={'parallel_v164':{'books':{p.PROFILE:book}},'last_run_ts':NOW-120000}
+            op,_,_=self.cutover([active],NOW)
+            rosters=[]
+            for mode in ('ordinary','cutover'):
+                folder=Path(d)/mode;folder.mkdir();mem=folder/'memory.json';state_file=folder/'state.json'
+                mem.write_text(json.dumps(pack_memory(deepcopy(base))))
+                calls=[];lock=Lock()
+                def collect(url,timeout=7.):
+                    with lock:calls.append(url)
+                    return fixture.fixture(url)
+                with atlas_roster.cycle({'universe':{'active_symbols':list(atlas_roster.NAMES)}},False),patch('time.time',return_value=NOW/1000),patch('time.time_ns',return_value=NOW*1000000),patch('time.monotonic',return_value=1.),patch.object(market.MarketSession,'__call__',new=lambda session,url,timeout=7.:collect(url,timeout)),patch.object(market.MarketSession,'fetch_jit_scoped',side_effect=AssertionError('unexpected finalist')):
+                    if mode=='ordinary':
+                        with runtime._market_session() as session:
+                            sc.run_cycle(state_file,mem,fetcher=session,jit_depth=True,opposing_zone=True,trade_flow_diagnostics=True,two_phase=True)
+                    else:
+                        with clean.cycle(False,op):
+                            sc.run_cycle(state_file,mem,fetcher=collect,manual_requests=op['requests'],allow_new=False,clean_drain_market=True)
+                        written=load_memory(mem)['parallel_v164']['books'][p.PROFILE]
+                        h=written[p.slot(active['symbol'])+'_history'][-1]
+                        self.assertEqual(h['close_origin'],'MANUAL')
+                        self.assertEqual(h['exit'],99.99)
+                        self.assertEqual(written[epoch.KEY]['started_ts'],NOW)
+                        self.assertEqual(written['last_summary']['evaluation_epoch']['trades'],0)
+                self.assertFalse(any('/depth/' in u or '/deals/' in u for u in calls))
+                self.assertTrue(any('/funding_rate/history' in u for u in calls))
+                rosters.append(sorted(calls))
+            self.assertEqual(rosters[0],rosters[1])
+            print('CLEAN_ACTIVE_MANUAL_ROSTER_12PAIR',len(rosters[0]),len(rosters[1]),'equal bid proxy and funding',flush=True)
+
+    def test_guarded_two_phase_roster_matches_cutover_and_authority_drain(self):
+        # Same generated 12-pair source history, timestamp, context and
+        # metadata. Ordinary native Phase1 vs owner cutover vs stale-authority
+        # drain must have byte-identical URL rosters, zero initial/JIT micro GET.
+        import atlas_roster
+        import alfa_public_market_session as market
+        from shutil import copytree
+        from threading import Lock
+        from test_atlas_intraday import NOW
+        with TemporaryDirectory() as d, patch.dict(os.environ,{},clear=True),patch.object(fixture,'SYMBOLS',fixture.SYMBOLS+tuple(atlas_roster.NAMES)):
+            roots=[Path(d)/tag/'alfa-private'/'.alfa-state' for tag in ('ordinary','cutover','drain')]
+            for r in roots:r.parent.mkdir(parents=True)
+            first=NOW-120000
+            with atlas_roster.cycle({'universe':{'active_symbols':list(atlas_roster.NAMES)}},False),patch('time.time',return_value=first/1000),patch('time.time_ns',return_value=first*1000000):
+                runtime.run_one(roots[0],bootstrap=True,fetcher=fixture.fixture)
+            copytree(roots[0],roots[1],symlinks=True)
+            rosters=[]
+            for i,root in enumerate(roots[:2]):
+                calls=[];lock=Lock()
+                def collect(url,timeout=7.):
+                    with lock:calls.append(url)
+                    return fixture.fixture(url)
+                env={'RUNNER_TEMP':str(root.parent.parent),
+                     'ALFA_ATLAS_NATIVE_ALLOWED':'true' if i==0 else 'false',
+                     'ALFA_CLEAN_PROFILE_NATIVE_ALLOWED':'true','ALFA_CLEAN_PROFILE_ENABLED':'true',
+                     'ALFA_CLEAN_PROFILE_OWNER_APPROVED':'true','ALFA_CLEAN_PROFILE_CUTOVER':json.dumps({'prior_runtime_sha':'a'*40,'positions':[]}) if i else '',
+                     'GITHUB_ACTIONS':'true','GITHUB_REPOSITORY':'yule4kamamchur-ai/ALFA','GITHUB_REPOSITORY_ID':'1503999681',
+                     'GITHUB_REF':'refs/heads/main','GITHUB_REF_PROTECTED':'true','GITHUB_EVENT_NAME':'workflow_dispatch',
+                     'GITHUB_RUN_ATTEMPT':'1','ALFA_NEW_LEDGER':'false','ALFA_NATIVE_DNA_AB_SOURCE_CAPTURE':'false',
+                     'ALFA_RESET_PRIOR_RUNTIME_SHA':'a'*40,'ALFA_PRIMARY_DEPTH_LAST':'true','GITHUB_RUN_ID':'1234','GITHUB_ACTOR_ID':'286479969'}
+                with patch.dict(os.environ,env,clear=True),patch('time.time',return_value=NOW/1000),patch('time.time_ns',return_value=NOW*1000000),patch('time.monotonic',return_value=1.),patch.object(market.MarketSession,'__call__',new=lambda session,url,timeout=7.:collect(url,timeout)),patch.object(market.MarketSession,'fetch_jit_scoped',side_effect=AssertionError('unexpected finalist')):
+                    if i==0:
+                        state=runtime.run_one(root,**runtime._ordinary_atlas_cli(root,False),jit_deals_refresh=True,two_phase=True,depth_fallback=True)
+                    else:
+                        state=runtime.run_one(root,fetcher=collect)
+                        self.assertFalse(state['main_summary']['allow_new'])
+                        self.assertEqual(state['main_summary']['evaluation_epoch']['trades'],0)
+                    self.assertEqual(state['health']['expected_assets'],12)
+                    self.assertEqual(state['health']['microstructure_schedule'],'TWO_PHASE')
+                    self.assertEqual(state['health']['two_phase_scan']['initial_deals_gets'],0)
+                    self.assertEqual(state['health']['two_phase_scan']['initial_depth_gets'],0)
+                self.assertTrue(any('/ticker' in u for u in calls))
+                self.assertFalse(any('/depth/' in u or '/deals/' in u for u in calls))
+                rosters.append(sorted(calls))
+            self.assertEqual(rosters[0],rosters[1])
+            print('CLEAN_DRAIN_ROSTER_12PAIR',len(rosters[0]),len(rosters[1]),'equal',flush=True)
+            # Copy only synthetic test state to compare full next generation;
+            # no actual PAPER state or backup is involved.
+            copytree(roots[1],roots[2],symlinks=True)
+            calls=[];now=NOW+120000
+            with patch.dict(os.environ,{**env,'RUNNER_TEMP':str(roots[2].parent.parent),'ALFA_CLEAN_PROFILE_CUTOVER':'','GITHUB_RUN_ATTEMPT':'2'},clear=True),patch('time.time',return_value=now/1000),patch('time.time_ns',return_value=now*1000000),patch('time.monotonic',return_value=1.):
+                drain=runtime.run_one(roots[2],fetcher=collect)
+            self.assertFalse(drain['main_summary']['allow_new'])
+            self.assertEqual(drain['health']['expected_assets'],12)
+            self.assertEqual(drain['health']['microstructure_schedule'],'TWO_PHASE')
+            self.assertFalse(any('/depth/' in u or '/deals/' in u for u in calls))
+            # Current candle timestamps differ by generation; no new endpoint.
+            from urllib.parse import urlsplit,parse_qs
+            signature=lambda u:(urlsplit(u).path,tuple(sorted((k,tuple(v)) for k,v in parse_qs(urlsplit(u).query).items() if k not in ('start','end'))))
+            self.assertEqual(sorted(map(signature,calls)),sorted(map(signature,rosters[0])))
+            print('CLEAN_STALE_DRAIN_ROSTER_12PAIR',len(calls),'same endpoint/parameters, zero micro',flush=True)
+
     def test_guarded_flat_runtime_cutover_actual_atomic_entrypoint(self):
         # Use the existing offline bootstrap fixture and exact protected
         # workflow environment; no real account or public request.

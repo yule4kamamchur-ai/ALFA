@@ -2182,7 +2182,15 @@ def publish_h4_chart(state, output):
 
 
 @archival_cycle
-def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_json, manual_requests=(), allow_new=True, jit_depth=False, opposing_zone=False, trade_flow_diagnostics=False, jit_deals_refresh=False, two_phase=False, depth_fallback=False):
+def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_json, manual_requests=(), allow_new=True, jit_depth=False, opposing_zone=False, trade_flow_diagnostics=False, jit_deals_refresh=False, two_phase=False, depth_fallback=False, clean_drain_market=False):
+    # Internal clean cutover/drain borrows only the existing Phase1 data
+    # roster, never the JIT/Phase2 trading capability. No blanket depth/deals.
+    if clean_drain_market is True:
+        import alfa_clean_profile as _clean_profile
+        if not _clean_profile.draining() or allow_new is not False or any(
+                v is True for v in (jit_depth,opposing_zone,trade_flow_diagnostics,jit_deals_refresh,two_phase,depth_fallback)):
+            raise ValueError('Clean drain roster requires guarded lifecycle-only scope')
+
     from alfa_public_market_session import MarketSession
     if jit_depth is True and type(fetcher) is not MarketSession:
         raise ValueError('ALFA JIT requires one owned market session with shared limiter/cooldown')
@@ -2215,7 +2223,7 @@ def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_js
                          if jit_depth is True and allow_new and not manual_requests else None)
         state=run_scan(fetcher=fetcher,deposit=deposit,risk_pct=risk,max_leverage=lev,memory=mem,apply_locks=False,primary_profit=True,
                        **({'trade_flow_diagnostics':True} if trade_flow_diagnostics is True and jit_depth is True and not manual_requests else {}),
-                       **({'two_phase':True} if two_phase is True else {}))
+                       **({'two_phase':True} if two_phase is True or clean_drain_market is True else {}))
         # Isolated challenger accounts use pre-lock market rows, never primary history or slots.
         inputs=state.pop('_v164_inputs',{}); micro=state.pop('_v164_flow',{})
         # Primary V168 runs independently of optional research toggles.
