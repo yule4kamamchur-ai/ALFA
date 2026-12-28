@@ -3,6 +3,7 @@ Old-policy observations inform rank and provisional Shadow quarantine, never cla
 OHLC zones are proxies, not observations of resting client stops.
 """
 from __future__ import annotations
+import alfa_clean_path_diag as clean_diag
 import math, os
 from statistics import mean
 from contextvars import ContextVar
@@ -278,20 +279,32 @@ def displaced(c,series,zones,now,*,reachability_research=None,_confirmed_continu
     if clean and (type(original_anchor) not in (float,int) or not math.isfinite(original_anchor) or original_anchor<=0):
         return [],'V171_ORIGINAL_INVALIDATION_UNKNOWN'
     anchors=list(_pivots(hour[-96:],s,3600000));out=[];seen=set()
+    if clean and not anchors:clean_diag.note('H1_NO_CONFIRMED_ANCHORS')
+    if clean and not levels:clean_diag.note('LIMIT_NO_ENTRY_LEVELS')
     for price,level,known,kind in sorted(levels,key=lambda x:abs(quote-x[0])):
         e=directional_round(price,tick,-s)
-        if e in seen or e<=0 or not tick<=s*(quote-e)<=4*a:continue
-        if source and not lo-tick*1e-6<=e<=hi+tick*1e-6:continue
+        if e in seen or e<=0 or not tick<=s*(quote-e)<=4*a:
+            clean_diag.note('LIMIT_ENTRY_DUPLICATE_OR_OUTSIDE_RESTING_DISTANCE');continue
+        if source and not lo-tick*1e-6<=e<=hi+tick*1e-6:
+            clean_diag.note('LIMIT_ENTRY_OUTSIDE_ORIGIN_ZONE');continue
         stops=[]
         for anchor,anchor_known in anchors:
             stop=directional_round(anchor-s*max(2*tick,.1*ah),tick,-s);d=s*(e-stop)
-            if clean and s*(original_anchor-stop)+tick*1e-6<max(2*tick,.1*ah):continue
-            if source and (s*(distal-stop)<tick*.5 or s*(float(c.get('structural_stop') or c['stop'])-stop)<-tick*1e-6):continue
-            if kind=='ORIGIN_RETEST' and s*(float(c.get('structural_stop') or c['stop'])-stop)<-tick*1e-6:continue
-            if stop>0 and H1_STOP_MIN-1e-10<=d/e<=H1_STOP_MAX+1e-10 and s*(quote-stop)>0:stops.append((d,stop,anchor,anchor_known))
-        if not stops:continue
+            clean_diag.note('H1_ANCHOR_EXAMINED')
+            if clean and s*(original_anchor-stop)+tick*1e-6<max(2*tick,.1*ah):
+                clean_diag.note('H1_ORIGINAL_INVALIDATION_BUFFER_BLOCKED');continue
+            if source and (s*(distal-stop)<tick*.5 or s*(float(c.get('structural_stop') or c['stop'])-stop)<-tick*1e-6):
+                clean_diag.note('H1_SOURCE_DISTAL_OR_INVALIDATION_BLOCKED');continue
+            if kind=='ORIGIN_RETEST' and s*(float(c.get('structural_stop') or c['stop'])-stop)<-tick*1e-6:
+                clean_diag.note('H1_RETEST_INVALIDATION_BLOCKED');continue
+            if stop>0 and H1_STOP_MIN-1e-10<=d/e<=H1_STOP_MAX+1e-10 and s*(quote-stop)>0:
+                stops.append((d,stop,anchor,anchor_known));clean_diag.note('H1_ANCHOR_ACCEPTED')
+            elif clean:clean_diag.h1_refusal(stop,d,e,s*(quote-stop),H1_STOP_MIN,H1_STOP_MAX)
+        if not stops:
+            clean_diag.note('LIMIT_NO_VALID_H1_STOP');continue
         d,stop,anchor,anchor_known=min(stops)
-        if ask-bid>.20*d:continue
+        if ask-bid>.20*d:
+            clean_diag.note('LIMIT_SPREAD_GT_20_PERCENT_RISK');continue
         # The old target is not evidence for the new geometry. Search anew.
         r=rates(c['symbol'],'LIMIT');x={**c,**r,'entry':e,'stop':stop,'risk':d,'tp':e+s*d,'target_kind':'SMC_PLACEHOLDER','order_type':'LIMIT','maker_pullback':True,'alpha_limit_strict':True,'limit_ttl_min':45,'fee_rate':(r['entry_fee_rate']+r['exit_fee_rate'])/2,'slippage_rate':(r['entry_slip_rate']+r['exit_slip_rate'])/2,'spread_cost_rate':.0004+(ask-bid)/(2*e),'signal_id':str(c['signal_id'])+':DNA:'+str(e),'v171_entry':{'kind':kind,'level':level,'known':known,'h1_anchor':anchor,'h1_known':anchor_known,'offset_atr':.65 if kind=='M5_SWEEP_PROXY' else None},'v1684_entry_optimizer':True,'structural_anchor':anchor}
         if screen is not None:
@@ -337,13 +350,21 @@ def market_variant_reason(c,series,now,*,clean_primary=False):
     original_anchor=c.get('structural_stop')
     if clean and (type(original_anchor) not in (float,int) or not math.isfinite(original_anchor) or original_anchor<=0):
         return None,'V171_ORIGINAL_INVALIDATION_UNKNOWN'
-    stops=[]
+    stops=[];found_anchor=False
     for anchor,known in _pivots(hour[-96:],s,3600000):
         stop=directional_round(anchor-s*max(2*tick,.1*ah),tick,-s);d=s*(e-stop)
-        if clean and s*(original_anchor-stop)+tick*1e-6<max(2*tick,.1*ah):continue
+        found_anchor=True
+        clean_diag.note('H1_ANCHOR_EXAMINED')
+        if clean and s*(original_anchor-stop)+tick*1e-6<max(2*tick,.1*ah):
+            clean_diag.note('H1_ORIGINAL_INVALIDATION_BUFFER_BLOCKED');continue
         if stop>0 and H1_STOP_MIN-1e-10<=d/e<=H1_STOP_MAX+1e-10 and s*(old_stop-stop)>=-tick*1e-6 and s*((bid if s==1 else ask)-stop)>0 and ask-bid<=.20*d:
-            stops.append((d,stop,anchor,known))
-    if not stops:return None,'V171_MKT_NO_H1_ANCHOR_IN_BAND'
+            stops.append((d,stop,anchor,known));clean_diag.note('H1_ANCHOR_ACCEPTED')
+        elif clean:
+            clean_diag.h1_refusal(stop,d,e,s*((bid if s==1 else ask)-stop),H1_STOP_MIN,H1_STOP_MAX,
+                old_stop_ok=s*(old_stop-stop)>=-tick*1e-6,spread_ok=ask-bid<=.20*d)
+    if not stops:
+        if clean and not found_anchor:clean_diag.note('H1_NO_CONFIRMED_ANCHORS')
+        return None,'V171_MKT_NO_H1_ANCHOR_IN_BAND'
     d,stop,anchor,known=min(stops);cost=rates(c['symbol'],'MARKET')
     # Original detector TP is preserved only if its structural level remains
     # valid with the new stop. Otherwise potential_targets searches fresh zones.

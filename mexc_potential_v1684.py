@@ -3,6 +3,7 @@ Targets are observed price zones; historical analogues do not grant admission.
 """
 from __future__ import annotations
 import math
+import alfa_clean_path_diag as clean_diag
 import alfa_alt_target_receipt_provenance as alt_receipts
 import alfa_primary_alt_horizon as horizon_diag
 from statistics import median
@@ -102,12 +103,14 @@ def levels(c,series,now,smc_zones=(),*,capture_alt=False,clean_primary=False):
         # legacy volatility projections and measured moves aren't liquidity.
         native=c.get('target_kind') in ('CONFIRMED_LIQUIDITY','V1684_CONFIRMED_ZONE','V168_CONFIRMED_SWING')
         if native and (not math.isfinite(float(c['tp'])) or float(c['tp'])<=0 or s*(float(c['tp'])-e)<=0):
+            clean_diag.note('DETECTOR_TARGET_GEOMETRY_INVALID')
             return []
     out=[{**c,**{'v1684_'+k:v for k,v in info(float(c['tp'])).items()}}] if native and reachable(float(c['tp'])) else []
     for x in z:
         tp=directional_round(e+s*x['distance'],tick,-s)
         if clean:
-            if tp<=0 or s*(tp-e)<=0 or (native and abs(tp-c['tp'])<tick*.5) or not reachable(tp):continue
+            if tp<=0 or s*(tp-e)<=0 or (native and abs(tp-c['tp'])<tick*.5) or not reachable(tp):
+                clean_diag.note('STRUCTURAL_TARGET_INVALID_DUPLICATE_OR_UNREACHABLE');continue
         elif tp<=0 or s*(tp-e)<1.8*d-1e-9 or (c.get('target_kind')!='SMC_PLACEHOLDER' and abs(tp-c['tp'])<tick*.5) or not reachable(tp):continue
         kind=next((q['kind'] for q in smc_zones if q['side']==-s and abs((q['low'] if s==1 else q['high'])-tp)<=tick),None)
         out.append({**c,'tp':tp,'target_kind':'V1684_CONFIRMED_ZONE',**({'v1686_target_zone':kind} if kind else {}),**{'v1684_'+k:v for k,v in info(tp).items()}})
@@ -119,9 +122,11 @@ def levels(c,series,now,smc_zones=(),*,capture_alt=False,clean_primary=False):
         # Even a 0.9R target must be returned and rejected by the host, never
         # skipped in favour of a farther target just to reach a money floor.
         nearest=min(out,key=lambda x:s*(float(x['tp'])-e),default=None)
+        clean_diag.note('NEAREST_OBSERVED_TARGET_FOUND' if nearest is not None else 'NO_REACHABLE_OBSERVED_TARGET')
         from atlas_intraday import marked
         if marked(c) and (nearest is None or not native or nearest['tp']!=c['tp']):
             # Do not mutate a detector's cycle-issued Adaptive identity.
+            clean_diag.note('ADAPTIVE_NEAREST_TARGET_IDENTITY_MISMATCH')
             return []
         return [nearest] if nearest is not None else []
     # Measured move from a real, closed pre-break range. Projection, not an

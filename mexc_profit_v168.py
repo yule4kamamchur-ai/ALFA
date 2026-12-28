@@ -11,6 +11,7 @@ import mexc_universe_v1718 as universe
 import mexc_manual_v17165 as manual
 import mexc_paper_session_reset as paper_session
 import alfa_clean_profile as clean_profile
+import alfa_clean_path_diag as clean_diag
 import alfa_evaluation_epoch as evaluation_epoch
 from mexc_risk_v172 import (MAX_LEVERAGE, MIN_LEVERAGE, MAX_RISK,
     REFERENCE_MAX_RISK, REFERENCE_BALANCE, RISK_SCALE, TRADE_ALLOCATION)
@@ -1324,9 +1325,14 @@ def potential_targets(c,series,now,smc_zones=(),*,clean_primary=False):
             potential.levels(c,series,now,smc_zones,capture_alt=True) if alt_horizon.active() else potential.levels(c,series,now,smc_zones))
     for x in levels:
         x=tag_target(x,x.get('v1684_barriers',0),clean_primary=clean_primary);band=x['v168_tp_band']
-        if band is None:continue
+        if clean_primary:clean_diag.observe_nearest(x)
+        if band is None:
+            clean_diag.note('NEAREST_TARGET_R_BAND_NONE')
+            continue
         # Current path only allows >4R at an actual observed level.
-        if x['rr']>4.0+1e-8 and x.get('target_kind') not in ('V1684_CONFIRMED_ZONE','V1688_MEASURED_MOVE'):continue
+        if x['rr']>4.0+1e-8 and x.get('target_kind') not in ('V1684_CONFIRMED_ZONE','V1688_MEASURED_MOVE'):
+            clean_diag.note('EXT_TARGET_KIND_BLOCKED')
+            continue
         changed=x.get('target_kind') in ('V1684_CONFIRMED_ZONE','V1688_MEASURED_MOVE') or c.get('v1684_entry_optimizer') or c.get('v1684_reconstructed') or c.get('v1684_deferred_target')
         if changed:
             policy='MEASURED_MOVE' if x.get('target_kind')=='V1688_MEASURED_MOVE' else c.get('setup_timeframe','M15') if c.get('v1684_reconstructed') else 'SMC_'+x['v1686_target_zone'] if x.get('v1686_target_zone') else 'LIMIT' if c.get('v1684_entry_optimizer') and c.get('order_type')=='LIMIT' else 'STRUCTURE'
@@ -1372,13 +1378,17 @@ def prepare(sc,base,raw,history,unfilled,consumed,now,m1,m5,m15,h1,spec,*,clean_
     if early.is_break_retest_candidate(raw):clean_route['v178_context']={'entry_model':early.BREAK_RETEST}
     clean_args={'clean_primary':True} if clean_primary and _primary_budget_enabled() and clean_profile.structural_scope(clean_route) else {}
     c=prev.prepare(sc,base,raw,history,[],consumed,now,m1,m5,m15,h1,spec,{},supertrend_route=name in entries.ROUTES+smc.ROUTES+early.ROUTES+setups.ROUTES+RESEARCH_ROUTES,defer_target=True,**clean_args)
-    if c is None:return None
+    if c is None:
+        clean_diag.note('PREPARE_NATIVE_REVALIDATION_NONE')
+        return None
     c.update(v168=True,v167=False,model_schema=schema_for(name,'BASE'),v168_min_stop_pct=float(spec['min_stop_pct']),alpha_profile=PROFILE,v167_route=name,alpha_exit_policy='V168_STRUCTURAL',risk_multiplier=1.,geometry_policy=POLICY,trail_start_r=1.5,tp1_enabled=False,tp1=None,time_stop_enabled=False,idea_review_enabled=False,be_trigger=None)
     c=tag_target(c)
     # A TP change must not bypass LIMIT retry protections: include old and other
     # target variants of the same entry route when checking the previous attempt.
     relevant=[{**h,'model_schema':c['model_schema']} for h in unfilled if h.get('v167_route')==name]
-    if not prev.recover_ok(c,relevant,now,m1,sc.atr,base['ask'] if c['side']==1 else base['bid']):return None
+    if not prev.recover_ok(c,relevant,now,m1,sc.atr,base['ask'] if c['side']==1 else base['bid']):
+        clean_diag.note('PREPARE_ROUTE_RETRY_BLOCKED')
+        return None
     return c
 
 # Shadow probes have identical levels and lifecycle, but no portfolio capital.
@@ -1993,6 +2003,10 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     audit=CycleAudit(now,origin_diagnostics=_primary_budget_enabled(),market_diagnostics=_primary_budget_enabled(),base_context_diagnostics=_primary_budget_enabled(),
         native_ab_session=(book.get(paper_session.KEY) or {}).get('id') if private_policy is None and _primary_budget_enabled() else None,
         native_ab_build=os.getenv('GITHUB_SHA'))
+    clean_diag_requested=(os.getenv(clean_diag.FLAG)=='true' and private_policy is None and _primary_budget_enabled()
+        and audit.private is None and clean_profile.economics_v2() and not candidate_v2.enabled()
+        and allow_new and not manual_requests)
+    clean_path=clean_diag.make_cycle(now,ordinary=True,clean_scope=True) if clean_diag_requested else None
     import alfa_h1_atr_dual as atr_dual
     atr_native=atr_dual.enabled(jit_cycle,book,now,audit)
     atr_sources={};atr_final_sources={};atr_pairs={};atr_outcomes={}
@@ -2182,19 +2196,28 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
             rejections=[] if name in RESEARCH_ROUTES else d['rejections']
             key=(name,rawc.get('signal_id'),rawc.get('order_type'),rawc.get('entry'),rawc.get('stop'),rawc.get('tp'),rawc.get('_clean_v2_adaptive_primary') is True)
             audit_id=audit.candidate(sym,name,rawc,primary_route=name not in RESEARCH_ROUTES)
+            clean_record=clean_diag.begin(clean_path,audit_id,sym,name,rawc)
             if private_policy is None:alt_receipts.raw_signal(audit_id,rawc,sym)
             if key in seen:
+                clean_diag.mark(clean_path,clean_record,scope='DUPLICATE_RAW')
+                clean_diag.classify(clean_path,clean_record)
                 audit.raw_result(audit_id,'DUPLICATE');continue
             seen.add(key);d['detected']+=1
             baseline_c=prepare(sc,base,rawc,history,unfilled,book['consumed_signals'],now,m1,m5,m15,h1,specs[sym])
             clean_route={**rawc,'v167_route':name}
             if early.is_break_retest_candidate(rawc):clean_route['v178_context']={'entry_model':early.BREAK_RETEST}
             clean_geom=private_policy is None and _primary_budget_enabled() and clean_profile.structural_scope(clean_route)
-            primary_c=(prepare(sc,base,rawc,history,unfilled,book['consumed_signals'],now,m1,m5,m15,h1,specs[sym],clean_primary=True)
-                if clean_geom and rawc.get('_clean_v2_adaptive_baseline') is not True else None)
+            clean_diag.route_scope(clean_path,clean_record,clean_route,clean_geom)
+            with clean_diag.scope(clean_path,clean_record,'prepare'):
+                primary_c=(prepare(sc,base,rawc,history,unfilled,book['consumed_signals'],now,m1,m5,m15,h1,specs[sym],clean_primary=True)
+                    if clean_geom and rawc.get('_clean_v2_adaptive_baseline') is not True else None)
+            clean_diag.mark(clean_path,clean_record,prepare=('READY' if primary_c is not None else
+                'ADAPTIVE_BASELINE_OBSERVATION_ONLY' if rawc.get('_clean_v2_adaptive_baseline') is True else
+                'CLEAN_PREPARE_FAILED' if clean_geom else 'NOT_EVALUATED'))
             baseline_ready=baseline_c is not None and rawc.get('_clean_v2_adaptive_primary') is not True
             c=baseline_c if baseline_ready else primary_c
             if c is None:
+                clean_diag.classify(clean_path,clean_record)
                 audit.raw_result(audit_id,'V168_ROUTE_REVALIDATION')
                 rejections.append('V168_ROUTE_REVALIDATION');
                 if route_diag.get(name) not in ('GEOMETRY_OK','SHADOW','ELIGIBLE'):route_diag[name]='V168_ROUTE_REVALIDATION'
@@ -2251,6 +2274,8 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                 if audit.market_cycle is not None:audit.dna_variant(audit_id,entry_variants,market,mkt_why)
                 if market is not None:entry_variants.append(market)
                 if not entry_variants and not (private_policy is None and _primary_budget_enabled() and clean_profile.structural_scope(c)):
+                    clean_diag.mark(clean_path,clean_record,pre_clean_reason=why)
+                    clean_diag.classify(clean_path,clean_record)
                     audit.raw_result(audit_id,why)
                     route_diag[name]=why;rejections.append(why);continue
                 entry_variants=[x for x in entry_variants if prev.recover_ok(x,[{**h,'model_schema':x['model_schema']} for h in unfilled if h.get('v167_route')==name],now,m1,sc.atr,base['ask'] if x['side']==1 else base['bid'])]
@@ -2259,6 +2284,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                 relevant=[{**h,'model_schema':passive['model_schema']} for h in unfilled if h.get('v167_route')==name]
                 if prev.recover_ok(passive,relevant,now,m1,sc.atr,base['ask'] if passive['side']==1 else base['bid']):entry_variants.append(passive)
             targets=[v for x in entry_variants for v in potential_targets(x,series,now,smc_zones)]
+            clean_diag.mark(clean_path,clean_record,baseline_targets=len(targets))
             use_dna=native_use_dna
             if clean_geom:
                 # A baseline-only target-money rejection cannot prevent the
@@ -2269,18 +2295,36 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                     primary_c['v178_context']=deepcopy(c['v178_context'])
                     clean_entries=[]
                     if dna.asset_class(sym)=='ALT' and use_dna:
-                        clean_entries,_=dna.displaced(primary_c,series,smc_zones,now,clean_primary=True)
-                        clean_market,_=dna.market_variant_reason(primary_c,series,now,clean_primary=True)
-                        if name==early.BOS and early.is_break_retest_candidate(primary_c):clean_entries=[]
+                        clean_diag.mark(clean_path,clean_record,dna_path='ACTIVE')
+                        with clean_diag.scope(clean_path,clean_record,'limit'):
+                            clean_entries,limit_why=dna.displaced(primary_c,series,smc_zones,now,clean_primary=True)
+                        with clean_diag.scope(clean_path,clean_record,'market'):
+                            clean_market,market_why=dna.market_variant_reason(primary_c,series,now,clean_primary=True)
+                        clean_diag.mark(clean_path,clean_record,limit_reason=limit_why,market_reason=market_why,
+                            limit_entries=len(clean_entries),market_entries=int(clean_market is not None))
+                        if name==early.BOS and early.is_break_retest_candidate(primary_c):
+                            clean_diag.mark(clean_path,clean_record,bos_limit_suppressed=len(clean_entries))
+                            clean_entries=[]
                         if clean_market is not None:clean_entries.append(clean_market)
+                    else:clean_diag.mark(clean_path,clean_record,dna_path='NOT_APPLICABLE')
                     # Same retry barrier; no manufactured event identity.
+                    clean_diag.mark(clean_path,clean_record,entries_before_retry=len(clean_entries))
                     clean_entries=[x for x in clean_entries if prev.recover_ok(x,[{**h,'model_schema':x['model_schema']} for h in unfilled if h.get('v167_route')==name],now,m1,sc.atr,base['ask'] if x['side']==1 else base['bid'])]
+                    clean_diag.mark(clean_path,clean_record,entries_after_retry=len(clean_entries))
+                    n_returned=n_duplicate=n_clean=0
                     for source_entry in clean_entries:
-                        for x in potential_targets(source_entry,series,now,smc_zones,clean_primary=True):
+                        with clean_diag.scope(clean_path,clean_record,'target'):
+                            clean_target_rows=potential_targets(source_entry,series,now,smc_zones,clean_primary=True)
+                        for x in clean_target_rows:
+                            n_returned+=1
                             k=(x['signal_event_key'],x['signal_id'],x['order_type'],x['entry'],x['stop'],x['tp'])
-                            if k in seen_clean:continue
-                            seen_clean.add(k);targets.append(x)
+                            if k in seen_clean:
+                                n_duplicate+=1
+                                continue
+                            seen_clean.add(k);targets.append(x);n_clean+=1
                             if atr_native:atr_sources[id(x)]=(source_entry,primary_c,series,smc_zones,base,htf_ctx,local)
+                    clean_diag.mark(clean_path,clean_record,targets_returned=n_returned,duplicate_targets=n_duplicate,clean_targets=n_clean)
+            clean_diag.classify(clean_path,clean_record)
             if not targets:
                 route_diag[name]='SMC_NO_STRUCTURAL_TARGET' if name in smc.ROUTES+early.ROUTES else 'V168_TARGET_R_RANGE'
                 rejections.append(route_diag[name])
@@ -2291,6 +2335,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                 c=gate.apply_ttl(c)
                 if atr_source is not None:atr_final_sources[id(c)]=(dict(c),*atr_source)
                 clean_ref=bool(c.get('_clean_v2_primary_target') is True and private_policy is None and clean_profile.structural_scope(c))
+                clean_diag.reference(clean_path,clean_record,c.get('_clean_v2_primary_target') is True,clean_ref)
                 target_source_ref=None
                 if private_policy is None:
                     target_source_ref=target_pre_ref.record_before(audit,audit_id,rawc,c,book,candidate_book,cap,replaceable,state['instruments'],now)
@@ -2631,6 +2676,8 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         if jit_cycle is not None:summary['primary_depth_final_gate'].update(jit_cycle.report(selected))
     summary['weak_route_paper_filter']=weak_report
     summary['decision_audit']=audit.finish(diag,atr_audit_rows(pool),atr_audit_rows(audit_available),atr_audit_rows(audit_after_gate),atr_audit_rows(audit_after_pressure),selected,after_pilot=atr_audit_rows(eligible),pilot_reasons=pilot_reasons,final_rejections=final_rejections,native_active=active,unavailable_reasons=unavailable) or {'version':'ALFA_DECISION_COVERAGE_1','status':'INCOMPLETE'}
+    if clean_diag_requested:
+        summary[clean_diag.KEY]=(clean_path.report(audit.targets,audit.target_horizons,audit_errors=audit.errors,native_raw_count=audit.counts['raw_candidates']) if clean_path is not None else None) or {'version':clean_diag.VERSION,'status':'INCOMPLETE'}
     if atr_native:
         from collections import Counter
         summary['atr_buffer']={'version':'ALFA_NATIVE_H1_ATR_BUFFER_V1','mode':'SAFE_NATIVE_FALLBACK',
