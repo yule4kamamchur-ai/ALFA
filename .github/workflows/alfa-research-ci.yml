@@ -37,3 +37,6 @@ jobs:
       - name: Verify isolated P0 replay and causal receipt regressions
         run: |
           "$RUNNER_TEMP/alfa-research/bin/python" -m unittest -v research.test_p0_capital research.test_p0_passage research.test_p0_router
+      - name: Verify detached H1 Shadow signals and replay on synthetic bars
+        run: |
+          "$RUNNER_TEMP/alfa-research/bin/python" -m unittest -v research.test_h1_shadow
