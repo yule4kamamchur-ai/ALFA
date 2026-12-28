@@ -246,6 +246,25 @@ def _display_p1(state, previous, two_phase):
         state.pop('p1_advisory', None)
 
 
+# Owner-approved passive presentation only; a one-line OFF rollback.
+LIMIT_TERMINAL_DISPLAY_ENABLED = True
+
+
+def _display_limit_terminal(state, previous_state, previous_memory, staged_memory, two_phase):
+    """Best effort, AFTER authoritative native ledger validation, never execution."""
+    state.pop('limit_terminal_receipts', None)
+    if two_phase is not True or LIMIT_TERMINAL_DISPLAY_ENABLED is not True or previous_state is None:
+        return
+    try:
+        from alfa_limit_terminal_projection import build
+        payload = build(previous_state, previous_memory, state, staged_memory, enabled=True)
+        if len(json.dumps(payload, allow_nan=False)) <= 16384:
+            state['limit_terminal_receipts'] = payload
+    except Exception:
+        # Missing passive diagnostics must never prevent state persistence.
+        state.pop('limit_terminal_receipts', None)
+
+
 def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_public_market,
             keep_alive=False, jit_depth=False, opposing_zone=False, trade_flow_diagnostics=False, jit_deals_refresh=False, two_phase=False, depth_fallback=False) -> dict:
     # Strict Python boolean opt-in, no new environment switch or workflow
@@ -377,6 +396,7 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
                     state['native_dna_ab_replay']={'version':'ALFA_NATIVE_DNA_AB_JOURNAL_V1','status':'HOLD_STAGE_ERROR','paired_complete':0,'pair_report_threshold':30}
             state['alfa_runtime'] = identity
             _display_p1(state, previous_state, two_phase)
+            _display_limit_terminal(state, previous_state, previous_memory, staged_memory, two_phase)
             # Optional typed V2 ordinary proof, bound by the existing state
             # blob and sole public V1 persist receipt. No new I/O to markets;
             # already-loaded verified native memory, flat invariant only.
