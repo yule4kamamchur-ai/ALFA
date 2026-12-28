@@ -392,6 +392,15 @@ def starting_balance(book):
 def account_equity(book):
     # Old default $100, but do not create or erase cash in an already-established session.
     offset=float(book.get(CAPITAL_KEY,{}).get('pre_upgrade_realised_usdt',0.))
+    session=book.get(paper_session.KEY)
+    if isinstance(session,dict) and session.get('id')==paper_session.RESET_ID_V3:
+        # Cancel the exactly matching all-time realized baseline before
+        # adding the new seed. (500-offset)+realized can lose one ULP even
+        # when the post-cutover realized delta and actual exposure are zero.
+        # Preserve the strict zero-MDD guard; no rounding or loss suppression.
+        cash_delta,marked_delta=equity(book,initial=-offset)
+        seed=starting_balance(book)
+        return seed+cash_delta,seed+marked_delta
     return equity(book,initial=starting_balance(book)-offset)
 
 PRIMARY_MAX_LEVERAGE=10
