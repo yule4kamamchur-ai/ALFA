@@ -17,7 +17,13 @@ or other venues cannot substitute for native tape, depth, fills or costs.
 
 One candidate uses an externally authenticated 64-hex **scoped event digest**
 (`event_namespace=SCOPE_VENUE_SESSION_NATIVE_EVENT_KEY`) and variant digest
-(`variant_namespace=V2_DEPTH`), not a raw native ID or a JIT/NATIVE_AB digest.
+(`variant_namespace=CANDIDATE_V2_DEPTH_VARIANT_ID`), not a raw native ID or
+a JIT/NATIVE_AB digest. The external verifier must authenticate the scoped
+event digest `alfa_candidate_receipts_v2.hashval([scope,venue,session_id,symbol,side,event_id])`
+and existing validated V2 variant_id, equal to the corresponding selected
+Depth record variant_sha256. The digest alone proves neither source nor
+account; no alias (including V2_DEPTH) or reverse mapping from naked hashes.
+The prospective structural adapter does not emit final Quality witnesses.
 Bind `venue=MEXC_FUTURES`, `account=V168_PROFIT_5_7`, exact session_id,
 frozen policy_sha256, and entry_build_sha to the candidate and every witness.
 Each receipt also has its own source_build_sha; the native final gate must

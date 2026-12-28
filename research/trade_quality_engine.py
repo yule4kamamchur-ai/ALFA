@@ -63,7 +63,7 @@ def _identity(row):
     if not isinstance(row,dict):
         return False
     return (row.get('event_namespace')=='SCOPE_VENUE_SESSION_NATIVE_EVENT_KEY'
-            and row.get('variant_namespace')=='V2_DEPTH'
+            and row.get('variant_namespace')=='CANDIDATE_V2_DEPTH_VARIANT_ID'
             and row.get('venue')=='MEXC_FUTURES' and row.get('account')=='V168_PROFIT_5_7'
             and isinstance(row.get('session_id'),str)
             and re.fullmatch('[A-Z0-9_-]{1,128}',row['session_id']) is not None

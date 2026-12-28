@@ -5,7 +5,7 @@ from research.trade_quality_engine import (FEATURES, GROUPS, score, evaluate, DA
 
 T = 1767225600000
 CONTEXT = dict(event_namespace='SCOPE_VENUE_SESSION_NATIVE_EVENT_KEY',
-               variant_namespace='V2_DEPTH', venue='MEXC_FUTURES',
+               variant_namespace='CANDIDATE_V2_DEPTH_VARIANT_ID', venue='MEXC_FUTURES',
                account='V168_PROFIT_5_7', session_id='ALFA_PAPER_CLEAN_START_20261223_V2',
                policy_sha256='3'*64, entry_build_sha='4'*40)
 VALS = dict(structure_confirmed=True, htf_alignment='ALIGNED', false_breakout_confirmed=False,
@@ -57,6 +57,7 @@ def pair(i=1):
 class TradeQualityEngineTests(unittest.TestCase):
     def test_exact_native_scope_and_entry_build(self):
         for key,value in [('event_namespace','NATIVE_AB'),('variant_namespace','MODEL'),
+                          ('variant_namespace','V2_DEPTH'),
                           ('venue','BINANCE_FUTURES'),('account','OTHER'),
                           ('session_id',''),('entry_build_sha','0'*40),('policy_sha256','bad')]:
             with self.subTest(key=key):
