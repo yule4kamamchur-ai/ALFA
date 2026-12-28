@@ -11,11 +11,12 @@ VALS = dict(structure_confirmed=True, htf_alignment='ALIGNED', false_breakout_co
 
 
 def witness(c, index, value=None):
+    locator=f"event/{c['event_key']}/receipt[{index}]"
     return dict(event_key=c['event_key'],variant_sha256=c['variant_sha256'],symbol=c['symbol'],
                 side=c['side'],order_type=c['order_type'],source_mode='MEXC_PAPER_NATIVE',
                 source_ref='1'*40,source_blob='2'*40,effective_ms=c['decision_ms']-2,
-                known_ms=c['decision_ms']-1,source_locator=f'receipt[{index}]',
-                evidence_id=evidence_digest('1'*40,'2'*40,f'receipt[{index}]'),
+                known_ms=c['decision_ms']-1,source_locator=locator,
+                evidence_id=evidence_digest('1'*40,'2'*40,locator),
                 status='VERIFIED_PREDECISION',value=value)
 
 
@@ -209,6 +210,60 @@ class TradeQualityEngineTests(unittest.TestCase):
         out=evaluate(rows,asof_ms=T+DAY_MS,enabled=True)
         self.assertEqual(out['status'],'INSUFFICIENT_PURGED_TIME_BLOCKS')
         self.assertNotIn('holdout_actual_closed_metrics',out)
+
+
+    def test_cross_event_exact_native_receipt_collision_rejected(self):
+        a,b=pair(1),pair(2)
+        for role in ('outcome','gate'):
+            with self.subTest(role=role):
+                aa,bb=deepcopy(a),deepcopy(b)
+                witness_a=aa['outcome'] if role=='outcome' else aa['candidate']['final_native_gate']
+                witness_b=bb['outcome'] if role=='outcome' else bb['candidate']['final_native_gate']
+                for k in ('source_ref','source_blob','source_locator','evidence_id'):
+                    witness_b[k]=witness_a[k]
+                result=evaluate([aa,bb],asof_ms=T+4*DAY_MS,enabled=True)
+                self.assertEqual(result['evaluated_closed_n'],0)
+                self.assertEqual(result['receipt_collision_event_n'],2)
+
+    def test_split_boundaries_frozen_before_outcome_or_feature_completeness(self):
+        rows=[pair(i) for i in range(1,301)]
+        complete=evaluate(rows,asof_ms=T+302*DAY_MS,enabled=True)
+        masked=deepcopy(rows)
+        for row in masked[:40]:
+            row['outcome']['status']='UNAVAILABLE'
+        result=evaluate(masked,asof_ms=T+302*DAY_MS,enabled=True)
+        self.assertEqual(result['validation_start_ms'],complete['validation_start_ms'])
+        self.assertEqual(result['holdout_start_ms'],complete['holdout_start_ms'])
+        self.assertEqual(result['roster_split_counts'],complete['roster_split_counts'])
+        self.assertEqual(result['unknown_by_split']['TRAIN']['UNKNOWN_NATIVE_CLOSED_NET'],40)
+        for row in masked[:40]:
+            row['candidate']['features'].pop('tp_first_p')
+        result2=evaluate(masked,asof_ms=T+302*DAY_MS,enabled=True)
+        self.assertEqual(result2['validation_start_ms'],complete['validation_start_ms'])
+        self.assertEqual(result2['holdout_start_ms'],complete['holdout_start_ms'])
+        self.assertEqual(result2['unknown_by_split']['TRAIN']['MISSING_EVIDENCE'],40)
+
+
+    def test_future_terminal_does_not_erase_prior_known_and_malformed_does_not_win(self):
+        a=pair(1)
+        future=deepcopy(a)
+        future['outcome']['known_ms']=T+10*DAY_MS
+        future['outcome']['net_usdt']=999.
+        result=evaluate([a,future],asof_ms=T+3*DAY_MS,enabled=True)
+        self.assertEqual((result['evaluated_closed_n'],result['conflict_n']),(1,0))
+        malformed=deepcopy(a)
+        malformed['outcome']['extra_invalid']=float('nan')
+        result=evaluate([malformed],asof_ms=T+3*DAY_MS,enabled=True)
+        self.assertEqual(result['evaluated_closed_n'],0)
+        self.assertEqual(result['reason_counts'],{'UNKNOWN_NATIVE_CLOSED_NET':1})
+        result=evaluate([a,malformed],asof_ms=T+3*DAY_MS,enabled=True)
+        self.assertEqual((result['evaluated_closed_n'],result['conflict_n']),(0,1))
+        same_role=deepcopy(a)
+        gate=same_role['candidate']['final_native_gate']
+        for k in ('source_ref','source_blob','source_locator','evidence_id'):
+            same_role['outcome'][k]=gate[k]
+        result=evaluate([same_role],asof_ms=T+3*DAY_MS,enabled=True)
+        self.assertEqual((result['evaluated_closed_n'],result['receipt_collision_event_n']),(0,1))
 
 
 if __name__=='__main__':

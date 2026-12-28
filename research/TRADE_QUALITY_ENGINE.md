@@ -51,11 +51,11 @@ optimized or approved trading rules.
 Evaluate only NATIVE_PAPER_CLOSED_NET + NATIVE_PAPER_FILL, cost-complete
 net outcomes with exact event/variant provenance and terminal receipt known
 by evaluation asof_ms. Deduplicate exact event repetitions; conflicting
-variants/receipts exclude the entire event, no retrospective "best" selection.
+variants/receipts exclude the entire event, no retrospective "best" selection. Exact event-specific native final-gate and terminal source locators must be disjoint across event identities and roles. Shared market indicator/candle evidence may inform multiple candidates, but correlation is not independence.
 Report denominators and omissions. No chart-proxy or absent labels and no
-fill probability inferred. Sort by decision timestamp, hold out final 20%
-of unique decision times; prior validation 20% and train 60%, purge any
-labels acquired at/after next boundary. Require ≥100 mature train, ≥50
+fill probability inferred. Freeze unique event roster at earliest candidate decision BEFORE considering outcome/feature completeness; conflicting events remain in the roster but never scored. Freeze final 20%
+of unique roster decision times; prior validation 20% and train 60%, purge any
+labels acquired at/after next boundary. Report per-split roster, unknown reasons and purged labels; later unavailable labels cannot shift boundaries. Future terminal receipts cannot erase earlier known closure. Require ≥100 mature train, ≥50
 validation, ≥50 test and ≥20 UTC holdout day blocks; otherwise UNKNOWN,
 no fitting. No grade threshold optimization or repeated holdout selection.
 

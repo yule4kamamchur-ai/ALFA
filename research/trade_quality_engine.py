@@ -241,58 +241,116 @@ def evaluate(pairs, *, asof_ms, enabled=False):
     out['status']='UNKNOWN_INPUT'
     if not _stamp(asof_ms) or not isinstance(pairs,list) or len(pairs)>MAX_ROWS:
         return out
-    unique={}; conflicts=set(); invalid=0; duplicate=0
+    # Freeze the event/decision-time roster BEFORE examining any outcome or
+    # feature completeness. Conflicting variants remain in the roster at
+    # their earliest *candidate* decision, but never become scored labels.
+    roster={}; unique={}; conflicts=set(); invalid=0; duplicate=0
+    claims=defaultdict(set)
     for item in pairs:
         c=item.get('candidate') if isinstance(item,dict) else None
         if not _identity(c) or c['decision_ms']>asof_ms:
             invalid+=1
             continue
-        k=c['event_key']
+        k=c['event_key']; decision=c['decision_ms']
+        if k in roster:
+            duplicate+=1
+            roster[k]=min(roster[k],decision)
+        else:
+            roster[k]=decision
         try:
-            canonical=json.dumps(item,sort_keys=True,allow_nan=False,separators=(',',':'))
+            canonical=json.dumps(c,sort_keys=True,allow_nan=False,separators=(',',':'))
             if len(canonical)>65536:
                 raise ValueError('oversized witness')
         except (TypeError,ValueError,OverflowError):
             conflicts.add(k)
             continue
         if k in unique:
-            duplicate+=1
             if canonical!=unique[k][0]:
                 conflicts.add(k)
+            unique[k][2].append(item.get('outcome'))
         else:
-            unique[k]=(canonical,item)
+            unique[k]=[canonical,c,[item.get('outcome')]]
+        # One immutable native source locator must not identify two different
+        # event-level receipts, even if event/variant fields were relabelled.
+        # A shared candle/indicator may legitimately inform several events;
+        # this disjointness is for event-specific gate and outcome receipts.
+        for role,w in (('GATE',c.get('final_native_gate')),('OUTCOME',item.get('outcome'))):
+            if _bound(w,c,future=role=='OUTCOME') and w['known_ms']<=asof_ms:
+                claims[w['evidence_id']].add((k,role))
+    collisions={k for owners in claims.values() if len(owners)>1 for k,_ in owners}
+    times=sorted(set(roster.values()))
+    start_val=times[int(len(times)*.6)] if len(times)>=3 else None
+    start_test=times[int(len(times)*.8)] if len(times)>=3 else None
+    split_for=lambda t:('UNSPLIT' if start_val is None else
+                        'TRAIN' if t<start_val else 'VALID' if t<start_test else 'TEST')
+    roster_split=Counter(split_for(t) for t in roster.values())
+    unknown_split={key:Counter() for key in ('TRAIN','VALID','TEST','UNSPLIT')}
     observations=[]; reasons=Counter()
-    for k,(_,item) in unique.items():
+    def reject(k,reason,*,count=True):
+        unknown_split[split_for(roster[k])][reason]+=1
+        if count:reasons[reason]+=1
+    for k in roster:
         if k in conflicts:
+            reject(k,'CONFLICT_EVENT',count=False)
             continue
-        c=item['candidate']; s=score(c,enabled=True)
+        if k in collisions:
+            reject(k,'RECEIPT_IDENTITY_COLLISION')
+            continue
+        _,c,labels=unique[k]
+        s=score(c,enabled=True)
         if s['status']!='HYPOTHESIS_SCORE':
-            reasons[s['status']]+=1
+            reject(k,s['status'])
             continue
-        label=_realized(item.get('outcome'),c,asof_ms)
+        # Append-only point-in-time: future outcomes do not overwrite a
+        # prior known terminal; no outcome completeness affects the split.
+        # Prior unfilled/unavailable statuses are not a competing closure.
+        terminal_claims={}
+        for label in labels:
+            if (not isinstance(label,dict) or label.get('status')!='NATIVE_PAPER_CLOSED_NET'
+                    or not _stamp(label.get('known_ms')) or label['known_ms']>asof_ms):
+                continue
+            try:
+                digest=json.dumps(label,sort_keys=True,allow_nan=False,separators=(',',':'))
+                if len(digest)>65536:
+                    raise ValueError('oversized terminal')
+            except (TypeError,ValueError,OverflowError):
+                digest='INVALID_TERMINAL'
+                label=None
+            terminal_claims[digest]=label
+        if len(terminal_claims)>1:
+            conflicts.add(k)
+            reject(k,'CONFLICT_TERMINAL',count=False)
+            continue
+        label=_realized(next(iter(terminal_claims.values()),None),c,asof_ms)
         if label is None:
-            reasons['UNKNOWN_NATIVE_CLOSED_NET']+=1
+            reject(k,'UNKNOWN_NATIVE_CLOSED_NET')
             continue
         observations.append(dict(score=s['score'],grade=s['grade'],groups=s['group_scores'],
                                  decision=c['decision_ms'],event=k,**label))
     observations.sort(key=lambda r:(r['decision'],r['event']))
-    out.update(input_n=len(pairs),unique_event_n=len(unique),invalid_n=invalid,
-               duplicate_n=duplicate,conflict_n=len(conflicts),reason_counts=dict(reasons),
-               evaluated_closed_n=len(observations))
-    times=sorted(set(x['decision'] for x in observations))
-    if len(times)<3 or len(observations)<MIN_TRAIN+MIN_VALID+MIN_TEST:
-        return dict(out,status='INSUFFICIENT_NATIVE_CLOSED_COHORT')
-    start_val=times[int(len(times)*.6)]
-    start_test=times[int(len(times)*.8)]
+    out.update(input_n=len(pairs),unique_event_n=len(roster),invalid_n=invalid,
+               duplicate_n=duplicate,conflict_n=len(conflicts),receipt_collision_event_n=len(collisions),
+               reason_counts=dict(reasons),evaluated_closed_n=len(observations),
+               roster_split_counts=dict(roster_split))
+    if start_val is None:
+        return dict(out,status='INSUFFICIENT_NATIVE_CLOSED_COHORT',
+                    unknown_by_split={k:dict(v) for k,v in unknown_split.items()})
     train=[r for r in observations if r['decision']<start_val and r['known']<start_val]
     valid=[r for r in observations if start_val<=r['decision']<start_test and r['known']<start_test]
     test=[r for r in observations if r['decision']>=start_test]
+    for r in observations:
+        if (r['decision']<start_val<=r['known']
+                or start_val<=r['decision']<start_test<=r['known']):
+            unknown_split[split_for(r['decision'])]['PURGED_IMMATURE_LABEL']+=1
     blocks=defaultdict(list)
     for row in test:
         blocks[row['decision']//DAY_MS].append(row['net'])
     counts=[len(train),len(valid),len(test)]
     out.update(split_counts=counts,purged_n=len(observations)-sum(counts),
-               validation_start_ms=start_val,holdout_start_ms=start_test,test_day_blocks=len(blocks))
+               validation_start_ms=start_val,holdout_start_ms=start_test,test_day_blocks=len(blocks),
+               unknown_by_split={k:dict(v) for k,v in unknown_split.items()})
+    if len(observations)<MIN_TRAIN+MIN_VALID+MIN_TEST:
+        return dict(out,status='INSUFFICIENT_NATIVE_CLOSED_COHORT')
     if any(n<minimum for n,minimum in zip(counts,(MIN_TRAIN,MIN_VALID,MIN_TEST))) or len(blocks)<MIN_TEST_DAY_BLOCKS:
         return dict(out,status='INSUFFICIENT_PURGED_TIME_BLOCKS')
     train_net=[r['net'] for r in train]
