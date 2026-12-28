@@ -12,6 +12,7 @@ import re
 PROFILE = 'V168_PROFIT_5_7'
 SESSION_KEY = 'v172_financial_session'
 SESSION = 'ALFA_PAPER_CLEAN_START_20261223_V2'
+from mexc_paper_session_reset import RESET_ID_V3
 VERSION = 'ALFA_LIMIT_TERMINAL_RECEIPTS_1'
 MAX_SLOTS = 64
 NORMAL = frozenset(('LIMIT_EXPIRED', 'LIMIT_MISSED_TARGET'))
@@ -55,9 +56,9 @@ def _generation(state, memory):
     public = state['main_summary']
     if (not _stamp(now) or state.get('main_profile') != PROFILE or state.get('main_status') != 'OK'
             or public.get('asof_ts') != now or memory.get('last_run_ts') != now
-            or book.get('last_run_ts') != now or session.get('id') != SESSION
+            or book.get('last_run_ts') != now or session.get('id') not in (SESSION,RESET_ID_V3)
             or not _stamp(session.get('started_ts')) or session['started_ts'] > now
-            or public['financial_session'].get('id') != SESSION
+            or public['financial_session'].get('id') != session.get('id')
             or public['financial_session'].get('started_ts') != session['started_ts']):
         raise ValueError('invalid native generation/session')
     slots = book['_v167_slots']

@@ -319,6 +319,7 @@ def provider_owner_event(env):
     require(type(inputs) is dict and type(raw) is str and 0<len(raw.encode())<=old.MAX_PERMIT_BYTES and
         inputs.get(old.INPUT,'')=='' and inputs.get('persist')=='true' and
         all(inputs.get(k,'false')=='false' for k in ('bootstrap','reset_session_v2','candidate_only_v2')) and
+        inputs.get('reset_session_v3_parent','')=='' and
         env.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and env.get('GITHUB_REPOSITORY')==base.REPO and
         env.get('GITHUB_REPOSITORY_ID')==str(base.REPO_ID) and env.get('GITHUB_ACTOR_ID')==base.OWNER_ID and
         env.get('GITHUB_ACTOR') and env.get('GITHUB_TRIGGERING_ACTOR')==env.get('GITHUB_ACTOR') and
