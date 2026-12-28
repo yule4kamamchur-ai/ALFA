@@ -1,0 +1,94 @@
+name: Flag 183 archive only
+on:
+  push:
+    branches: ['research/flag183-history-20261228']
+    paths: ['.github/workflows/flag183-history-once.yml']
+permissions: {}
+jobs:
+  archive:
+    if: github.repository == 'yule4kamamchur-ai/ALFA' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Verify Binance Vision monthly USD-M archives for private offline research
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > public.pem <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIDwDCCAigCCQDSkF4/Zk9XhzANBgkqhkiG9w0BAQsFADAiMSAwHgYDVQQDDBdP
+          ZmZsaW5lIEhpc3RvcmljYWwgRGF0YTAeFw0yNjEyMjgxNzA5NDhaFw0yNzAxMDQx
+          NzA5NDhaMCIxIDAeBgNVBAMMF09mZmxpbmUgSGlzdG9yaWNhbCBEYXRhMIIBojAN
+          BgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA6BiXSTl25nlUATRUOHOlSgIh8lvM
+          QqZWl15olkE77nGFszylX/KrrH0XwOpEMNJvRYZFVI/A7+Lq4ZTg7UVzC4X4ON3O
+          EUxB/K4UKs6tNL8eXUO33Dido66t4LmwO5DTbKAB5QlgHo/mRXJfbWcsdaXi6PaP
+          1Nk7KYliqeffx8jDb2VQtXc6XPdWUEY+CRenPoqaqFy3o77dfy6Zghta1sspgtF5
+          /LRIeTfEuQLEHeeOP2dJg+lBsFCrALse51vqtd2eRnJCOcFjyBKJ1VIJNBt8HPyQ
+          HUDVQoCUG6BHhZHozKpcsHWXGv6W7uZDv/eLljkCtmYFLMr7xQL2N8dQRKAxbKJO
+          sVmf2lugnMZZn/pJOliDF6SHYJE7KvC7TshSPKgT+CW0Lw1DJMjM1qKBR0DvX3VO
+          LUHjEE2WDYXilNlFODMXSBZwnabur7tkdAvivhBvPG5Jz6Y2DckMerXerot1r8Ur
+          zNEG8IvCwDlf0C2WCL0uQ7hZRFIjN6JJYyBJAgMBAAEwDQYJKoZIhvcNAQELBQAD
+          ggGBAJjT3meInXyWkI5Mw7Yaa+6kTqdK5TWvGfB35HN9QH5qiaVGi7tGaalDMRar
+          cJ/t28ez1FUpPegg5RHFcXDbIotHbNpePa+m2aSU9yt6iKgC6UFtXDfmNore+ang
+          cN5OtovEHL3lCeEGhVROZbFMwL9/AEZ00sHp6DgJJKs5xW8QbZaMsykEsUvy34I1
+          oTA8j18tsT04marKBH2lf2mK2QXFPH29vfee+gJ2gSjFUR2hzMRKumZwqSf95exK
+          N2nGP9e3bFqFiBGzsJhSOzD+bTN/7QwNIbnIsI6/eLQW4nF3vs7EgECaHKVN8IkT
+          E6AZQfIhNVcEG0jvLSiUtt7AaZRrbmciv0uANQb/u+ZdANMg8IrwLQCyaNhrsFQk
+          qqdZygzL/6FwAVRmaLx8VXAuRfO3vzLaZv/1E8SNUfQlGbeYbzXdhxAJfvNMrmj7
+          fiHP1mk/nfY8GjuxMDR1LCKc/wkWt+j/9Rh9uW2wo3V29xz3GzPkTpsMNEtxhlRF
+          qR3QPA==
+          -----END CERTIFICATE-----
+          CERT
+          python3 - <<'PY'
+          from concurrent.futures import ThreadPoolExecutor
+          from pathlib import Path
+          from urllib.request import urlopen
+          import hashlib, io, zipfile, time, json
+          base = 'https://data.binance.vision/data/futures/um/monthly/'
+          months = ['2024-12'] + ['2025-%02d'%i for i in range(1,13)] + ['2026-%02d'%i for i in range(1,6)]
+          symbols = 'APT AVAX BNB DOGE ETH LINK LTC NEAR ORDI SOL SUI XRP BTC'.split()
+          def get(url):
+              with urlopen(url, timeout=24) as r:
+                  assert r.geturl().startswith('https://data.binance.vision/')
+                  return r.read(256000)
+          def fetch(item):
+              sym,month,kind = item
+              ticker = sym + 'USDT'
+              prefix = 'klines/'+ticker+'/1h/' if kind=='1h' else 'fundingRate/'+ticker+'/'
+              name = ticker+'-'+kind+'-'+month+'.zip'
+              url = base + prefix + name
+              for attempt in range(4):
+                  try:
+                      raw = get(url)
+                      digest = hashlib.sha256(raw).hexdigest()
+                      assert digest==get(url+'.CHECKSUM').decode().split()[0].lower()
+                      with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                          assert len(z.namelist())==1 and z.testzip() is None
+                      return name, raw, digest
+                  except Exception as exc:
+                      if attempt==3:
+                          print('unavailable',name,type(exc).__name__,str(exc)[:65],flush=True)
+                          return name,None,None
+                      time.sleep(2**attempt)
+          items = [(sym,m,k) for m in reversed(months) for sym in symbols for k in ('1h','fundingRate')]
+          with ThreadPoolExecutor(max_workers=5) as pool, zipfile.ZipFile('archive.zip','w') as z:
+              count=0
+              for name,raw,digest in pool.map(fetch,items):
+                  if raw is None: continue
+                  z.writestr(name,raw)
+                  z.writestr(name+'.CHECKSUM',digest+'  '+name+'\n')
+                  count+=1
+                  if count%26==0: print(count,'verified',flush=True)
+              print('verified',count,'of',len(items),flush=True)
+              assert count>0
+          PY
+          openssl cms -encrypt -aes256 -binary -outform DER -in archive.zip -out history.cms public.pem
+          sha256sum history.cms
+      - name: Keep only the encrypted archive for one day
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: flag183-history
+          path: history.cms
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
