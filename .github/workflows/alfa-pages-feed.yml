@@ -46,10 +46,23 @@ jobs:
           m, h, a = d.get('main_summary', {}), d.get('health', {}), d.get('alfa_runtime', {})
           ts = d.get('updated_ts')
           now = int(time.time() * 1000)
+          # Exact owner-approved V3 read-only session, with older 100-USDT
+          # generations still compatible. Do not admit arbitrary seed values.
+          v3_id = 'ALFA_PAPER_CLEAN_START_20261228_V3_500'
+          session = m.get('financial_session')
+          if not isinstance(session, dict):
+              session = {}
+          seed = m.get('initial_deposit')
+          start = session.get('started_ts')
+          supported_seed = (seed == 100 and session.get('id') != v3_id) or (
+              seed == 500 and session.get('id') == v3_id and session.get('starting_balance_usdt') == 500
+              and session.get('prior_history_preserved') is True and type(start) is int
+              and 1577836800000 <= start < 4102444800000 and start == m.get('started_ts')
+              and type(m.get('asof_ts')) is int and start <= m['asof_ts'])
           if not (a.get('project') == 'ALFA' and a.get('mode') == 'PAPER' and a.get('schema') == 1
                   and d.get('main_status') == 'OK' and d.get('exchange') == 'MEXC'
                   and d.get('main_profile') == 'V168_PROFIT_5_7' and m.get('mode') == 'PAPER_SEPARATE_ACCOUNT'
-                  and m.get('initial_deposit') == 100 and d.get('manual_control', {}).get('mode') == 'DISABLED'
+                  and supported_seed and d.get('manual_control', {}).get('mode') == 'DISABLED'
                   and type(ts) is int and m.get('asof_ts') == ts and now - 300000 <= ts <= now + 120000
                   and h.get('status') in ('OK', 'DEGRADED') and h.get('fresh_quotes', 0) > 0
                   and h.get('fresh_analysis_count', 0) > 0):
