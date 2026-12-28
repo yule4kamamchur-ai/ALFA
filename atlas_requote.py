@@ -230,7 +230,17 @@ def recover(cycle, result, pick, book, old, budget):
         if note:
             note.pop('outcome',None)
             note.update(status='NO_QUALIFYING_RECENT_DEALS_AT_T1' if sparse is not None else 'VALID_AT_T1',decision_ms=decision)
-        return jit.Result(snap,nominal,decision,vid,row,z,verdict,capture,fallback_receipt)
+        ready=jit.Result(snap,nominal,decision,vid,row,z,verdict,capture,fallback_receipt)
+        # OFF isolated ATR pair capability: capture the actual validated
+        # ticker received by this already-authorized PR150 call. Never issue
+        # another ticker request or persist the payload.
+        pair=(getattr(cycle,'_atr_pairs',{}) or {}).get(id(pick))
+        if pair is not None and pair.base is pick and pair.base_variant==result.variant:
+            retained=getattr(cycle,'_atr_requotes',None)
+            if retained is None:
+                retained={};cycle._atr_requotes=retained
+            retained[id(pick)]=(pair,ready,rows[0],deadline)
+        return ready
     except Exception as exc:
         if cycle._depth_fallback and (getattr(exc,"code",None) in (429,"429")
                 or getattr(exc,"status",None) in (429,"429") or type(exc).__name__=="RateLimited"):
