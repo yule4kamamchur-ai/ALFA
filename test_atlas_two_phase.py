@@ -64,6 +64,26 @@ class Phase2Finalists(TestCase):
                         self.assertEqual(a['expires_ts']-a['placed_ts'],900000)
                         self.assertTrue(a['alpha_limit_strict'])
 
+    def test_quality_veto_precedes_jit_and_off_restores_native(self):
+        import atlas_entry_quality as quality
+        original = profit.admit_ranked
+        for release, expected in ((True, 0), (False, 1)):
+            c = self.fx.candidate()
+            c["v167_route"] = "LOCAL_M5_BOS"
+            c["model_schema"] = profit.potential_schema("LOCAL_M5_BOS", "BASE")
+            c["primary_target_frozen"] = [c[k] for k in profit.PRIMARY_TARGET_ID_FIELDS]
+            cycle, calls = self.cycle(c)
+            def run(*args, **kwargs):
+                return original(*args, **kwargs, entry_bars={})
+            with patch.object(quality, 'RELEASE', release), patch.dict(os.environ, {quality.FLAG:'ON'}), \
+                 patch.object(profit, 'admit_ranked', run):
+                selected, book, rejected = self.fx.invoke(c, cycle, old={}, clock=self.now+310)
+            self.assertEqual(len(selected), expected)
+            self.assertEqual(len(calls), 2*expected)
+            if release:
+                self.assertEqual(rejected[id(c)], 'ENTRY_EVIDENCE_UNKNOWN')
+                self.assertFalse(list(profit.positions(book)))
+
     def test_zero_calls_without_preview_or_category_or_authority_or_cooldown(self):
         for flag in ('UNCONFIRMED','CATEGORY','AUTHORITY','COOLDOWN','DUPLICATE','SPREAD'):
             with self.subTest(flag=flag):
@@ -336,3 +356,95 @@ class AlphaRankingTests(TestCase):
                     alpha_context=([], report)))
                 self.assertEqual(expected, [call.args[1] for call in cooling.call_args_list])
                 self.assertEqual(bool(report), flag == 'ON')
+
+
+class EntryQualityTests(TestCase):
+    def setUp(self):
+        import atlas_entry_quality as quality
+        self.q = quality
+        self.now = 1800000000000
+        self.bars = [sc.Bar(self.now-i*60000, 100., 104., 96., 101., 1.) for i in range(100, 0, -1)]
+        self.c = dict(symbol='A', v167_route='LOCAL_M5_BOS', side=1, entry=102.,
+                      order_type='MARKET', retest_level=100., signal_known_ts=self.now,
+                      tick=1., bid=101., ask=102., quote_ts=self.now)
+
+    def test_default_off_and_immediate_veto(self):
+        with patch.dict(os.environ, {self.q.FLAG:'ON'}):
+            self.assertFalse(self.q.enabled())
+            with patch.object(self.q, 'RELEASE', True):
+                self.assertTrue(self.q.enabled())
+                os.environ[self.q.FLAG] = 'OFF'
+                self.assertFalse(self.q.enabled())
+
+    def test_reclaim_must_close_through_level_and_have_body(self):
+        for s in (-1, 1):
+            c = dict(self.c, side=s)
+            def reason(o, close):
+                b = sc.Bar(self.now-60000, o, 104., 96., close, 1.)
+                return self.q.veto(c, self.bars[:-1]+[b], self.now)
+            self.assertIsNone(reason(100., 100.+s))
+            self.assertEqual(reason(100.-s, 100.), 'ENTRY_LEVEL_LOST')
+            self.assertEqual(reason(100.+2*s, 100.+s), 'ENTRY_BODY_UNCONFIRMED')
+            self.assertEqual(reason(100., 100.-s), 'ENTRY_M5_M15_OPPOSED')
+
+    def test_limit_includes_penetration_and_keeps_adaptive(self):
+        for s in (-1, 1):
+            c = dict(self.c, side=s, v167_route='R24_FRESH_BASE_CONTINUATION', order_type='LIMIT',
+                     bid=99., ask=101., entry=100.-2*s)
+            self.assertIsNone(self.q.veto(c, self.bars, self.now))
+            c['entry'] -= s
+            self.assertEqual(self.q.veto(c, self.bars, self.now), 'ENTRY_LIMIT_OUT_OF_REACH')
+            c['atlas_admission_model'] = 'ATLAS_INTRADAY_RECLAIM_1'
+            self.assertIsNone(self.q.veto(c, self.bars, self.now))
+
+    def test_causal_gaps_isolation_and_no_mutation(self):
+        original = deepcopy(self.c)
+        partial = sc.Bar(self.now, 100., 103., 84., 90., 1.)
+        self.assertIsNone(self.q.veto(self.c, self.bars+[partial], self.now))
+        for rows in (self.bars[1:], self.bars[:-1]+[self.bars[-2]], []):
+            self.assertEqual(self.q.veto(self.c, rows, self.now), 'ENTRY_EVIDENCE_UNKNOWN')
+        for changes in (dict(v168_market_break_retest={}), dict(v167_route='ST_LIMIT_RETEST'),
+                        dict(order_type='LIMIT'), dict(v167_route='LOCAL_M5_CONTINUATION')):
+            self.assertIsNone(self.q.veto(dict(self.c, **changes), [], self.now))
+        self.assertEqual(original, self.c)
+
+    def test_shared_lookup_keeps_micro_fallback(self):
+        entries = profit.entries
+        base = dict(self.c, quote_valid=True, analysis_fresh=True, trend_tick_valid=True,
+                    contract_spec={'fixture':True})
+        with patch.object(entries.st, 'context', return_value=dict(side=1, state='TREND', atr=2.)), \
+             patch.object(entries.st, 'micro_pullback', return_value=None) as fallback, \
+             patch.object(entries, 'short_pullback', return_value=None) as pull:
+            def run(shared):
+                return entries.select(sc, base, set(), self.now, m1=self.bars, m5=[], m15=[],
+                                      h1=[], spec={}, share_pullback=shared)
+            original = run(False)
+            self.assertEqual((pull.call_count, fallback.call_count), (6, 3))
+            pull.reset_mock()
+            fallback.reset_mock()
+            self.assertEqual(run(True), original)
+            self.assertEqual((pull.call_count, fallback.call_count), (3, 3))
+
+    def test_replay_sl_first_one_tick_expiry_and_costs(self):
+        from research import setup_replay as study
+        c = dict(self.c, entry=100., stop=95., tp=112., tick=1., order_type='LIMIT')
+        tape = {self.now+i*60000:sc.Bar(self.now+i*60000, 101., 102., 100., 101., 1.)
+                for i in range(16)}
+        tape[self.now+15*60000] = sc.Bar(self.now+15*60000, 101., 113., 94., 100., 1.)
+        end = self.now+240*60000
+        self.assertEqual(study.settle(c, tape, self.now, end)[2], 'EXPIRED')
+        tape[self.now] = sc.Bar(self.now, 101., 113., 94., 100., 1.)
+        self.assertEqual(study.settle(c, tape, self.now, end)[1:], (-1., 'SL'))
+        self.assertLess(study.pnl(c, 112.), 12.)
+        self.assertIsNone(study.settle(c, {}, self.now, end))
+        self.assertEqual(study.gate(study.metrics([]), study.metrics([])), 'UNKNOWN')
+        before = study.metrics([(1, 2., 'TP'), (2, -1., 'SL')])
+        for change in (dict(net_r=.9), dict(pf=1.9), dict(mdd=1.1)):
+            self.assertEqual(study.gate(before, dict(before, **change)), 'REJECT')
+
+    def test_inventory_counts_not_model_aliases(self):
+        from research.setup_replay import inventory
+        routes = inventory()
+        self.assertEqual((len(profit.ALL_ROUTES), len(routes), sum(routes.values())), (19, 19, 14))
+        self.assertFalse(routes['MEMORY_RETEST'])
+        self.assertTrue(routes['SMC_SWEEP_MSS'])
