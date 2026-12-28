@@ -4,6 +4,10 @@ import unittest
 from research.trade_quality_engine import (FEATURES, GROUPS, score, evaluate, DAY_MS, evidence_digest)
 
 T = 1767225600000
+CONTEXT = dict(event_namespace='SCOPE_VENUE_SESSION_NATIVE_EVENT_KEY',
+               variant_namespace='V2_DEPTH', venue='MEXC_FUTURES',
+               account='V168_PROFIT_5_7', session_id='ALFA_PAPER_CLEAN_START_20261223_V2',
+               policy_sha256='3'*64, entry_build_sha='4'*40)
 VALS = dict(structure_confirmed=True, htf_alignment='ALIGNED', false_breakout_confirmed=False,
             entry_distance_atr=0., liquidity_coverage=1., execution_cost_bps=0.,
             tp_first_p=1., headroom_r=4., regime_match=True, directional_relative_atr=1.,
@@ -17,12 +21,13 @@ def witness(c, index, value=None):
                 source_ref='1'*40,source_blob='2'*40,effective_ms=c['decision_ms']-2,
                 known_ms=c['decision_ms']-1,source_locator=locator,
                 evidence_id=evidence_digest('1'*40,'2'*40,locator),
-                status='VERIFIED_PREDECISION',value=value)
+                status='VERIFIED_PREDECISION',value=value,source_build_sha=c['entry_build_sha'],
+                **{k:c[k] for k in CONTEXT})
 
 
 def fixture(i=1):
     c=dict(event_key=f'{i+100000:064x}',variant_sha256=f'{i:064x}',symbol='LINK_USDT',
-           side=1,order_type='LIMIT',decision_ms=T+i*DAY_MS)
+           side=1,order_type='LIMIT',decision_ms=T+i*DAY_MS,**CONTEXT)
     c['features']={}
     for j,(name,value) in enumerate(VALS.items(),1):
         w=witness(c,j,value)
@@ -44,11 +49,53 @@ def pair(i=1):
                costs_complete=True, opened_ms=c['decision_ms']+60_000,
                effective_ms=c['decision_ms']+1_800_000, closed_ms=c['decision_ms']+1_800_000,
                known_ms=c['decision_ms']+3_600_000, net_usdt=2. if i%3 else -1.,
-               roundtrip_cost_usdt=.1)
+               roundtrip_cost_usdt=.1, closure_policy_sha256=c['policy_sha256'],
+               source_build_sha='5'*40)
     return dict(candidate=c,outcome=row)
 
 
 class TradeQualityEngineTests(unittest.TestCase):
+    def test_exact_native_scope_and_entry_build(self):
+        for key,value in [('event_namespace','NATIVE_AB'),('variant_namespace','MODEL'),
+                          ('venue','BINANCE_FUTURES'),('account','OTHER'),
+                          ('session_id',''),('entry_build_sha','0'*40),('policy_sha256','bad')]:
+            with self.subTest(key=key):
+                c=fixture()
+                c[key]=value
+                self.assertEqual(score(c,enabled=True)['status'],'UNKNOWN_INPUT')
+        c=fixture()
+        c['features']['net_tp_usdt']['session_id']='OTHER_SESSION'
+        self.assertIsNone(score(c,enabled=True)['score'])
+        c=fixture()
+        c['final_native_gate']['source_build_sha']='5'*40
+        self.assertEqual(score(c,enabled=True)['status'],'UNKNOWN_NATIVE_GATE')
+
+    def test_mixed_cohort_scope_hold(self):
+        for key,value in [('policy_sha256','6'*64),('entry_build_sha','6'*40),
+                          ('session_id','OTHER_SESSION')]:
+            with self.subTest(key=key):
+                a,b=pair(1),pair(2)
+                c=b['candidate']; c[key]=value
+                for w in list(c['features'].values())+[c['final_native_gate'],c['baseline_rank'],b['outcome']]:
+                    w[key]=value
+                c['final_native_gate']['source_build_sha']=c['entry_build_sha']
+                b['outcome']['closure_policy_sha256']=c['policy_sha256']
+                out=evaluate([a,b],asof_ms=T+4*DAY_MS,enabled=True)
+                self.assertEqual(out['status'],'MIXED_COHORT')
+                self.assertEqual(out['cohort_n'],2)
+                self.assertNotIn('holdout_actual_closed_metrics',out)
+
+    def test_closure_source_build_can_differ_but_policy_must_match(self):
+        a=pair()
+        self.assertNotEqual(a['outcome']['source_build_sha'],a['candidate']['entry_build_sha'])
+        args=dict(asof_ms=T+4*DAY_MS,enabled=True)
+        self.assertEqual(evaluate([a],**args)['evaluated_closed_n'],1)
+        for key,value in [('closure_policy_sha256','6'*64),('session_id','OTHER_SESSION'),
+                          ('entry_build_sha','6'*40),('source_build_sha','bad')]:
+            b=deepcopy(a)
+            b['outcome'][key]=value
+            self.assertEqual(evaluate([b],**args)['evaluated_closed_n'],0)
+
     def test_default_off_reads_no_input(self):
         self.assertEqual(score(None)['status'],'OFF')
         self.assertEqual(score(None,enabled=1)['status'],'OFF')

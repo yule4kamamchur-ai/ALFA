@@ -30,6 +30,12 @@ DAY_MS = 86_400_000
 MAX_ROWS = 100000
 SEED = 20261228
 BOOTSTRAPS = 1000
+COHORT_FIELDS = ('event_namespace','variant_namespace','venue','account',
+                 'session_id','policy_sha256','entry_build_sha')
+
+
+def _cohort(row):
+    return tuple(row[k] for k in COHORT_FIELDS)
 
 
 def _finite(n):
@@ -56,7 +62,13 @@ def _unit(n):
 def _identity(row):
     if not isinstance(row,dict):
         return False
-    return (_sha(row.get('event_key')) and _sha(row.get('variant_sha256'))
+    return (row.get('event_namespace')=='SCOPE_VENUE_SESSION_NATIVE_EVENT_KEY'
+            and row.get('variant_namespace')=='V2_DEPTH'
+            and row.get('venue')=='MEXC_FUTURES' and row.get('account')=='V168_PROFIT_5_7'
+            and isinstance(row.get('session_id'),str)
+            and re.fullmatch('[A-Z0-9_-]{1,128}',row['session_id']) is not None
+            and _sha(row.get('policy_sha256')) and _sha(row.get('entry_build_sha'),(40,))
+            and _sha(row.get('event_key')) and _sha(row.get('variant_sha256'))
             and isinstance(row.get('symbol'),str)
             and re.fullmatch(r'[A-Z0-9]{2,18}_USDT',row['symbol']) is not None
             and type(row.get('side')) is int and row['side'] in (-1,1)
@@ -78,6 +90,8 @@ def evidence_digest(source_ref, source_blob, source_locator):
 def _bound(w, row, *, future=False):
     # Source metadata is syntactic contract, NOT proof/authentication.
     if (not isinstance(w,dict) or w.get('source_mode')!='MEXC_PAPER_NATIVE'
+            or any(w.get(k)!=row[k] for k in COHORT_FIELDS)
+            or not _sha(w.get('source_build_sha'),(40,))
             or w.get('event_key')!=row['event_key'] or w.get('variant_sha256')!=row['variant_sha256']
             or w.get('symbol')!=row['symbol'] or w.get('order_type')!=row['order_type']
             or type(w.get('side')) is not int or w['side']!=row['side']
@@ -146,6 +160,7 @@ def score(candidate, *, enabled=False):
         return out
     gate=candidate.get('final_native_gate')
     if (not _bound(gate,candidate) or gate.get('status') not in ('FINAL_NATIVE_PASS','FINAL_NATIVE_BLOCK')
+            or gate['source_build_sha']!=candidate['entry_build_sha']
             or gate['effective_ms']!=candidate['decision_ms'] or gate['known_ms']!=candidate['decision_ms']):
         return dict(out,status='UNKNOWN_NATIVE_GATE',unknown_features=list(FEATURES))
     if gate['status']=='FINAL_NATIVE_BLOCK':
@@ -185,6 +200,7 @@ def score(candidate, *, enabled=False):
 
 def _realized(row, candidate, asof):
     if (not _bound(row,candidate,future=True) or row.get('status')!='NATIVE_PAPER_CLOSED_NET'
+            or row.get('closure_policy_sha256')!=candidate['policy_sha256']
             or row.get('fill_status')!='NATIVE_PAPER_FILL' or row.get('costs_complete') is not True
             or not _stamp(row.get('opened_ms')) or not _stamp(row.get('closed_ms'))
             or not candidate['decision_ms']<=row['opened_ms']<=row['closed_ms']<=row['known_ms']<=asof
@@ -245,12 +261,13 @@ def evaluate(pairs, *, asof_ms, enabled=False):
     # feature completeness. Conflicting variants remain in the roster at
     # their earliest *candidate* decision, but never become scored labels.
     roster={}; unique={}; conflicts=set(); invalid=0; duplicate=0
-    claims=defaultdict(set)
+    claims=defaultdict(set); cohorts=set()
     for item in pairs:
         c=item.get('candidate') if isinstance(item,dict) else None
         if not _identity(c) or c['decision_ms']>asof_ms:
             invalid+=1
             continue
+        cohorts.add(_cohort(c))
         k=c['event_key']; decision=c['decision_ms']
         if k in roster:
             duplicate+=1
@@ -277,6 +294,9 @@ def evaluate(pairs, *, asof_ms, enabled=False):
         for role,w in (('GATE',c.get('final_native_gate')),('OUTCOME',item.get('outcome'))):
             if _bound(w,c,future=role=='OUTCOME') and w['known_ms']<=asof_ms:
                 claims[w['evidence_id']].add((k,role))
+    if len(cohorts)>1:
+        return dict(out,status='MIXED_COHORT',cohort_n=len(cohorts),input_n=len(pairs),
+                    invalid_n=invalid,unique_event_n=len(roster))
     collisions={k for owners in claims.values() if len(owners)>1 for k,_ in owners}
     times=sorted(set(roster.values()))
     start_val=times[int(len(times)*.6)] if len(times)>=3 else None

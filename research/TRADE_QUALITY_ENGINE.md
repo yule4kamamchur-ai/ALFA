@@ -15,7 +15,20 @@ or other venues cannot substitute for native tape, depth, fills or costs.
 
 ## Frozen 0–100 hypothesis (not calibrated probability or EV)
 
-One candidate uses an exact 64-hex event digest and variant digest, symbol,
+One candidate uses an externally authenticated 64-hex **scoped event digest**
+(`event_namespace=SCOPE_VENUE_SESSION_NATIVE_EVENT_KEY`) and variant digest
+(`variant_namespace=V2_DEPTH`), not a raw native ID or a JIT/NATIVE_AB digest.
+Bind `venue=MEXC_FUTURES`, `account=V168_PROFIT_5_7`, exact session_id,
+frozen policy_sha256, and entry_build_sha to the candidate and every witness.
+Each receipt also has its own source_build_sha; the native final gate must
+come from the exact entry build. A later build can supply a native closure
+only if its explicit closure_policy_sha256 is still the frozen entry policy.
+External attestation is required for all of these claims: a syntactic digest
+alone is not authority. Evaluation accepts one entry cohort (namespace,
+venue/account/session/policy/build) at a time; mixed cohorts HOLD without
+metrics, never silently pool revisions.
+
+Candidate also binds symbol,
 side, order_type and decision_ms. All witnesses must bind this exact identity,
 carry valid effective_ms ≤ known_ms ≤ decision_ms, source ref/blob and
 canonical evidence_digest(ref, blob, locator). The native final gate witness
