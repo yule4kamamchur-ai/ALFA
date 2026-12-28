@@ -182,6 +182,43 @@ class SurvivalResearchTest(unittest.TestCase):
         self.assertNotIn("order",r)
         self.assertNotIn("exit_price",r)
 
+    def test_no_untrusted_source_mode_echo(self):
+        p,one,five,fifteen=fixture()
+        for mode in ({"raw_input":"should-not-echo"}, [], True, 1, "BAD"):
+            for result in (
+                self.assess((p,one,five,fifteen),20,source_mode=mode),
+                first_observations(p,one,five,fifteen,[START+20*M],series_symbol="X_USDT",
+                                   enabled=True,source_mode=mode),
+            ):
+                self.assertEqual(result["status"],"UNKNOWN")
+                self.assertIsNone(result["source_mode"])
+                self.assertNotIn("should-not-echo",str(result))
+
+    def test_explicit_ext_memory_and_malformed_native_witness_blocked(self):
+        p,one,five,fifteen=fixture()
+        records = (
+            dict(p,primary_target_origin="ALTERNATIVE_EXT"),
+            dict(p,target_origin="ALTERNATIVE_EXT"),
+            dict(p,sizing={"primary_leverage_witness":{"candidate":{
+                 "primary_target_origin":"ALTERNATIVE_EXT"}}}),
+            dict(p,v167_route="MEMORY_RETEST"),
+            dict(p,sizing={"primary_leverage_witness":{"candidate":{
+                 "v167_route":"MEMORY_RETEST"}}}),
+            dict(p,sizing={"primary_leverage_witness":{"candidate":None}}),
+        )
+        for record in records:
+            self.assertEqual(self.assess((record,one,five,fifteen),20)["status"],"UNKNOWN")
+        # Older records may have historical EXT_30 bands without an explicit
+        # ALTERNATIVE_EXT target-origin marker. Not an admission test.
+        self.assertTrue(self.assess((dict(p,v168_tp_band="EXT_30"),one,five,fifteen),20)
+                        ["hypothetical_flags"]["C"])
+
+    def test_resource_cap_is_explicit_unknown(self):
+        p,one,five,fifteen=fixture()
+        future=dict(t=(START+100*M)//1000,received_ms=START+101*M)
+        self.assertEqual(self.assess((p,[future]*20001,five,fifteen),20)["reason"],
+                         "BAR_LIMIT_OR_TYPE")
+
     def test_invalid_observation_grid(self):
         p,one,five,fifteen=fixture()
         for ticks in ([],[START,START],[START+M,START],[True]):

@@ -31,6 +31,30 @@ def _off():
     return out
 
 
+def _valid_mode(value):
+    return type(value) is str and value in ("RECEIPT", "ARCHIVE_CLOSE")
+
+
+def _scope_reason(p):
+    # This is a research eligibility boundary, not a new trading gate. Old
+    # historical records without an explicit target-origin marker are allowed.
+    records = [p]
+    sizing = p.get("sizing")
+    if sizing is not None and type(sizing) is not dict:
+        return "POSITION_SCOPE_SHAPE"
+    if sizing is not None and "primary_leverage_witness" in sizing:
+        witness = sizing["primary_leverage_witness"]
+        if type(witness) is not dict or type(witness.get("candidate")) is not dict:
+            return "POSITION_SCOPE_SHAPE"
+        records.append(witness["candidate"])
+    for row in records:
+        if any(row.get(k) == "ALTERNATIVE_EXT" for k in ("primary_target_origin", "target_origin")):
+            return "ALTERNATIVE_EXT_BLOCKED"
+        if row.get("v167_route") == "MEMORY_RETEST":
+            return "MEMORY_RETEST_BLOCKED"
+    return None
+
+
 def _positive(value):
     return type(value) in (int, float) and isfinite(value) and value > 0
 
@@ -39,13 +63,15 @@ def _known(rows, step, start, now, symbol, mode):
     """Filter by opening clock, then receipt, before inspecting values.
 
     A malformed opening clock cannot be attributed to the future and fails
-    closed. Valid-timestamp future/late-received rows cannot change a prefix.
+    closed. Within the resource cap, valid-timestamp future/late-received rows
+    cannot change a prefix. A submission exceeding MAX_ROWS returns UNKNOWN
+    regardless of how many rows were available at an earlier clock.
     """
-    if not isinstance(rows, (list, tuple)) or len(rows) > MAX_ROWS:
+    if type(rows) not in (list, tuple) or len(rows) > MAX_ROWS:
         raise ValueError("BAR_LIMIT_OR_TYPE")
     out = {}
     for b in rows:
-        if not isinstance(b, dict) or type(b.get("t")) is not int or b["t"] <= 0:
+        if type(b) is not dict or type(b.get("t")) is not int or b["t"] <= 0:
             raise ValueError("BAR_CLOCK")
         t = b["t"] * 1000
         if t < start or t + step > now:
@@ -96,17 +122,21 @@ def observe(position, bars1, bars5, bars15, asof_ms, *, series_symbol,
     """
     if enabled is not True:
         return _off()
-    if source_mode not in ("RECEIPT", "ARCHIVE_CLOSE"):
+    if not _valid_mode(source_mode):
         return _unknown("SOURCE_MODE", None)
     try:
         p = position
+        if type(p) is not dict:
+            return _unknown("POSITION_SCOPE_SHAPE", source_mode)
+        reason = _scope_reason(p)
+        if reason:
+            return _unknown(reason, source_mode)
         symbol = p["symbol"]
         opened = p["opened_ts"]
         if (type(asof_ms) is not int or type(opened) is not int
                 or not 0 < opened <= asof_ms or p.get("phase") != "OPEN"
-                or type(symbol) is not str or not symbol or series_symbol != symbol
-                or type(p["side"]) is not int or p["side"] not in (-1, 1)
-                or p["v167_route"] == "MEMORY_RETEST"):
+                or type(symbol) is not str or not symbol or type(series_symbol) is not str or series_symbol != symbol
+                or type(p["side"]) is not int or p["side"] not in (-1, 1)):
             return _unknown("POSITION_OR_CLOCK", source_mode)
         if not all(_positive(p[k]) for k in ("entry", "initial_stop", "tick")):
             return _unknown("POSITION_GEOMETRY", source_mode)
@@ -168,7 +198,9 @@ def first_observations(position, bars1, bars5, bars15, observation_times, *,
     """
     if enabled is not True:
         return _off()
-    if (not isinstance(observation_times, (list, tuple))
+    if not _valid_mode(source_mode):
+        return _unknown("SOURCE_MODE", None)
+    if (type(observation_times) not in (list, tuple)
             or not 1 <= len(observation_times) <= MAX_OBSERVATIONS
             or any(type(t) is not int or t <= 0 for t in observation_times)
             or any(a >= b for a, b in zip(observation_times, observation_times[1:]))):
