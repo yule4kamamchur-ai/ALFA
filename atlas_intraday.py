@@ -123,7 +123,11 @@ def looks_adaptive(c):
 
 def legacy_allowed(c):
     from mexc_profit_v168 import ALL_ROUTES
+    import atlas_flag_relvol as flag
     route=c.get('v167_route')
+    if flag.marked(c):
+        return (route==flag.MODEL and flag.verified(c)
+                and not looks_adaptive(c) and c.get('primary_target_origin')=='NATIVE_DETECTOR')
     return (not looks_adaptive(c) and isinstance(route,str) and route in ALL_ROUTES
             and route != 'MEMORY_RETEST' and c.get('primary_target_origin') != 'ALTERNATIVE_EXT')
 

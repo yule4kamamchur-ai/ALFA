@@ -1657,16 +1657,17 @@ def send_telegram_message(text: str, token: str, chat_id: str) -> bool:
         return False
 
 
-def refresh_boundary_rows(data, counts, cut, sync_cut, fetcher, denied, on_error, *, provenance=None):
+def refresh_boundary_rows(data, counts, cut, sync_cut, fetcher, denied, on_error, *, provenance=None, flag_legacy_btc=None):
     """Bounded close-boundary catch-up before quoting. Preserve older observed bars.
     Failed refresh leaves the original timestamp, so downstream freshness guards
     refuse rather than silently pretending that the missing candle was received.
     """
     if sync_cut//60000<=cut//60000:return []
     refreshed=[]
+    import atlas_flag_relvol as flag
     provenance_args={'provenance':provenance} if provenance is not None else {}
     with ThreadPoolExecutor(max_workers=8) as pool:
-        tasks={pool.submit(fetch_klines,sym,tf,min(count,max(5,(sync_cut-cut)//(TF_SECONDS[tf]*1000)+3)),sync_cut,fetcher,**provenance_args):(sym,tf) for (sym,tf),count in counts.items() if (sym,tf) not in denied and data.get((sym,tf)) and sync_cut//(TF_SECONDS[tf]*1000)>cut//(TF_SECONDS[tf]*1000)}
+        tasks={pool.submit(fetch_klines,sym,tf,min(flag.BTC_LEGACY_COUNT if flag_legacy_btc is not None and (sym,tf)==flag.BTC_KEY else count,max(5,(sync_cut-cut)//(TF_SECONDS[tf]*1000)+3)),sync_cut,fetcher,**provenance_args):(sym,tf) for (sym,tf),count in counts.items() if (sym,tf) not in denied and data.get((sym,tf)) and sync_cut//(TF_SECONDS[tf]*1000)>cut//(TF_SECONDS[tf]*1000)}
         for future in as_completed(tasks):
             key=tasks[future]
             try:
@@ -1676,6 +1677,10 @@ def refresh_boundary_rows(data, counts, cut, sync_cut, fetcher, denied, on_error
                 merged={b.ts:b for b in data[key]}
                 merged.update({b.ts:b for b in tail})
                 data[key]=[merged[t] for t in sorted(merged)][-counts[key]:]
+                if flag_legacy_btc is not None and key==flag.BTC_KEY:
+                    legacy={b.ts:b for b in flag_legacy_btc}
+                    legacy.update({b.ts:b for b in tail})
+                    flag_legacy_btc[:]=[legacy[t] for t in sorted(legacy)][-flag.BTC_LEGACY_COUNT:]
                 if data[key][-1].ts>previous:refreshed.append(f"{key[0]}/{key[1]}")
             except Exception as exc:on_error(key,exc,retry=True)
     return sorted(refreshed)
@@ -1685,6 +1690,8 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
              memory=None, apply_locks=True, primary_profit=False, trade_flow_diagnostics=False, two_phase=False) -> dict[str, Any]:
     """Bounded parallel data collection, independent failures, quote fetched last."""
     started=time.monotonic(); cut=now_ms if now_ms is not None else int(time.time()*1000)
+    import atlas_flag_relvol as flag
+    flag_scan=flag.scanner_enabled(primary_profit)
     provenance=market_receipts.current()
     provenance_args={'provenance':provenance} if provenance is not None else {}
     memory=memory or {}; errors=[]; data={}; ticks={}; contract_specs={}; liquidation_specs={}; timings={}
@@ -1734,7 +1741,7 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
             errors.append("MEXC: access denied on two public endpoints; remaining requests skipped")
     if not skipped:
         with ThreadPoolExecutor(max_workers=8) as pool:
-            for sym,interval,count in [("BTC_USDT","Min15",100),("BTC_USDT","Min60",40)]+[
+            for sym,interval,count in [("BTC_USDT","Min15",100),("BTC_USDT","Min60",flag.BTC_FLAG_COUNT if flag_scan else flag.BTC_LEGACY_COUNT)]+[
                 (spec["symbol"],tf,count) for spec in scan_specs for tf,count in (("Min1",300),("Min5",500),("Min15",500),("Min60",500),("Hour4",120))]:
                 if interval=="Min1" and sym in active_symbols:
                     # Catch up all unseen minutes across normal outages, up to the API window.
@@ -1813,11 +1820,16 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
     # Refresh only intervals whose close boundary passed during the fan-out.
     # Re-fetch a short tail and merge by exchange open time, never synthesize gaps.
     # A second boundary crossing remains a genuine stale-data refusal.
+    flag_legacy_btc=flag.legacy_btc_prefix(data.get(flag.BTC_KEY,[]),cut) if flag_scan else None
     sync_cut=now_ms if now_ms is not None else int(time.time()*1000)
     if not skipped and sync_cut//60000>cut//60000:
-        synchronized=refresh_boundary_rows(data,counts,cut,sync_cut,fetcher,denied,record_error,**provenance_args)
+        synchronized=refresh_boundary_rows(data,counts,cut,sync_cut,fetcher,denied,record_error,**provenance_args,**({"flag_legacy_btc":flag_legacy_btc} if flag_scan else {}))
         timings['candle_sync_s']=round((int(time.time()*1000)-sync_cut)/1000,3)
         timings['candle_sync_updated']=len(synchronized)
+    # The widened, already fetched BTC cache belongs solely to Flag. Every
+    # legacy macro, radar, pressure and source selection sees the original window.
+    flag_btc_rows=data.get(flag.BTC_KEY,[]) if flag_scan else ()
+    if flag_scan and flag.BTC_KEY in data:data[flag.BTC_KEY]=flag_legacy_btc
     quote_start=time.monotonic()
     tickers={}
     if not skipped and ("TICKER","") not in denied:
@@ -1976,7 +1988,7 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
         "health":{"microstructure_schedule":"TWO_PHASE" if phase1 else "DEPTH_LAST" if late_depth else "ORIGINAL","status":"DEGRADED" if errors or any(r.get("status_ua")=="ДАНІ НЕСВІЖІ" or not r.get("candles_1m") for r in results) else "OK","timings":timings,"expected_interval_sec":int(os.getenv("MEXC_SCAN_INTERVAL_SEC","180")),"assets":len(results),"expected_assets":len(scan_specs),"errors":len(errors),"recovered":recovered,"derived":derived,"source":"GITHUB_ACTIONS" if os.getenv("GITHUB_RUN_ID") else "WORKER_OR_LOCAL","run_id":os.getenv("GITHUB_RUN_ID"),"run_attempt":os.getenv("GITHUB_RUN_ATTEMPT"),"api_base":MEXC_BASE,"api_http_statuses":http_statuses,"access_denied":bool(denied),"fanout_skipped":skipped,**trade_flow_report},
         "defaults":{"deposit_usdt":deposit,"risk_pct":risk_pct,"max_leverage":max_leverage},
         "btc_macro":btc_macro,"top_pick":top,"instruments":ranked,"ready_count":sum(r["status"]=="READY" for r in ranked),
-        "watch_count":sum(r["status"]=="WATCH" for r in ranked),"errors":errors, **({"_v164_inputs":research_inputs,"_v164_flow":micro} if parallel_on or memory.get(parallel.KEY) else {})}
+        "watch_count":sum(r["status"]=="WATCH" for r in ranked),"errors":errors, **({"_flag_btc_feature":flag.btc_feature(flag_btc_rows,now)} if flag_scan else {}), **({"_v164_inputs":research_inputs,"_v164_flow":micro} if parallel_on or memory.get(parallel.KEY) else {})}
 
 
 def _json_bytes(payload: dict[str, Any]) -> bytes:
@@ -2203,6 +2215,8 @@ def run_cycle(output: Path, memory_path: Path, notify=False, *, fetcher=_http_js
         except Exception as exc:
             logging.exception('Independent v16.4 PAPER update failed')
             state['parallel_v164']={'mode':'ERROR','error':type(exc).__name__}
+        # The native BTC feature is private cycle input, never public state.
+        state.pop('_flag_btc_feature',None)
         state['universe']={'active_symbols':list(universe.ACTIVE_SYMBOLS),'retired_symbols':list(universe.RETIRED_SYMBOLS),'retired_research':retirement}
         state['health']['timings']['parallel_paper_s']=round(time.monotonic()-paper_started,3)
         # Preserve existing entry/initial SL/TP/R. Start new trailing only after migration time.

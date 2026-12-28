@@ -6,6 +6,7 @@ from __future__ import annotations
 import math, os, json, hashlib, time
 from decimal import Decimal
 import alfa_primary_liquidation as liquidation
+import atlas_flag_relvol as flag
 import alfa_primary_alt_horizon as alt_horizon
 import mexc_universe_v1718 as universe
 import mexc_manual_v17165 as manual
@@ -260,6 +261,8 @@ def potential_schema(route,band,variant='STRUCTURE'):
 SCHEMAS+=tuple(potential_schema(r,b,v) for r in ALL_ROUTES for b in TP_BANDS+DYNAMIC_BANDS for v in ('STRUCTURE','LIMIT','M15','H1','H4','SMC_ORDER_BLOCK','SMC_FVG','SMC_ACCUMULATION','SMC_SWEEP_MSS','MEASURED_MOVE'))
 
 SCHEMAS+=tuple(prefix+cls+"_"+r+"_"+b for prefix in ("MEXC_V171_",dna.SCHEMA_PREFIX) for cls in ("OIL","METAL","ALT") for r in ROUTES for b in TP_BANDS+DYNAMIC_BANDS)
+# Funding and closure of previously issued Flag trades remain recognized even OFF.
+SCHEMAS+=(flag.PERSISTED_SCHEMA,)
 
 DAY=86400000
 MIN_RISK=0.0
@@ -358,6 +361,7 @@ def positions(b):
     slots=universe.slots(b,[slot(sym) for sym in universe.ACTIVE_SYMBOLS])
     return [b[k+'_active'] for k in slots if b.get(k+'_active')]
 def route(c):
+    if flag.marked(c):return flag.MODEL if flag.verified(c) else None
     if c.get('setup') in entries.ROUTES+smc.ROUTES+early.ROUTES+setups.ROUTES+RESEARCH_ROUTES:return c['setup']
     if c.get('setup')=='SUPERTREND_M15_M1_PULLBACK':return ROUTES[0]
     if c.get('research_variant') in ROUTES[1:3] and c.get('family')=='BREAKOUT_RETEST':return c['research_variant']
@@ -733,6 +737,7 @@ def _primary_target_origin_reason(c,*,required=False):
     Never accept candidate booleans, inferred execution or ALT_EXT.
     """
     if independent_shadow.current_policy() is not None:return None
+    if flag.marked(c) and not flag.verified(c):return 'FLAG_SOURCE_UNVERIFIED'
     origin=c.get(PRIMARY_TARGET_ORIGIN)
     if origin is None and c.get('v168_tp_band') is None and not required:
         # Legacy/synthetic direct fixtures lack generated target provenance.
@@ -1197,6 +1202,15 @@ def potential_targets(c,series,now,smc_zones=()):
     """Structural candidates for every route, with separate policy schemas.
     Retain the existing policy as control. All changed targets are new evidence.
     """
+    if flag.marked(c):
+        # A detector-owned 2R projection is not an observed opposing zone.
+        # Freeze exactly this geometry, never search for a more lucrative TP.
+        if not flag.verified(c,now) or independent_shadow.current_policy() is not None:return []
+        x=tag_target(c)
+        if x.get('v168_tp_band')!='BASE':return []
+        x[PRIMARY_TARGET_ORIGIN]='NATIVE_DETECTOR'
+        x[PRIMARY_TARGET_FROZEN]=[x.get(k) for k in PRIMARY_TARGET_ID_FIELDS]
+        return [x]
     out=[];seen=set()
     levels=potential.levels(c,series,now,smc_zones,capture_alt=True) if alt_horizon.active() else potential.levels(c,series,now,smc_zones)
     for x in levels:
@@ -1243,7 +1257,7 @@ def prepare(sc,base,raw,history,unfilled,consumed,now,m1,m5,m15,h1,spec):
     name=route(raw)
     if not name:return None
     # Reuse existing safety, passive recovery, and causal detector geometry.
-    c=prev.prepare(sc,base,raw,history,[],consumed,now,m1,m5,m15,h1,spec,{},supertrend_route=name in entries.ROUTES+smc.ROUTES+early.ROUTES+setups.ROUTES+RESEARCH_ROUTES,defer_target=True)
+    c=prev.prepare(sc,base,raw,history,[],consumed,now,m1,m5,m15,h1,spec,{},supertrend_route=name in entries.ROUTES+smc.ROUTES+early.ROUTES+setups.ROUTES+RESEARCH_ROUTES or name==flag.MODEL,defer_target=True)
     if c is None:return None
     c.update(v168=True,v167=False,model_schema=schema_for(name,'BASE'),v168_min_stop_pct=float(spec['min_stop_pct']),alpha_profile=PROFILE,v167_route=name,alpha_exit_policy='V168_STRUCTURAL',risk_multiplier=1.,geometry_policy=POLICY,trail_start_r=1.5,tp1_enabled=False,tp1=None,time_stop_enabled=False,idea_review_enabled=False,be_trigger=None)
     c=tag_target(c)
@@ -1606,7 +1620,12 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
         import atlas_alpha_rank
         if atlas_alpha_rank.enabled():
             queue=atlas_alpha_rank.order(queue,*alpha_context)
+        # Same native final admission loop; priority is only queue order.
+        queue=flag.prioritize(queue,now)
     for pick in queue:
+        if flag.marked(pick) and not flag.verified(pick,now):
+            _record_final_rejection(final_rejections,pick,'FLAG_SOURCE_UNVERIFIED')
+            continue
         k=slot(pick['symbol'])
         if phase2 and _phase2_cooling(book,pick,now):
             _record_final_rejection(final_rejections,pick,'PHASE2_SYMBOL_SIDE_COOLDOWN')
@@ -1723,7 +1742,11 @@ def update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),f
 
 def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),flow=None,*,jit_depth_fetcher=None,jit_deals_refresh=False,two_phase=False,depth_fallback=False):
     private_policy=independent_shadow.current_policy()
-    if private_policy is None:independent_shadow.observe_feed(sc,book,state,inputs,flow)
+    if private_policy is None:
+        # The new detector's BTC feature is not an input to the independent
+        # A/B/C books; preserve their exact baseline data when Flag is ON.
+        baseline_state={k:v for k,v in state.items() if k!='_flag_btc_feature'} if '_flag_btc_feature' in state else state
+        independent_shadow.observe_feed(sc,book,baseline_state,inputs,flow)
     elif manual_requests:raise ValueError('Manual requests forbidden in independent Shadow')
     now=int(state['updated_ts']);book.setdefault('started_ts',now)
     jit_cycle=None;phase2=False
@@ -1873,6 +1896,11 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     alt_trend_frames={}
     evidence_history=history+probe_history
     dna_cache=dna.EvidenceCache(evidence_history,now) if dna.enabled() else None
+    flag_active=(private_policy is None and phase2 and _primary_budget_enabled()
+                 and dna.enabled() and flag.scope_enabled(now,book))
+    flag_nominations=[];flag_reasons={}
+    flag_native_h1={row['symbol']:(row.get('_potential_series') or {}).get('Min60')
+                    for row in state['instruments']} if flag_active else {}
     for sym,(base,raw,m1,m5,m15,h1,h4) in data.items():
         series=(m1,m5,m15,h1,h4)
         audit.symbol(sym,base,series,flow_snaps[sym])
@@ -1927,7 +1955,13 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         # Its own native DNA admission does not consult the confluence map.
         raw_dir_pool = [{'side': r.get('side'), 'v167_route': route(r)} for r in candidates + alternatives + new + smc_new + early_new + rebuilt if not early.is_break_retest_candidate(r) and route(r) and route(r) not in RESEARCH_ROUTES and r.get('side') in (1, -1) and r.get('status') in ('READY', 'WATCH')]
         agree_map, oppose_map = confluence.direction_map(raw_dir_pool) if confluence.enabled() else ({1: set(), -1: set()}, {1: set(), -1: set()})
-        for rawc in candidates+alternatives+new+smc_new+early_new+rebuilt:
+        flag_rows=[]
+        if flag_active:
+            flag_rows,flag_reason=flag.nominate(base,flag.packed_bars(flag_native_h1.get(sym),sc.Bar),state.get('_flag_btc_feature') or {},now,
+                book['consumed_signals'],specs[sym],book)
+            flag_nominations.extend(flag_rows)
+            d['entry_routes'][flag.MODEL]=flag_reasons[sym]=flag_reason
+        for rawc in candidates+alternatives+new+smc_new+early_new+rebuilt+flag_rows:
             name=route(rawc)
             if not name:continue
             route_diag=d['research24'] if name in RESEARCH_ROUTES else d['entry_routes']
@@ -1947,6 +1981,14 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
             if route_diag.get(name) not in ('SHADOW','ELIGIBLE'):route_diag[name]='GEOMETRY_OK'
             c["v178_origin"]=paired.origin(c)
             c["v178_context"]=paired.context(htf_ctx,local,base.get("relative_alpha"),base.get("v178_relative"),c["side"],state.get("btc_macro"))
+            flag_candidate=flag.verified(c,now)
+            if flag.marked(c):
+                if not flag_candidate:
+                    audit.raw_result(audit_id,'FLAG_SOURCE_UNVERIFIED')
+                    route_diag[name]='FLAG_SOURCE_UNVERIFIED';rejections.append(route_diag[name]);continue
+                c['v178_context']['entry_model']=flag.MODEL
+                c['v178_context']['flag_side']='LONG' if c['side']==1 else 'SHORT'
+
             if early.is_break_retest_candidate(c):c['v178_context']['entry_model']=early.BREAK_RETEST
             try:
                 c["v178_context"]["alt_trend_v1"]=alt_trend.trend_verdict(alt_trend_frames.get(sym),c["side"],c["v178_context"],now)
@@ -1955,6 +1997,9 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
             relative_prepared.append({"side":c["side"],"v178_context":c["v178_context"]})
             entry_variants=[c]
             use_dna=dna.enabled() and name not in RESEARCH_ROUTES
+            # The Flag detector owns the original geometry (one native MARKET).
+            # Retain DNA admission below, but don't transform its stop or TP.
+            if flag_candidate:use_dna=False
             if use_dna and dna.asset_class(sym)=='ALT':
                 dna_source_ref=None
                 if private_policy is None:
@@ -1998,6 +2043,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                     audit.raw_result(audit_id,why)
                     route_diag[name]=why;rejections.append(why);continue
                 entry_variants=[x for x in entry_variants if prev.recover_ok(x,[{**h,'model_schema':x['model_schema']} for h in unfilled if h.get('v167_route')==name],now,m1,sc.atr,base['ask'] if x['side']==1 else base['bid'])]
+            if flag_candidate:use_dna=True
             passive=None if use_dna else potential.passive_alternative(c,base,m1,m5,specs[sym],now)
             if passive is not None:
                 relevant=[{**h,'model_schema':passive['model_schema']} for h in unfilled if h.get('v167_route')==name]
@@ -2238,6 +2284,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
     # hypothetical enrollment. Keep actual native orders/history and the
     # ordinary legacy probe/pair policy unchanged; filter before quota rank.
     def legacy_enrollment(c):
+        if flag.marked(c):return False
         if jit_cycle is not None:
             from alfa_jit_depth_refresh import refreshed_pass
             # Never pair a t1 actual selected order with a t0 hypothetical
@@ -2282,6 +2329,11 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         if a.get('phase')!='PENDING_LIMIT':update_reversal_risk(a,state.get('btc_macro'),now,inst=next((x for x in (state.get('instruments') or []) if x.get('symbol')==a.get('symbol')),None))
         diag.setdefault(a['symbol'],{}).update(disposition='PENDING_LIMIT' if a['phase']=='PENDING_LIMIT' else 'IN_TRADE',route=a.get('v167_route'),expected=a.get('v167_expected'))
     summary=dict(mode='PAPER_SEPARATE_ACCOUNT',started_ts=book['started_ts'],asof_ts=now,cycles=book['cycles'],initial_deposit=starting_balance(book),balance_usdt=bal,equity_usdt=eq,realised_usdt=net,policy_realised_usdt=net-float(book.get(CAPITAL_KEY,{}).get('pre_upgrade_realised_usdt',0.)),capital_migration=dict(book.get(CAPITAL_KEY,{})),trades=n,wins=wins,wr_pct=100*wins/n if n else None,pf=gp/gl if gl else None,scan_mdd_usdt=book['mdd'],reserved_usdt=used,risk_budget_usdt=cap['risk_usd'],risk_policy='V168_TWO_RISK_SLOTS',max_positions=MAX_POSITIONS,max_unprotected=MAX_UNPROTECTED,position_margin_usdt=position_margin_limit(),max_trade_risk_usdt=TRADE_RISK,portfolio_risk_usdt=PORTFOLIO_RISK,**slots,free_margin_usdt=max(0.,cap['deposit_usdt']-margin),reserved_notional_usdt=nom,margin_used_usdt=margin,notional_cap_usdt=cap['notional_usd'],over_cap=slots['unprotected_count']>MAX_UNPROTECTED or len(active)>MAX_POSITIONS or used>cap['risk_usd']+1e-6 or nom>cap['notional_usd']+1e-6 or margin>cap['deposit_usdt']+1e-6,open_count=len(active),open_positions=[{**passive_gates.copy_tag(a),**tape_absence.copy_tag(a),**{k:a.get(k) for k in ('symbol','side','entry','stop','tp','phase','pnl_usd','v167_route','v167_expected','v168_tp_band','v168_barrier_count','v171_runner','v171_asset_class','v171_entry','v171_locked','v177_two_step_limit','v177_limit_stage','v177_distal_entry','v177_prox_entry','v177_prox_risk','v177_repriced_ts','v177_reversal_risk','v177_reversal_risk_ts')},'planned_loss_usd':exposure(a,now)[0],'locked_profit_usd':locked_profit(a,now),'net_tp_usd':a['sizing']['v168_net_tp_usd']} for a in active],recent_closed=sorted(hist,key=lambda h:h['closed_ts'],reverse=True)[:3],weekly_closed_usdt=sum(h['net_usd'] for h in hist if h['closed_ts']>=cut) if covered else None,weekly_full=covered and book['started_ts']<=cut,v168=diag,shadow_open=len(book.get('v168_probes',{})),shadow_closed=len(book.get('v168_probe_history',[])),allow_new=allow_new and not entry_quiet,quiet_hours_active=quiet_hours,quiet_hours_window=f'{_q_start:02d}:00-{_q_end:02d}:00 Europe/Kyiv',admissions=book.get('admissions',0),extra_spread_bps=4)
+    if flag_active or any(flag.marked(c) for c in active+hist):
+        summary['h1_flag_relvol']=flag.report(flag_nominations,selected,active,hist)
+        if flag_active:
+            summary['h1_flag_relvol']['btc_source_status']=(state.get('_flag_btc_feature') or {}).get('status','UNKNOWN')
+            summary['h1_flag_relvol']['nomination_reasons']=flag_reasons
     if _primary_budget_enabled():summary.update(max_leverage=PRIMARY_MAX_LEVERAGE,primary_leverage_policy=PRIMARY_LEVERAGE_POLICY)
     pilot_report['admitted']=len(selected) if pilot_active else 0
     try:
