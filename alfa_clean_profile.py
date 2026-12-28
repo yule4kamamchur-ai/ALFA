@@ -105,4 +105,5 @@ def cutover_request(raw, book, state, positions, env, now):
     op=hashlib.sha256(json.dumps(x,sort_keys=True,separators=(',',':')).encode()).hexdigest()
     req=[dict(**a,issue=run_id*100+i,requested_ts=now,actor='OWNER_WORKFLOW',kind='CLOSE_OPEN')
          for i,a in enumerate(sorted(actual,key=key),1)]
-    return {'operation_id':op,'requests':req,'prior_runtime_sha':x['prior_runtime_sha']}
+    return {'operation_id':op,'requests':req,'prior_runtime_sha':x['prior_runtime_sha'],
+            'position_ids':requested,'run_id':run_id,'requested_ts':now}

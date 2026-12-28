@@ -81,11 +81,12 @@ def inspect(identity_path: Path, snap: Path, closure_dir=None) -> tuple[dict, in
     if (state.get('alfa_runtime') != owner or state.get('main_status') != 'OK'
             or summary.get('mode') != 'PAPER_SEPARATE_ACCOUNT'
             or type(asof) is not int or not 10**12 <= asof < 10**13
-            or summary.get('asof_ts') != asof or event.get('updated_ts') != asof
-            or (state.get('manual_control') or {}).get('mode') != 'DISABLED'):
+            or summary.get('asof_ts') != asof or event.get('updated_ts') != asof):
         raise ValueError('The ALFA snapshot does not identify the same committed PAPER generation')
     memory = data(snap / NAMES[1])
     book, _, _, _ = validate_pair(state, memory)
+    from ops.alfa_clean_cutover_guard import inspect_generation
+    inspect_generation(state,book,closure_dir)
     validate_existing_archive(memory, book, snap/'research_archive')
     from mexc_paper_session_reset import ARCHIVE_V2
     if ARCHIVE_V2 in book:
@@ -156,12 +157,22 @@ def export(root: Path, transport: Path) -> int:
             from ops.alfa_capital500_guard import authorize
             if authorize(os.environ,root)!=parent:
                 raise ValueError('ALFA V3 export parent mismatch')
-        validate_transition(previous_state, data(previous / NAMES[1]),
-                            current_state, data(current / NAMES[1]), consecutive=False,
+        prior_memory=data(previous / NAMES[1]);next_memory=data(current / NAMES[1])
+        validate_transition(previous_state, prior_memory,
+                            current_state, next_memory, consecutive=False,
                             archive_dir=current/'research_archive',prior_runtime_sha=parent,
                             closure_dir=transport/'closure_events',allow_v3=v3_cut)
+        from ops.alfa_clean_cutover_guard import guard_epoch_transition
+        prior_book,_,_,_=validate_pair(previous_state,prior_memory)
+        next_book,_,_,_=validate_pair(current_state,next_memory)
+        guard_epoch_transition(root,previous_state,prior_book,current_state,next_book,parent)
         shutil.rmtree(previous)
     else:
+        from alfa_evaluation_epoch import KEY
+        current_state=data(current / NAMES[0]);current_memory=data(current / NAMES[1])
+        current_book,_,_,_=validate_pair(current_state,current_memory)
+        if KEY in current_book or os.getenv('ALFA_CLEAN_PROFILE_CUTOVER'):
+            raise ValueError('ALFA clean cutover cannot bootstrap transport')
         shutil.copyfile(root / 'identity.json', transport / 'identity.json')
     previous.mkdir(mode=0o700)
     for name in NAMES:

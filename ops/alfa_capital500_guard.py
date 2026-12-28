@@ -57,9 +57,9 @@ def authorize(env, root, *, bootstrap=False, experimental=False):
             and event['sender'].get('login')==OWNER and event.get('ref') in ('main','refs/heads/main')
             and isinstance(inp,dict) and inp.get(reset.V3_PARENT_INPUT)==parent and inp.get('persist')=='true'
             and all(inp.get(k,'false')=='false' for k in ('bootstrap','reset_session_v2','candidate_only_v2'))
-            and all(inp.get(k,'')=='' for k in ('dna_v2_prospective_permit','dna_v2_successor_permit','shared_off_permit'))
+            and all(inp.get(k,'')=='' for k in ('dna_v2_prospective_permit','dna_v2_successor_permit','shared_off_permit','clean_profile_cutover'))
             and set(inp)<={reset.V3_PARENT_INPUT,'persist','bootstrap','reset_session_v2','candidate_only_v2',
-                          'dna_v2_prospective_permit','dna_v2_successor_permit','shared_off_permit'},
+                          'dna_v2_prospective_permit','dna_v2_successor_permit','shared_off_permit','clean_profile_cutover'},
             'invalid owner event')
     return parent
 

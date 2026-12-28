@@ -1161,6 +1161,10 @@ def _advance_single_slot(
                     **({"final_stop":active.get("stop"),"stop_effective_ts":active.get("stop_effective_ts"),**{k:active[k] for k in ("v171_runner","v171_asset_class","v1713_policy","v1713_migrated","v1713_runner_state","v1712_post_target_policy","v1714_exit_evidence","v1714_stop_change","v1714_partial_stop_touch","v1715_policy","v1715_migrated","v1715_thesis","v1715_decision","v172_local_exit","trail_reason") if k in active}} if active.get("v171_runner") else {}),
                     "reason":result["reason"],"reason_ua":close_reason_ua(result["reason"]),"quality":result["quality"] if not active.get("ambiguous_ohlc") else "AMBIGUOUS_OHLC",
                     "closed_ts":result["closed_ts"],"closed_kyiv":datetime.fromtimestamp(result["closed_ts"]/1000,tz=timezone.utc).astimezone(KYIV_TZ).strftime("%d.%m %H:%M")})
+                if result.get("close_origin")=="MANUAL":
+                    from alfa_clean_profile import cutover as _clean_cutover
+                    if _clean_cutover() is not None and isinstance(active.get("v1714_exit_evidence"),dict):
+                        history[-1]["v1714_exit_evidence"]=deepcopy(active["v1714_exit_evidence"])
                 if active.get("alpha_profile")=="V168_PROFIT_5_7":
                     import alfa_evaluation_epoch as _eval_epoch
                     if _eval_epoch.KEY in memory:
