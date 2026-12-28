@@ -37,3 +37,6 @@ jobs:
       - name: Verify isolated P0 replay and causal receipt regressions
         run: |
           "$RUNNER_TEMP/alfa-research/bin/python" -m unittest -v research.test_p0_capital research.test_p0_passage research.test_p0_router
+      - name: Verify prospective receipt link fails closed
+        run: |
+          "$RUNNER_TEMP/alfa-research/bin/python" -m unittest -v research.test_prospective_receipt_link
