@@ -16,7 +16,10 @@ activated by an arbitrary input row or a research helper.
   TP may be promoted for RR/money; existing proof/origin rules, ALT_EXT ban and
   all existing financial, Category A, depth/JIT, lifecycle and portfolio checks
   remain. No new market data requests. The H1-only ATR challenger is not valid
-  for M15 geometry; Adaptive cycle-issued identities are not rewritten.
+  for M15 geometry; Adaptive stays in its existing independently-issued Clean native lane
+  (unchanged geometry/identity, 15m LIMIT and 6h cooldown), sharing only the
+  existing portfolio slots and balance. No HF receipt on Adaptive; telemetry
+  explicitly distinguishes ADAPTIVE_BASELINE vs HIGH_FREQ_PAPER_V1.
 - LIMIT: new authorized M15 LIMIT within 1% of relevant side BBO, strictly
   resting by at least one tick. 60 minute TTL persisted with original funded
   receipt; preexisting orders and shorter valid expiry unchanged even on OFF.

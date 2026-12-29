@@ -2306,9 +2306,9 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                     if dna.asset_class(sym)=='ALT' and use_dna:
                         clean_diag.mark(clean_path,clean_record,dna_path='ACTIVE')
                         with clean_diag.scope(clean_path,clean_record,'limit'):
-                            clean_entries,limit_why=dna.displaced(primary_c,series,smc_zones,now,clean_primary=True,**({'high_freq':True} if hf.active() else {}))
+                            clean_entries,limit_why=dna.displaced(primary_c,series,smc_zones,now,clean_primary=True,**({'high_freq':True} if hf.active() and not hf.adaptive_allowed(primary_c) else {}))
                         with clean_diag.scope(clean_path,clean_record,'market'):
-                            clean_market,market_why=dna.market_variant_reason(primary_c,series,now,clean_primary=True,**({'high_freq':True} if hf.active() else {}))
+                            clean_market,market_why=dna.market_variant_reason(primary_c,series,now,clean_primary=True,**({'high_freq':True} if hf.active() and not hf.adaptive_allowed(primary_c) else {}))
                         clean_diag.mark(clean_path,clean_record,limit_reason=limit_why,market_reason=market_why,
                             limit_entries=len(clean_entries),market_entries=int(clean_market is not None))
                         if name==early.BOS and early.is_break_retest_candidate(primary_c):
@@ -2323,7 +2323,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                     n_returned=n_duplicate=n_clean=0
                     for source_entry in clean_entries:
                         with clean_diag.scope(clean_path,clean_record,'target'):
-                            clean_target_rows=potential_targets(source_entry,series,now,smc_zones,clean_primary=True,**({'high_freq':True} if hf.active() else {}))
+                            clean_target_rows=potential_targets(source_entry,series,now,smc_zones,clean_primary=True,**({'high_freq':True} if hf.active() and not hf.adaptive_allowed(source_entry) else {}))
                         for x in clean_target_rows:
                             n_returned+=1
                             k=(x['signal_event_key'],x['signal_id'],x['order_type'],x['entry'],x['stop'],x['tp'])

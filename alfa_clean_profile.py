@@ -101,7 +101,7 @@ def reason(c,*,historical=False):
     if canonical_route(c) is None:return ROUTE_BLOCKED
     import alfa_high_freq_paper as hf
     if historical and hf.KEY in c:return hf.reason(c,historical=True)
-    if not historical and hf.active():return hf.reason(c)
+    if not historical and hf.active() and not hf.adaptive_allowed(c):return hf.reason(c)
     if hf.KEY in c:return 'HIGH_FREQ_PAPER_SCOPE_REQUIRED'
     try:
         if type(c['side']) is not int or c['side'] not in (-1,1):return STOP_RANGE

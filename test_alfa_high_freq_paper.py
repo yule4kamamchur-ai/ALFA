@@ -103,6 +103,15 @@ class HighFreqTests(unittest.TestCase):
         self.assertEqual(rows[0]['tp'],100.4)
         self.assertEqual(observed.call_count,2);self.assertEqual(diag.call_count,2)
 
+    def test_cancel_profile_attribution_does_not_modify_existing_active(self):
+        import mexc_pending_priority as pending
+        a=dict(symbol='LINK_USDT',side=1,entry_profile='HIGH_FREQ_PAPER_V1')
+        before=deepcopy(a)
+        self.assertEqual(pending.cancel_record(a,1800000000000,'LIMIT_EXPIRED')['entry_profile'],'HIGH_FREQ_PAPER_V1')
+        self.assertEqual(a,before)
+        old=dict(symbol='LINK_USDT',side=1)
+        self.assertNotIn('entry_profile',pending.cancel_record(old,1800000000000,'LIMIT_EXPIRED'))
+
     def test_retained_funded_receipt_ttl_rollback_and_cooldown(self):
         import alfa_high_freq_paper as hf
         import mexc_profit_v168 as p
@@ -200,7 +209,7 @@ class HighFreqNativeJIT(unittest.TestCase):
       sel,b,rej=fx.fx.invoke(cand,cyc,old={},clock=NOW+310,book=b)
       print('selected',len(sel),'calls',len(calls),'reject',rej)
       assert len(sel)==1 and len(calls)==2
-      a,=p.positions(b);assert p._valid_primary_leverage_record(a,a['sizing']); assert a.get(hf.KEY)==cand[hf.KEY]
+      a,=p.positions(b);assert p._valid_primary_leverage_record(a,a['sizing']); assert a.get(hf.KEY)==cand[hf.KEY]; assert a['structural_anchor']==cand[hf.KEY]['anchor']; assert a['entry_profile']==hf.VERSION
       if order=='LIMIT':assert a['expires_ts']-a['placed_ts']==3600000
       print('PASS',a['order_type'],a['side'],a['entry'],a['stop'],a['tp'],a['sizing']['v168_net_tp_usd'],a['sizing']['portfolio_reserved_risk_usd'])
     finally:pilot._SCOPE.reset(token);fx.doCleanups()

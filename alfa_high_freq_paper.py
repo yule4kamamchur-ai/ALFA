@@ -20,6 +20,7 @@ TTL_MIN=60
 TTL_MS=3600000
 COOLDOWN_MS=3600000
 _SCOPE=ContextVar('alfa_high_freq_paper',default=None)
+_ADAPTIVE_REQUOTE=ContextVar('alfa_high_freq_adaptive_requote',default=None)
 
 @contextmanager
 def cycle(ordinary):
@@ -30,6 +31,32 @@ def cycle(ordinary):
 def active():
     import alfa_clean_profile as clean
     return _SCOPE.get() is not None and clean.economics_v2() and os.getenv('ALFA_PAPER_TARGET10','false').lower()!='true'
+
+def adaptive_allowed(c):
+    # Coexistence keeps the existing independently-issued Adaptive lane,
+    # never lets a raw marker convert Legacy into an exception.
+    import atlas_intraday as pilot
+    if (not active() or c.get('_clean_v2_adaptive_primary') is not True
+            or c.get('_clean_v2_adaptive_baseline') is True or KEY in c or c.get('v167_route')!='SMC_SWEEP_MSS' or not pilot.marked(c)):
+        return False
+    scope=pilot._SCOPE.get()
+    if scope is None:return False
+    nominal=scope.get('nominal_ms')
+    return ((type(nominal) is int and pilot.verified(c,nominal))
+            or _ADAPTIVE_REQUOTE.get()==(nominal,pilot.identity(c)))
+
+@contextmanager
+def adaptive_requote(old,fresh,nominal,generated=()):
+    # Called ONLY after the existing PR150 detector regenerated the exact
+    # same Adaptive signal on the refreshed BBO; funding precedes native
+    # replacement of the issued identity. Scope only that funding check.
+    import atlas_intraday as pilot
+    allowed=(adaptive_allowed(old) and fresh.get('_clean_v2_adaptive_primary') is True and pilot.marked(fresh)
+             and all(old.get(k)==fresh.get(k) for k in ('symbol','side','order_type','signal_id','signal_event_key','stop','tp','target_kind','v167_route'))
+             and any(fresh['risk']>=x['risk'] and pilot.identity(x)==pilot.identity(dict(fresh,stop=x['stop'],risk=x['risk'])) for x in generated))
+    token=_ADAPTIVE_REQUOTE.set((nominal,pilot.identity(fresh)) if allowed else None)
+    try:yield
+    finally:_ADAPTIVE_REQUOTE.reset(token)
 
 def _num(x):
     if type(x) not in (int,float) or not math.isfinite(x) or x<=0:raise ValueError('number')

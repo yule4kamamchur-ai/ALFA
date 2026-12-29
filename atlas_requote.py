@@ -201,7 +201,9 @@ def recover(cycle, result, pick, book, old, budget):
                              for x in generated),'SIGNAL_CHANGED')
         verdict=jit.gate.check(candidate,snap,book,decision)
         _require(verdict['ok'],'FLOW')
-        z=_fund(candidate,book,budget,decision)
+        import alfa_high_freq_paper as hf
+        with hf.adaptive_requote(pick,candidate,nominal,generated if adaptive else ()):
+            z=_fund(candidate,book,budget,decision)
         vid=jit.ordinary.variant_id(candidate)
         _require(vid and allowed() and time.monotonic()<=deadline,'DEADLINE')
         fallback_receipt=None
