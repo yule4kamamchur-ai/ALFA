@@ -52,12 +52,14 @@ def _geometry(c, snap, ticker, decision):
     bid,ask,tick,side = mark['bid'],mark['ask'],c['tick'],c['side']
     _require((bid,ask)==(snap['best_bid'],snap['best_ask']) and 0<bid<ask
              and all(Decimal(str(x))%Decimal(str(tick))==0 for x in (bid,ask)),'BBO')
+    import alfa_high_freq_paper as hf
+    high_freq=hf.registered(c)
     market = c['order_type']=='MARKET'
     price = ask if side==1 else bid
     entry = directional_round(price,tick,side) if market else c['entry']
     if not market:
         _require(c['order_type']=='LIMIT' and c.get('alpha_limit_strict') is True
-                 and c.get('limit_ttl_min')==15 and not c.get('v177_two_step_limit')
+                 and (c.get('limit_ttl_min')==15 or (high_freq and c.get('limit_ttl_min')==hf.TTL_MIN)) and not c.get('v177_two_step_limit')
                  and Decimal(str(entry))%Decimal(str(tick))==0
                  and side*(Decimal(str(price))-Decimal(str(entry)))>=Decimal(str(tick)),'PASSIVE_TICK')
     from alfa_clean_profile import structural_scope
@@ -80,6 +82,7 @@ def _geometry(c, snap, ticker, decision):
                  quote_ts=q,liquidation_mark=mark,risk=risk,rr=rr,spread_cost_rate=spread)
     fresh['net_rr']=fresh['net_rr_estimate']=rr-cost_r(fresh,c['tp'],partial=False)
     if clean_v2:_require(not engine._active_gross_reason(fresh),'GROSS_RR_COST')
+    if high_freq:_require(not hf.reason(fresh),'HIGH_FREQ_FRESH_GEOMETRY')
     _require(jit._fresh_quote(fresh,snap,decision),'QUOTE')
     # Only native SL and TP may be carried to a new entry. ALT proofs bind
     # their original quote and cannot be transferred to another price.

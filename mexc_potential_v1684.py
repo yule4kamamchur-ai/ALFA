@@ -18,7 +18,7 @@ HORIZONS=(15,60,240,1080)
 def complete(rows,step,now):
     return [b for b in closed_prefix(rows or [],step,now) if all(math.isfinite(x) for x in (b.open,b.high,b.low,b.close)) and 0<b.low<=min(b.open,b.close)<=max(b.open,b.close)<=b.high]
 
-def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None,high_freq=False):
+def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None,high_freq=False,_observe=True):
     """Confirmed multi-scale pivots. Use nearest edge, merge redundant levels.
     Prior penetrations weaken a level; the confirmed pivot remains a possible barrier.
     Reject targets passed after the current signal, not all earlier crossings.
@@ -40,10 +40,10 @@ def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None,high_
             if high_freq and not hf.target_ok(c,directional_round(p,tick,-s)):
                 clean_diag.note('HIGH_FREQ_MICRO_TP_EXCLUDED');continue
             raw=(s*(p-e),step,not crossed);levels.append(raw)
-            clean_diag.target_source_pivot(raw,step,p,b.ts,b.ts+step*(depth+1),crossed)
-            horizon_diag.source_raw(_source_trace,raw,'SWING',step)
+            if _observe:clean_diag.target_source_pivot(raw,step,p,b.ts,b.ts+step*(depth+1),crossed)
+            if _observe:horizon_diag.source_raw(_source_trace,raw,'SWING',step)
             if capture_alt and step in horizon_diag.SWING_SOURCE_STEPS:sources[id(raw)]=dict(step=step,center_ts=b.ts,native_level=p,distance=raw[0],confirmed_ms=b.ts+step*(depth+1))
-            alt_receipts.pivot(c,raw,step,p,b.ts+step*(depth+1),around+r[i+depth+1:]+(r[-15:] if step==300000 else []))
+            if _observe:alt_receipts.pivot(c,raw,step,p,b.ts+step*(depth+1),around+r[i+depth+1:]+(r[-15:] if step==300000 else []))
     for zone in smc_zones:
         # Target the proximal edge of an opposing live supply/demand zone.
         if zone["side"]!=-s:continue
@@ -52,11 +52,11 @@ def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None,high_
             if high_freq and not hf.target_ok(c,directional_round(p,tick,-s)):
                 clean_diag.note('HIGH_FREQ_MICRO_TP_EXCLUDED');continue
             raw=(s*(p-e),zone["step"],not zone["touches"]);levels.append(raw)
-            clean_diag.target_source_zone(raw,zone,p)
+            if _observe:clean_diag.target_source_zone(raw,zone,p)
             allow_zone=(capture_alt and c.get('v167_route')!='MEMORY_RETEST' and
                     horizon_diag.opposing_zone_enabled() and zone['step'] in horizon_diag.SWING_SOURCE_STEPS)
-            horizon_diag.source_raw(_source_trace,raw,"OPPOSING_ZONE",zone["step"],opposing_zone=allow_zone)
-            alt_receipts.zone_level(c,raw,zone)
+            if _observe:horizon_diag.source_raw(_source_trace,raw,"OPPOSING_ZONE",zone["step"],opposing_zone=allow_zone)
+            if _observe:alt_receipts.zone_level(c,raw,zone)
             if allow_zone:
                 zone_sources[id(raw)]=dict(source_type=horizon_diag.ZONE_SOURCE,zone=dict(zone))
     tol=max(2*tick,.12*d);out=[]
@@ -72,15 +72,15 @@ def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None,high_
                 # Same native price only; never donate an adjacent zone.
                 # Existing exact swing retains priority, including SWING_H4.
                 out[-1]['_primary_alt_source']=zone_sources[id(raw)]
-            if distance==out[-1]['distance']:clean_diag.target_source_exact_merge(out[-1],raw)
-            horizon_diag.source_merge(_source_trace,out[-1],raw,new=False,exact=distance==out[-1]['distance'])
+            if _observe and distance==out[-1]['distance']:clean_diag.target_source_exact_merge(out[-1],raw)
+            if _observe:horizon_diag.source_merge(_source_trace,out[-1],raw,new=False,exact=distance==out[-1]['distance'])
         else:
             out.append(dict(distance=distance,strength=step,touches=1,untouched=untouched))
-            clean_diag.target_source_representative(out[-1],raw)
-            alt_receipts.representative(out[-1],raw)
+            if _observe:clean_diag.target_source_representative(out[-1],raw)
+            if _observe:alt_receipts.representative(out[-1],raw)
             if capture_alt and id(raw) in sources:out[-1]['_primary_alt_source']=sources[id(raw)]
             elif id(raw) in zone_sources:out[-1]['_primary_alt_source']=zone_sources[id(raw)]
-            horizon_diag.source_merge(_source_trace,out[-1],raw,new=True,exact=True)
+            if _observe:horizon_diag.source_merge(_source_trace,out[-1],raw,new=True,exact=True)
     return out
 
 
@@ -101,7 +101,7 @@ def levels(c,series,now,smc_zones=(),*,capture_alt=False,clean_primary=False,hig
     if high_freq:
         # Preserve native barriers for safety/score; omit micro prices only
         # from the target-selection set, BEFORE redundant-level grouping.
-        info_z=zones(c,series,now,smc_zones)
+        info_z=zones(c,series,now,smc_zones,_observe=False)
         z=zones(c,series,now,smc_zones,capture_alt=capture_alt,_source_trace=trace,high_freq=True)
     else:
         z=zones(c,series,now,smc_zones,capture_alt=True,_source_trace=trace) if capture_alt else zones(c,series,now,smc_zones)

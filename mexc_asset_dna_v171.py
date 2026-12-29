@@ -242,6 +242,7 @@ def displaced(c,series,zones,now,*,reachability_research=None,_confirmed_continu
     five=complete(series[1],300000,now);hour=complete(series[2 if high_freq else 3],step,now)
     floor=hf.MIN_STOP if high_freq else H1_STOP_MIN
     if not contiguous(five,300000,16) or len(hour)<12 or not contiguous(hour,step,12) or now-hour[-1].ts-step>=step:return [],'HIGH_FREQ_M15_STRUCTURE_UNAVAILABLE' if high_freq else 'V171_H1_STRUCTURE_UNAVAILABLE'
+    if high_freq and not contiguous(hour,step,min(96,len(hour))):return [],'HIGH_FREQ_M15_HISTORY_GAP'
     a=scale(five);ah=scale(hour)
     if not a or not ah:return [],'V171_H1_STRUCTURE_UNAVAILABLE'
     quote=bid if s==1 else ask;levels=[]
@@ -363,6 +364,7 @@ def market_variant_reason(c,series,now,*,clean_primary=False,high_freq=False):
     floor=hf.MIN_STOP if high_freq else H1_STOP_MIN
     if not contiguous(five,300000,16) or not contiguous(hour,step,12) or now-five[-1].ts-300000>=300000 or now-hour[-1].ts-step>=step:
         return None,'V171_MKT_STRUCTURE_STALE'
+    if high_freq and not contiguous(hour,step,min(96,len(hour))):return None,'HIGH_FREQ_M15_HISTORY_GAP'
     ah=scale(hour)
     if not ah:return None,'V171_MKT_NO_ATR'
     clean=clean_primary is True

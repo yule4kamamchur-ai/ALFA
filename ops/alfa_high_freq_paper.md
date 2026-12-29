@@ -8,7 +8,7 @@ activated by an arbitrary input row or a research helper.
 
 - New entries retain native detector order type; raw MARKET stays MARKET. Legacy
   passive alternatives and baseline structural variants remain observations only.
-- Stop: closed contiguous M15, last 96 bars, strict two-neighbour unbroken pivot;
+- Stop: closed contiguous M15, entire available last 96 bars, strict two-neighbour unbroken pivot;
   original initial invalidation and native stop guard preserved; 2 ticks or
   0.1 M15 ATR buffer, whichever larger, 0.6–3.0% directional width.
 - Target: omit micro levels below 0.4% before grouping/selecting the nearest actual
@@ -20,9 +20,10 @@ activated by an arbitrary input row or a research helper.
 - LIMIT: new authorized M15 LIMIT within 1% of relevant side BBO, strictly
   resting by at least one tick. 60 minute TTL persisted with original funded
   receipt; preexisting orders and shorter valid expiry unchanged even on OFF.
-  Existing PR160 sparse-tape exception and PR150 moved-BBO LIMIT recheck still
-  require 15m, so HF60 does not inherit either exception. Changed MARKET entry
-  cannot inherit the issued M15 geometry. Native historical leverage receipt
+  Existing PR160 sparse-tape exception still requires 15m; HF60 cannot
+  inherit it. PR150 permits TTL60 only for the registered HF candidate,
+  repeating exact fresh-BBO 1%/one-tick, native target, cost, risk and Depth
+  checks; changed MARKET entry cannot inherit the issued M15 geometry. Native historical leverage receipt
   checks profile provenance separately from current flag.
 - Cooldown: 1h only for registered new HF candidates, 6h baseline; historical
   clocks, reservations and repeat-event protections unchanged.
