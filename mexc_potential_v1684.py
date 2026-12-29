@@ -37,6 +37,7 @@ def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None):
             # Historical crossings do not erase a price level after price returns behind it.
             crossed=any(s*((x.high if s==1 else x.low)-p)>tick for x in r[i+depth+1:])
             raw=(s*(p-e),step,not crossed);levels.append(raw)
+            clean_diag.target_source_pivot(raw,step,p,b.ts,b.ts+step*(depth+1),crossed)
             horizon_diag.source_raw(_source_trace,raw,'SWING',step)
             if capture_alt and step in horizon_diag.SWING_SOURCE_STEPS:sources[id(raw)]=dict(step=step,center_ts=b.ts,native_level=p,distance=raw[0],confirmed_ms=b.ts+step*(depth+1))
             alt_receipts.pivot(c,raw,step,p,b.ts+step*(depth+1),around+r[i+depth+1:]+(r[-15:] if step==300000 else []))
@@ -46,6 +47,7 @@ def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None):
         p=zone["low"] if s==1 else zone["high"]
         if s*(p-e)>tick:
             raw=(s*(p-e),zone["step"],not zone["touches"]);levels.append(raw)
+            clean_diag.target_source_zone(raw,zone,p)
             allow_zone=(capture_alt and c.get('v167_route')!='MEMORY_RETEST' and
                     horizon_diag.opposing_zone_enabled() and zone['step'] in horizon_diag.SWING_SOURCE_STEPS)
             horizon_diag.source_raw(_source_trace,raw,"OPPOSING_ZONE",zone["step"],opposing_zone=allow_zone)
@@ -65,9 +67,11 @@ def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None):
                 # Same native price only; never donate an adjacent zone.
                 # Existing exact swing retains priority, including SWING_H4.
                 out[-1]['_primary_alt_source']=zone_sources[id(raw)]
+            if distance==out[-1]['distance']:clean_diag.target_source_exact_merge(out[-1],raw)
             horizon_diag.source_merge(_source_trace,out[-1],raw,new=False,exact=distance==out[-1]['distance'])
         else:
             out.append(dict(distance=distance,strength=step,touches=1,untouched=untouched))
+            clean_diag.target_source_representative(out[-1],raw)
             alt_receipts.representative(out[-1],raw)
             if capture_alt and id(raw) in sources:out[-1]['_primary_alt_source']=sources[id(raw)]
             elif id(raw) in zone_sources:out[-1]['_primary_alt_source']=zone_sources[id(raw)]
@@ -106,6 +110,7 @@ def levels(c,series,now,smc_zones=(),*,capture_alt=False,clean_primary=False):
             clean_diag.note('DETECTOR_TARGET_GEOMETRY_INVALID')
             return []
     out=[{**c,**{'v1684_'+k:v for k,v in info(float(c['tp'])).items()}}] if native and reachable(float(c['tp'])) else []
+    detector_target=out[0] if out else None
     for x in z:
         tp=directional_round(e+s*x['distance'],tick,-s)
         if clean:
@@ -114,6 +119,7 @@ def levels(c,series,now,smc_zones=(),*,capture_alt=False,clean_primary=False):
         elif tp<=0 or s*(tp-e)<1.8*d-1e-9 or (c.get('target_kind')!='SMC_PLACEHOLDER' and abs(tp-c['tp'])<tick*.5) or not reachable(tp):continue
         kind=next((q['kind'] for q in smc_zones if q['side']==-s and abs((q['low'] if s==1 else q['high'])-tp)<=tick),None)
         out.append({**c,'tp':tp,'target_kind':'V1684_CONFIRMED_ZONE',**({'v1686_target_zone':kind} if kind else {}),**{'v1684_'+k:v for k,v in info(tp).items()}})
+        if clean:clean_diag.target_source_candidate(out[-1],x)
         alt_receipts.target_level(out[-1],x)
         if capture_alt and '_primary_alt_source' in x:out[-1]['_primary_alt_source']=x['_primary_alt_source']
         horizon_diag.source_target(trace,x,out[-1],now)
@@ -128,6 +134,7 @@ def levels(c,series,now,smc_zones=(),*,capture_alt=False,clean_primary=False):
             # Do not mutate a detector's cycle-issued Adaptive identity.
             clean_diag.note('ADAPTIVE_NEAREST_TARGET_IDENTITY_MISMATCH')
             return []
+        clean_diag.target_source_selected(nearest,nearest is detector_target)
         return [nearest] if nearest is not None else []
     # Measured move from a real, closed pre-break range. Projection, not an
     # observed resistance level. Never increase the projection to meet $7.

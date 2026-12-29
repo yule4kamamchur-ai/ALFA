@@ -224,6 +224,22 @@ class ExactGeometryTelemetry(unittest.TestCase):
         self.assertEqual(len(row['same_price_other_sources']),d.MAX_SAME_PRICE_OTHERS)
         self.assertEqual(row['same_price_other_sources_omitted'],2)
 
+    def test_source_observer_failure_is_isolated_and_never_changes_candidates(self):
+        from test_alfa_clean_structural import candidate
+        now=1800000000000
+        z=dict(kind='FVG',side=-1,step=900000,known=now-900000,low=104.,high=104.5,touches=0)
+        c=candidate()
+        expected=p.potential_targets(c,([],[],[],[],[]),now,[z],clean_primary=True)
+        self.assertTrue(expected)
+        d,cycle,rec=self.trace(now)
+        with d.scope(cycle,rec,'target'),patch.object(d,'_source_clock',side_effect=RuntimeError('observer only')):
+            got=p.potential_targets(c,([],[],[],[],[]),now,[z],clean_primary=True)
+        self.assertEqual(got,expected)
+        self.assertGreater(cycle.errors,0)
+        self.assertEqual(cycle.report([],[])['status'],'INCOMPLETE')
+        self.assertNotIn('representative',got[0])
+        self.assertNotIn('source_status',got[0])
+
     def test_h1_exact_refusal_percent_per_stage_and_cap(self):
         import mexc_asset_dna_v171 as dna
         from test_dna_limit_reachability import fixture,bar

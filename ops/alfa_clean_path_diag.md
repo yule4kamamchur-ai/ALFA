@@ -72,3 +72,33 @@ reason. UNKNOWN does not imply a financial or trading refusal. Horizon status
 is copied from the existing audit's captured observations only; it is not
 recomputed. Target outcome breakdown covers retained raw records only and
 explicitly reports the target-observation omissions separately.
+
+
+### Exact passive rejected geometry (additive V1 telemetry)
+
+For each already rejected `H1_STOP_BELOW_MIN_1_2_PCT` guard, the raw receipt
+now includes `h1_below_min_stop_pct` (up to 64 stage-tagged attempts), using
+exactly `100 * directional_distance / entry` from that native predicate.
+`h1_below_min_stop_pct_omitted` counts attempts beyond the cap; the ordinary
+reason counters remain complete. No alternative anchor is tested.
+
+For `nearest_targets` rows with no R band, `tp_price` is the actual nearest
+selected/rounded target. The ephemeral context-scoped source sidecar identifies
+the first native sorted raw representative. `representative` provides its
+source type, timeframe, native level, confirmation clock and (for swings) pivot
+center/crossed predicate or (for opposing zones) bounds, kind and touch count.
+For zones `native_crossed` is null because touch count is not crossing proof.
+Exact equal-distance sources are stored separately as
+`same_price_other_sources` (up to four), with omissions explicit. Adjacent
+levels are never attributed to the representative; `merged_group` is clearly
+labeled aggregate metadata (strongest timeframe, merged level count and OR of
+native untouched status). A detector-native target without an exact source
+witness, or unavailable provenance, reports `source_status=UNKNOWN` and null
+representative rather than matching by nearby/equal price. Source tracking is
+bounded (1024 level/group/target records per existing target evaluation); the
+receipt reports omissions and all context references are reset between calls.
+
+No new requests, alternate decisions, changes in candidate fields, or trade
+mutations. The existing diagnostics flag and authorized ordinary CLEAN scope
+govern the sidecar. No historical reconstruction or release of raw candidate
+bodies, private signal IDs, credentials or tape data.
