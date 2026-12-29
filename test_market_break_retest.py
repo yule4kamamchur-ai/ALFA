@@ -295,3 +295,187 @@ class MarketBreakRetest(unittest.TestCase):
         self.assertEqual(p.positions(stale_book),[])
         self.assertEqual(audit(dup)['dna_market_absence'],{'SAME_EVENT_NATIVE_MARKET_GEOMETRY':1})
         self.assertEqual(audit(dup)['targets'],0)
+
+    def test_clean_registered_break_retest_nonpref_opt_in(self):
+        # Exact native trigger and source-bound target, synthetic price fixture.
+        import os,copy
+        from unittest.mock import patch
+        import test_atlas_two_phase as tf
+        import mexc_profit_v168 as p
+        import mexc_asset_dna_v171 as dna
+        import alfa_clean_profile as clean
+        import alfa_high_freq_paper as hf
+        import alfa_primary_liquidation as liq
+        def make(side=1):
+         q,m,f,m15,h,now=fixture(side)
+         # Coherent model trigger source from existing native fixture; a separately
+         # still-confirmed M15 stop and opposing target, no synthetic dollar TP.
+         def change(x,o=None,hi=None,lo=None,cl=None):
+          if side==-1:
+           hi,lo=(200-lo if lo is not None else None),(200-hi if hi is not None else None)
+          return replace(x,**{k:v for k,v in (('high',hi),('low',lo)) if v is not None})
+         m15[73]=change(m15[73],lo=99.2)
+         m15[45]=change(m15[45],hi=102.6)
+         fx=tf.Phase2Finalists(methodName='runTest');fx.setUp();fx.now=fx.fx.now=fx.fx.fx.NOW=now
+         base=fx.fx.candidate('MARKET',symbol='NEAR_USDT',side=side);spec=sc.instrument_spec('NEAR_USDT')
+         q['symbol']='NEAR_USDT';base.update({k:v for k,v in q.items() if k!='contract_spec'})
+         base['contract_spec'].update(contractSize=1.,maxLeverage=10)
+         fx.fx.fx.liquidation_fixture(base);base.update(bid=q['bid'],ask=q['ask'],quote_ts=now);base['liquidation_metadata']['fields']['riskLimitCustom'][0]['maxLeverage']=10
+         base['liquidation_mark']=liq.capture_mark(dict(symbol=base['symbol'],timestamp=now,bid1=base['bid'],ask1=base['ask'],fairPrice=(base['bid']+base['ask'])/2),now)
+         return fx,base,(m,f,m15,h,[]),now,spec
+        flag='ALFA_CLEAN_BREAK_RETEST_NONPREF_PAPER_ENABLED'
+        for side in (1,-1):
+            fx,base,series,now,spec=make(side)
+            try:
+                with patch.dict(os.environ,{'HIGH_FREQ_PAPER':'true','ALFA_CLEAN_ECONOMICS_V2':'true',flag:'false'}),clean.cycle(True),hf.cycle(True):
+                    raw,why=early.break_retest_market(sc,base,{},now,m=series[0],f=series[1],fifteen=series[2],hour=series[3],spec=spec,existing=[])
+                    self.assertEqual(why,'READY')
+                    pre=p.prepare(sc,base,raw[0],[],[],{},now,*series[:4],spec,clean_primary=True)
+                    pre['v178_context']={'entry_model':early.BREAK_RETEST}
+                    c,why=dna.market_variant_reason(pre,series,now,clean_primary=True,high_freq=True)
+                    c=dna.tag(p.potential_targets(c,series,now,clean_primary=True,high_freq=True)[0])
+                    self.assertTrue(hf.registered(c))
+                    self.assertEqual(c['primary_target_origin'],'NATIVE_BASE')
+                    book=copy.deepcopy(fx.fx.fx.book);book['_v168_asof']=now
+                    z=p.size(c,book)
+                    self.assertIsNotNone(z)
+                    self.assertGreaterEqual(z['v168_net_tp_usd'],10)
+                    self.assertLessEqual(z['portfolio_reserved_risk_usd'],7.5)
+                    self.assertLessEqual(z['v168_net_rr_usd'],5)
+                    def admit(x=c,htf=None,local=None,btc=None,alpha=None):
+                        return dna.admission(x,z,[],now,htf or {'side':side,'state':'TREND'},local or {'side':side,'er':.8,'move_atr':1.5},btc_macro=btc or {'state':'NEUTRAL'},rel_alpha=alpha or {'available':True,'label':'NEUTRAL'})
+                    off=admit();self.assertEqual(off['status'],'V171_NONPREF_MARKET_NEEDS_PROOF')
+                    with patch.dict(os.environ,{flag:'true'}):
+                        on=admit()
+                        self.assertTrue(on['eligible'],on['status'])
+                        self.assertFalse(on['v171_preferred'])
+                        self.assertEqual(on['v171_rank'],off['v171_rank'])
+                        self.assertEqual(on['v171_break_retest_nonpref_receipt']['former_rejection'],off['status'])
+                        generic=copy.deepcopy(c);generic.pop('v168_market_break_retest')
+                        self.assertEqual(admit(generic)['status'],off['status'])
+                        changed=copy.deepcopy(c);changed['primary_target_origin']='ALTERNATIVE_EXT'
+                        self.assertEqual(admit(changed)['status'],off['status'])
+                        self.assertEqual(admit(local={'side':-side,'er':.8,'move_atr':1.5})['status'],'V1711_LOCAL_OPPOSING')
+                        btc={'state':'BEARISH' if side==1 else 'BULLISH'}
+                        alpha={'available':True,'label':'LAGGARD' if side==1 else 'LEADER'}
+                        self.assertEqual(admit(btc=btc,alpha=alpha)['status'],'V176_BTC_BEARISH_LONG_LAGGARD' if side==1 else 'V176_BTC_BULLISH_SHORT_LEADER')
+                        with hf.cycle(False):
+                            self.assertEqual(admit()['status'],off['status'])
+
+                        # Actual native Phase2 and persisted position, with the
+                        # ordinary protected coexistence/24h scope of the live runner.
+                        import atlas_intraday as pilot
+                        import mexc_supertrend_v166 as st
+                        import mexc_paired_entry_v178 as paired
+                        import mexc_signal_gate_v176 as gate
+                        import mexc_btc_impulse_v175 as pressure
+                        import alfa_alt_trend_pilot as trend
+                        from alfa_alt_trend_research import market_frame,trend_verdict
+                        for stale in (True,False):
+                            b=copy.deepcopy(book)
+                            scope=dict(book=b,issued={},coexistence=True,persistent_coexistence=True,
+                                       coexistence_admission=True,entry_24h=True,exclusive=False,
+                                       nominal_ms=now,two_phase=True,jit_deals_refresh=True,
+                                       radar=(base['symbol'],),passive_legacy_trend=True,passive_probation=True)
+                            token=pilot._SCOPE.set(scope)
+                            try:
+                                with patch.dict(os.environ,ALFA_PAPER_CAT_A_GUARDS='true',
+                                        ALFA_CAT_A_MIN_NET_RR='disabled',ALFA_CAT_A_RELATIVE_OPPOSED='false'):
+                                    pre=p.prepare(sc,base,raw[0],[],[],{},now,*series[:4],spec,clean_primary=True)
+                                    htf=st.context(series[2],series[3],now);local=early.local_context(series[1],series[2],series[3],now)
+                                    relative={'available':True,'label':'NEUTRAL'}
+                                    residual={'asof':now//900000*900000,'z30':.3*side,'z60':.5*side,'z240':.8*side,'turn':.1*side}
+                                    btc={'state':'NEUTRAL','side':0,'pressure':{'level':0,'pressure_side':0}}
+                                    pre['v178_context']=paired.context(htf,local,relative,residual,side,btc)
+                                    pre['v178_context']['entry_model']=early.BREAK_RETEST
+                                    pre['v178_origin']=paired.origin(pre)
+                                    native=dna.market_variant_reason(pre,series,now,clean_primary=True,high_freq=True)[0]
+                                    native=dna.tag(p.potential_targets(native,series,now,clean_primary=True,high_freq=True)[0])
+                                    mf=market_frame(series[2],now)
+                                    native['v178_context']['alt_trend_v1']=trend_verdict(mf,side,native['v178_context'],now)
+                                    native['v1685_features']=p.potential.features(native,series,now)
+                                    zz=p.size(native,b);self.assertIsNotNone(zz)
+                                    meta=dna.admission(native,zz,[],now,htf,local,btc_macro=btc,
+                                            rel_alpha=relative,btc_pressure=btc['pressure'],passive_probation=True)
+                                    self.assertTrue(meta['eligible'],meta['status'])
+                                    native['v167_expected']=meta;native['sizing']=zz;native['rank_score']=meta['v171_rank']
+                                    out,_=gate.filter_pool([native],{},b,now,defer_flow=True);self.assertEqual(out,[native])
+                                    out,_=pressure.filter_pool(out,btc,b,now);self.assertEqual(out,[native])
+                                    out,_,_=trend.filter_pool(out,{base['symbol']:mf},now,active=True);self.assertEqual(out,[native])
+                                    trend.annotate_pass(native,now)
+                                    self.assertTrue(pilot.phase_two_authorized(native,now,now+300))
+                                    cyc,calls=fx.cycle(native,authority=pilot.phase_two_authorized,
+                                            depth=fx.fx.payload(native,ts=now-10000) if stale else None)
+                                    selected,b,rejected=fx.fx.invoke(native,cyc,old={},clock=now+310,book=b)
+                                    self.assertEqual(len(calls),2)
+                                    if stale:
+                                        self.assertEqual(selected,[]);self.assertEqual(p.positions(b),[])
+                                        continue
+                                    self.assertEqual(len(selected),1,rejected)
+                                    active,=p.positions(b)
+                                    self.assertEqual(active['v167_expected']['v171_break_retest_nonpref_receipt'],meta['v171_break_retest_nonpref_receipt'])
+                                    self.assertTrue(p._valid_primary_leverage_record(active,active['sizing']))
+                                    witness=copy.deepcopy(active)
+                                    with patch.dict(os.environ,{flag:'false','HIGH_FREQ_PAPER':'false'}),hf.cycle(False):
+                                        self.assertTrue(p._valid_primary_leverage_record(active,active['sizing']))
+                                        self.assertEqual(active,witness)
+                            finally:
+                                pilot._SCOPE.reset(token)
+            finally:
+                fx.doCleanups()
+
+    def test_clean_retest_nonpref_actual_update_ordinary_phase2(self):
+        # Whole protected native update wrapper; synthetic public wire only,
+        # fresh consistent source metadata and unchanged route/target gates.
+        import os,copy
+        from unittest.mock import patch
+        import test_alfa_atr_raw_detector_fixture as native
+        import alfa_high_freq_paper as hf
+        import alfa_primary_liquidation as liq
+        import mexc_profit_v168 as p
+        q,m,f,m15,h,now=fixture(1)
+        m15[73]=replace(m15[73],low=99.2)
+        m15[45]=replace(m15[45],high=102.6)
+        def source():
+            return q,(m,f,m15,h,[]),now
+        stock_state=native.state_fixture
+        def state_fixture():
+            state,inputs,flow,book,series,now=stock_state()
+            row=state['instruments'][0]
+            row['contract_spec'].update(contractSize=1.,maxLeverage=10)
+            fields=row['liquidation_metadata']['fields']
+            fields.update(contractSize=1.,maxLeverage=10)
+            fields['riskLimitCustom'][0]['maxLeverage']=10
+            row.update(price=q['ask'],bid=q['bid'],ask=q['ask'],
+                       liquidation_mark=liq.capture_mark(dict(symbol=q['symbol'],timestamp=now,
+                            bid1=q['bid'],ask1=q['ask'],fairPrice=(q['bid']+q['ask'])/2),now))
+            inputs[q['symbol']].update(price=q['ask'])
+            state['btc_macro']={'state':'NEUTRAL','side':0,'pressure':{'level':0,'pressure_side':0}}
+            row['relative_alpha']={'available':True,'label':'NEUTRAL'}
+            return state,inputs,flow,book,series,now
+        flag='ALFA_CLEAN_BREAK_RETEST_NONPREF_PAPER_ENABLED'
+        def run(enabled):
+            with patch.dict(os.environ,{'HIGH_FREQ_PAPER':'true','ALFA_CLEAN_ECONOMICS_V2':'true',
+                    'ALFA_CLEAN_BREAK_RETEST_DEDUP_ENABLED':'true',flag:enabled,
+                    'ALFA_CLEAN_PATH_DIAGNOSTICS_ENABLED':'true'}),hf.cycle(True), \
+                    patch.object(native,'source_bars',side_effect=source), \
+                    patch.object(native,'state_fixture',side_effect=state_fixture):
+                return native.phase2_fixture(enabled=False)
+        off,old,old_calls=run('false')
+        on,book,calls=run('true')
+        audit=lambda r:r['decision_audit']['market_limit_funnel']['native_market_break_retest']
+        a,b=audit(off),audit(on)
+        self.assertEqual((a['raw'],a['targets'],a['funded_preview']),
+                         (b['raw'],b['targets'],b['funded_preview']))
+        self.assertEqual(a['outcomes'],{'V171_NONPREF_MARKET_NEEDS_PROOF':1})
+        self.assertEqual(b['outcomes'],{'ADMITTED':1})
+        self.assertEqual(b['native_selected_receipts'],{'MARKET_OPEN_CONFIRMED':1})
+        self.assertEqual(old_calls,[]);self.assertEqual(len(calls),2)
+        self.assertEqual(p.positions(old),[])
+        active,=p.positions(book)
+        self.assertEqual((active['entry'],active['initial_stop'],active['tp']),(100.25,99.17,102.6))
+        self.assertEqual(active['v167_expected']['v171_break_retest_nonpref_receipt']['former_rejection'],
+                         'V171_NONPREF_MARKET_NEEDS_PROOF')
+        self.assertTrue(p._valid_primary_leverage_record(active,active['sizing']))
+        for k in ('v168_probes','v168_probe_history','v168_probe_unfilled'):
+            self.assertEqual(book.get(k),old.get(k))

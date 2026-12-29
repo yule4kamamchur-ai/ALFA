@@ -572,6 +572,37 @@ def _route_health(route, ra_rows, now):
     return negative, probation, rehabilitated, calibration, tuple(sh_mkt.values()), recovery
 
 
+BREAK_RETEST_NONPREF_FLAG='ALFA_CLEAN_BREAK_RETEST_NONPREF_PAPER_ENABLED'
+BREAK_RETEST_NONPREF_VERSION='ALFA_CLEAN_BREAK_RETEST_NONPREF_PAPER_V1'
+
+def _clean_break_retest_nonpref_receipt(c,now):
+    """Owner opt-in applies to the exact registered native retest only.
+
+    This replaces no target, quantity, source authority, or other gate.
+    Legacy raw BOS/IGNITION, Adaptive, Shadow and other markets are unchanged.
+    """
+    if os.getenv(BREAK_RETEST_NONPREF_FLAG)!='true':return None
+    import alfa_clean_profile as clean
+    import alfa_high_freq_paper as hf
+    import mexc_early_v1687 as early
+    import mexc_profit_v168 as p
+    try:
+        if (not hf.active() or not hf.registered(c) or c[hf.KEY].get('version')!=hf.VERSION
+                or c.get('_clean_v2_primary_target') is not True or c['order_type']!='MARKET'
+                or not early.is_break_retest_candidate(c) or clean.canonical_route(c)!='BREAKOUT_RETEST'
+                or c.get(p.PRIMARY_TARGET_ORIGIN) not in ('NATIVE_BASE','NATIVE_DETECTOR')
+                or p._primary_target_origin_reason(c,required=True)
+                or clean.final_reason(c) or clean.gross_reason(c)
+                or type(now) is not int or not 0<=now-c['signal_known_ts']<180000):
+            return None
+        return dict(version=BREAK_RETEST_NONPREF_VERSION,former_rejection='V171_NONPREF_MARKET_NEEDS_PROOF',
+                    status='OWNER_OPT_IN_EXACT_NATIVE_RETEST',decision_ms=now,
+                    signal_id=c['signal_id'],signal_event_key=c['signal_event_key'],
+                    target_origin=c[p.PRIMARY_TARGET_ORIGIN])
+    except (KeyError,TypeError,ValueError,AttributeError):
+        return None
+
+
 def admission(c,z,history,now,htf=None,local=None,*,evidence_cache=None,btc_pressure=None,rel_alpha=None,btc_macro=None,validated_challenger=False,passive_probation=False):
     ev=evidence_cache.get(c) if evidence_cache is not None else evidence(c,history,now);cls=asset_class(c['symbol']);preferred=c['v167_route'] in PREF[cls]
     route=c['v167_route']
@@ -654,8 +685,11 @@ def admission(c,z,history,now,htf=None,local=None,*,evidence_cache=None,btc_pres
             (side==-1 and p_side==-1 and ra_lbl=='LAGGARD')
         )
     )
+    nonpref_retest_receipt=None
     if reason is None and not preferred and c.get('order_type')=='MARKET' and not nonpref_market_proven and not moderate_market_ok:
-        reason='V171_NONPREF_MARKET_NEEDS_PROOF'
+        nonpref_retest_receipt=_clean_break_retest_nonpref_receipt(c,now)
+        if nonpref_retest_receipt is None:
+            reason='V171_NONPREF_MARKET_NEEDS_PROOF'
     if (reason is None and not validated_challenger and route_negative and rehabilitated and not exact_positive
             and not (route=='MEMORY_RETEST' and htf.get('side')==side and (regime=='TREND' or expansion))
             and not _independent_shadow_recovery(recovery,history,route,now)):
@@ -668,7 +702,9 @@ def admission(c,z,history,now,htf=None,local=None,*,evidence_cache=None,btc_pres
             or c.get('primary_target_origin')!='NATIVE_DETECTOR'):
         reason='INTRADAY_TARGET_CHANGED'
     eligible=reason is None
-    return {'eligible':eligible,'status':reason or ('V180_OPTIMIZED_PROBATION' if validated_challenger else 'V176_MODERATE_ALPHA_MARKET' if (moderate_market_ok and not preferred and not nonpref_market_proven) else ('V171_REHABILITATED_PROBATION' if rehabilitated else ('V171_PROBATION_STRICT' if probation else 'V1711_ASSET_DNA_PAPER'))),'v171_route_health':health,'v1711_regime':regime,'v1711_local_expansion':expansion,'expected_r':0.,'expected_usd':0.,'p_fill':1.,'p_target':None,'v171_rank':score,'v171_evidence':ev,'v171_preferred':preferred,'net_tp_usd':z['v168_net_tp_usd'],'planned_loss_usd':z['portfolio_reserved_risk_usd'],'validated':False,'n':ev['exact_n'],'effective_n':ev['exact_effective_n']}
+    result={'eligible':eligible,'status':reason or ('V180_OPTIMIZED_PROBATION' if validated_challenger else 'V176_MODERATE_ALPHA_MARKET' if (moderate_market_ok and not preferred and not nonpref_market_proven) else ('V171_REHABILITATED_PROBATION' if rehabilitated else ('V171_PROBATION_STRICT' if probation else 'V1711_ASSET_DNA_PAPER'))),'v171_route_health':health,'v1711_regime':regime,'v1711_local_expansion':expansion,'expected_r':0.,'expected_usd':0.,'p_fill':1.,'p_target':None,'v171_rank':score,'v171_evidence':ev,'v171_preferred':preferred,'net_tp_usd':z['v168_net_tp_usd'],'planned_loss_usd':z['portfolio_reserved_risk_usd'],'validated':False,'n':ev['exact_n'],'effective_n':ev['exact_effective_n']}
+    if nonpref_retest_receipt is not None:result['v171_break_retest_nonpref_receipt']=nonpref_retest_receipt
+    return result
 
 def trend_series(item,now):
     from types import SimpleNamespace
