@@ -79,6 +79,22 @@ jobs:
         run: |
           python3 -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version'
           env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -m unittest -q test_alfa_runtime
+      # Dispatch captures a workflow revision before queued execution. Reject
+      # stale ordinary persisted runs before restoring ledger or public GET.
+      # Only explicit owner-bound special inputs retain permit-scope execution.
+      # Passive implicit AUTO/STAGED/economic captures cannot bypass this guard.
+      - name: Guard ordinary PAPER revision before ledger restore
+        id: ordinary_revision_guard
+        if: >-
+          ${{ success() && inputs.persist && !inputs.bootstrap &&
+          !inputs.reset_session_v2 && inputs.reset_session_v3_parent == '' &&
+          inputs.clean_profile_cutover == '' && !inputs.candidate_only_v2 &&
+          inputs.dna_v2_prospective_permit == '' && inputs.dna_v2_successor_permit == '' &&
+          inputs.shared_off_permit == '' }}
+        env:
+          ALFA_ORDINARY_RUN_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -B -m ops.alfa_ordinary_revision_guard
       - name: Verify independent candidate-only permit before scanner and private tokens
         id: candidate_permit
         if: ${{ inputs.candidate_only_v2 }}
