@@ -317,4 +317,52 @@ class CleanPathZero(unittest.TestCase):
         new=deepcopy(new);new['last_summary'].pop(KEY)
         self.assertEqual(on,off);self.assertEqual(new,old);self.assertEqual(gets_a,gets_b)
 
+
+    def test_nonready_st_row_cannot_be_inherited_sweep_raw_candidate(self):
+        # Exact 09:03/09:06 shape: actual sweep raw MARKET shares event
+        # identity with a WATCH scaffold whose side/order are not candidates.
+        import test_alfa_atr_raw_detector_fixture as native
+        import alfa_high_freq_paper as hf
+        import mexc_supertrend_v166 as st
+        from mexc_direction import signal_event_key
+        fx=native.state_fixture
+        def with_raw(inherit):
+            state,inputs,flow,book,series,now=fx()
+            known=now-60000
+            ident='SUI_USDT:1:LIQUIDITY_SWEEP:M1:'+str(known-60000)
+            event=signal_event_key('SUI_USDT',1,known)
+            c=dict(symbol='SUI_USDT',setup='M5_LIQUIDITY_SWEEP_RECLAIM',
+                family='LIQUIDITY_SWEEP',side=1,order_type='MARKET',status='WATCH',
+                signal_id=ident,signal_event_key=event,signal_known_ts=known,trigger_tf='M1',
+                entry=100.1,stop=98.,tp=105.1,risk=2.1,tick=.01,valid=True,
+                structural_stop=98.1,reference=100.1,retest_level=99.8,
+                rejection_codes=['CURRENT_WAVE_OPPOSES'])
+            src=inputs['SUI_USDT'];src['_alpha_candidates']=[c]
+            # The top display thesis is present only in one case.
+            if inherit:
+                src.update(family=c['family'],signal_id=ident,signal_event_key=event)
+            else:
+                src.update(family=None,signal_id=None,signal_event_key=None)
+            return state,inputs,flow,book,series,now
+        def run(inherit):
+            with patch.dict(os.environ,{FLAG:'true','HIGH_FREQ_PAPER':'true'}),hf.cycle(True), \
+                    patch.object(native,'state_fixture',side_effect=lambda:with_raw(inherit)), \
+                    patch.object(st,'micro_pullback',return_value=None):
+                return phase2_fixture(enabled=False)
+        clear,book_a,gets_a=run(False)
+        inherited,book_b,gets_b=run(True)
+        for out in (clear,inherited):
+            rows=[x for x in out[KEY]['records'] if x['route']=='LIQUIDITY_SWEEP']
+            self.assertEqual(len(rows),1,rows)
+            self.assertEqual(rows[0]['canonical_route'],'LIQUIDITY_SWEEP')
+            self.assertEqual(rows[0]['order_type'],'MARKET')
+            self.assertEqual(rows[0]['prepare'],'CLEAN_PREPARE_FAILED')
+            self.assertEqual(out[KEY]['observed'],out['decision_audit']['raw_candidates'])
+        self.assertEqual(clear[KEY]['observed'],inherited[KEY]['observed'])
+        self.assertEqual(p.positions(book_a),p.positions(book_b))
+        self.assertEqual(book_a.get('consumed_signals'),book_b.get('consumed_signals'))
+        for k in ('v168_probes','v168_probe_history','v168_probe_unfilled'):
+            self.assertEqual(book_a.get(k),book_b.get(k))
+        self.assertEqual(gets_a,gets_b)
+
 if __name__=='__main__':unittest.main()
