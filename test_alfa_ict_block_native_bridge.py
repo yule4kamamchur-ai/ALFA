@@ -16,7 +16,7 @@ import mexc_profit_v168 as engine
 import mexc_multi_scanner as sc
 STEP=M15=900000
 # Causal synthetic M15 prior outer range, whole-bar M5/M1 aggregation.
-def fixture_outer(kind,side=1):
+def fixture_outer(kind,side=1,*,target_high=102.8):
  # Context high/low established before first internal pivot. Two true equal highs
  # remain untouched by later internal reversal break.
  start=1798304400000- (32*STEP)
@@ -26,8 +26,8 @@ def fixture_outer(kind,side=1):
  (101,101.8,100.5,101.0),(101,102.1,100.5,101.4),(101.5,103,100.5,102.0),
  (102,104,100.7,102.6),(102.5,103,100.0,101.4),(101.4,102.0,99.0,100.0),
  (100,101.5,98.5,99.7),(99.7,101.6,98.9,100.7),(100.7,102.0,99.0,101.7),
- (101.7,102.8,99.1,102.0),(102,102.3,99.2,101.9),(101.9,102.5,99.3,102.0),
- (102,102.8,99.4,102.1),(102.1,102.4,99.5,101.0),(101,102.2,99.6,100.8),
+ (101.7,target_high,99.1,102.0),(102,102.3,99.2,101.9),(101.9,102.5,99.3,102.0),
+ (102,target_high,99.4,102.1),(102.1,102.4,99.5,101.0),(101,102.2,99.6,100.8),
  (100.8,101.9,99.9,100.5),(100.5,101.0,100.0,100.1),
  # internal pattern L1/ H1 / L2
  (100.1,100.3,99.8 if kind=='breaker' else 99.5,99.9),
@@ -150,12 +150,12 @@ class TestBlockPrepatternNative(unittest.TestCase):
         import alfa_alt_trend_pilot as trend
         from alfa_alt_trend_research import market_frame,trend_verdict
         import mexc_pending_priority as pending
-        for kind,route in (('breaker','ICT_BREAKER_BLOCK'),('mitigation','ICT_MITIGATION_BLOCK')):
+        for kind,route,target_high in (('breaker','ICT_BREAKER_BLOCK',102.8),('mitigation','ICT_MITIGATION_BLOCK',102.8),('mitigation','ICT_MITIGATION_BLOCK',103.4)):
             for side in (1,-1):
-                with self.subTest(route=route,side=side):
+                with self.subTest(route=route,side=side,target_high=target_high):
                     fx=Phase2Finalists(methodName='runTest');fx.setUp()
                     try:
-                        q,series,now=fixture_outer(kind,side)
+                        q,series,now=fixture_outer(kind,side,target_high=target_high)
                         zones=smc.structure_map(series,now,q['tick'],symbol=q['symbol'])
                         fx.now=fx.fx.now=fx.fx.fx.NOW=now
                         fx.fx.fx.book['_v168_asof']=now
@@ -180,6 +180,10 @@ class TestBlockPrepatternNative(unittest.TestCase):
                                 c=engine.prepare(sc,base,raw,[],[],{},now,*series[:4],
                                     sc.instrument_spec(q['symbol']),clean_primary=True)
                                 self.assertIsNotNone(c)
+                                if target_high>102.8:
+                                    self.assertGreater(raw['rr'],4.)
+                                    self.assertEqual(raw['target_kind'],'V168_CONFIRMED_SWING')
+                                    self.assertFalse(any(x['tp']==c['tp'] and x.get('target_kind')==c['target_kind'] for x in engine.potential_targets(c,series,now,zones)))
                                 rows=engine.potential_targets(c,series,now,zones,clean_primary=True,high_freq=True)
                                 self.assertEqual(len(rows),1)
                                 c=dna.tag(rows[0])
@@ -235,6 +239,7 @@ class TestBlockPrepatternNative(unittest.TestCase):
                                 self.assertGreaterEqual(a['sizing']['v168_net_tp_usd'],10)
                                 self.assertLessEqual(a['sizing']['portfolio_reserved_risk_usd'],8.25)
                                 self.assertLessEqual(a['sizing']['v168_leverage'],10)
+                                self.assertLessEqual(a['sizing']['v168_net_rr_usd'],5.)
                                 self.assertEqual(a[hf.KEY]['target']['block_range'],raw[hf.KEY]['target']['block_range'])
                                 self.assertTrue(engine._valid_primary_leverage_record(a,a['sizing']))
                             self.assertTrue(engine._valid_primary_leverage_record(a,a['sizing']))
