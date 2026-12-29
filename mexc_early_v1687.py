@@ -54,6 +54,13 @@ def market_break_retest_enabled():
     return os.getenv('ALFA_MARKET_BREAK_RETEST_ENABLED','false').strip().lower() in ('1','true','yes')
 
 
+def clean_break_retest_dedup_enabled():
+    """Default OFF; the already-authorized ordinary HF clean cycle alone can opt in."""
+    if os.getenv('ALFA_CLEAN_BREAK_RETEST_DEDUP_ENABLED')!='true':return False
+    import alfa_high_freq_paper as hf
+    return hf.active()
+
+
 def is_break_retest_candidate(c):
     """Recognise the actual model receipt on the unchanged native BOS route."""
     try:
@@ -149,8 +156,14 @@ def break_retest_market(sc,base,consumed,now,*,m,f,fifteen,hour,spec,existing):
                 # Same native policy/route health; the model ID is separate
                 # from native BOS route. Preserve original candidates and
                 # original event arbitration, suppress identical raw geometry.
+                # Plain raw BOS/IGNITION are not an admitted clean-route
+                # receipt. Only a verified model duplicate can suppress this
+                # exact retest in the explicitly opted-in HF clean scope.
+                # OFF keeps the original detector arbitration, including Shadow.
+                clean_dedup=clean_break_retest_dedup_enabled()
                 if any(x.get('signal_event_key')==event and x.get('order_type')=='MARKET' and
                        x.get('status')=='READY' and not x.get('rejection_codes') and
+                       (not clean_dedup or is_break_retest_candidate(x)) and
                        all(x.get(k)==c[k] for k in ('entry','stop','tp')) for x in existing):
                     reason='SAME_EVENT_MARKET_INTENT';continue
                 return [c],'READY'

@@ -23,9 +23,9 @@ def fixture(side=1):
               quote_valid=True,analysis_fresh=True,trend_tick_valid=True,contract_spec={'fixture':True},quote_ts=now)
     return base,m,f,m15,h,now
 
-def same_geometry_fixture(side=1):
+def same_geometry_fixture(side=1,*,ignition=False):
     """Closed M1/M5/M15/H1 agree exactly; deterministic synthetic source."""
-    step=900000; n=96; flat=8; width=2.13; f=[]
+    step=900000; n=96; flat=8; width=2.10 if ignition else 2.13; f=[]
     for i in range(n):
         mid=60+i*(39.8/(n-flat-1)) if i<n-flat else 99.8
         for j in range(3):
@@ -34,6 +34,8 @@ def same_geometry_fixture(side=1):
     f[-1]=b(T-300000,99.85,100.55,99.8,100.3,200.)
     m=[b(x.ts+j*60000,x.open if j==0 else x.close,x.high,x.low,x.close,x.volume/5)
        for x in f for j in range(5)]
+    if ignition:
+        m[-5:]=[b(T-300000+j*60000,99.85 if j==0 else 99.9,100.05,99.8,99.9,40.) for j in range(4)]+[b(T-60000,99.9,100.55,99.9,100.3,40.)]
     m += [b(T,100.25,100.30,99.99,100.05),b(T+60000,100.05,100.35,100.,100.25)]
     def aggregate(rows,base_step,target_step):
         groups={}
@@ -95,9 +97,9 @@ class MarketBreakRetest(unittest.TestCase):
         import alfa_clean_profile as clean
         import alfa_high_freq_paper as hf
         flag='ALFA_CLEAN_BREAK_RETEST_DEDUP_ENABLED'
-        for side in (1,-1):
-            with self.subTest(side=side):
-                base,m,f,m15,h,_,now=same_geometry_fixture(side)
+        for side,ignition in ((side,ignition) for side in (1,-1) for ignition in (False,True)):
+            with self.subTest(side=side,ignition=ignition):
+                base,m,f,m15,h,_,now=same_geometry_fixture(side,ignition=ignition)
                 spec=sc.instrument_spec(base['symbol'])
                 kw=dict(m1=m,m5=f,m15=m15,h1=h,spec=spec,market_break_retest=True)
                 direct,dwhy=early.break_retest_market(sc,base,{},now,m=m,f=f,fifteen=m15,hour=h,spec=spec,existing=[])
@@ -109,6 +111,7 @@ class MarketBreakRetest(unittest.TestCase):
                     matches=[x for x in off if x['signal_event_key']==expected['signal_event_key'] and
                         x['order_type']=='MARKET' and all(x[k]==expected[k] for k in ('entry','stop','tp'))]
                     self.assertTrue(matches)
+                    self.assertIn(early.IGNITION if ignition else early.BOS,{x['setup'] for x in matches})
                     self.assertTrue(all(not early.is_break_retest_candidate(x) for x in matches))
                     self.assertTrue(all(clean.canonical_route(dict(x,v167_route=x['setup'],v178_context={'entry_model':early.BREAK_RETEST})) is None for x in matches))
                 with patch.dict(os.environ,{'HIGH_FREQ_PAPER':'true','ALFA_CLEAN_ECONOMICS_V2':'true',flag:'true'}),clean.cycle(True),hf.cycle(True):
