@@ -361,5 +361,65 @@ class MarketBreakRetest(unittest.TestCase):
                         self.assertEqual(admit(btc=btc,alpha=alpha)['status'],'V176_BTC_BEARISH_LONG_LAGGARD' if side==1 else 'V176_BTC_BULLISH_SHORT_LEADER')
                         with hf.cycle(False):
                             self.assertEqual(admit()['status'],off['status'])
+
+                        # Actual native Phase2 and persisted position, with the
+                        # ordinary protected coexistence/24h scope of the live runner.
+                        import atlas_intraday as pilot
+                        import mexc_supertrend_v166 as st
+                        import mexc_paired_entry_v178 as paired
+                        import mexc_signal_gate_v176 as gate
+                        import mexc_btc_impulse_v175 as pressure
+                        import alfa_alt_trend_pilot as trend
+                        from alfa_alt_trend_research import market_frame,trend_verdict
+                        for stale in (True,False):
+                            b=copy.deepcopy(book)
+                            scope=dict(book=b,issued={},coexistence=True,persistent_coexistence=True,
+                                       coexistence_admission=True,entry_24h=True,exclusive=False,
+                                       nominal_ms=now,two_phase=True,jit_deals_refresh=True,
+                                       radar=(base['symbol'],),passive_legacy_trend=True,passive_probation=True)
+                            token=pilot._SCOPE.set(scope)
+                            try:
+                                with patch.dict(os.environ,ALFA_PAPER_CAT_A_GUARDS='true',
+                                        ALFA_CAT_A_MIN_NET_RR='disabled',ALFA_CAT_A_RELATIVE_OPPOSED='false'):
+                                    pre=p.prepare(sc,base,raw[0],[],[],{},now,*series[:4],spec,clean_primary=True)
+                                    htf=st.context(series[2],series[3],now);local=early.local_context(series[1],series[2],series[3],now)
+                                    relative={'available':True,'label':'NEUTRAL'}
+                                    residual={'asof':now//900000*900000,'z30':.3*side,'z60':.5*side,'z240':.8*side,'turn':.1*side}
+                                    btc={'state':'NEUTRAL','side':0,'pressure':{'level':0,'pressure_side':0}}
+                                    pre['v178_context']=paired.context(htf,local,relative,residual,side,btc)
+                                    pre['v178_context']['entry_model']=early.BREAK_RETEST
+                                    pre['v178_origin']=paired.origin(pre)
+                                    native=dna.market_variant_reason(pre,series,now,clean_primary=True,high_freq=True)[0]
+                                    native=dna.tag(p.potential_targets(native,series,now,clean_primary=True,high_freq=True)[0])
+                                    mf=market_frame(series[2],now)
+                                    native['v178_context']['alt_trend_v1']=trend_verdict(mf,side,native['v178_context'],now)
+                                    native['v1685_features']=p.potential.features(native,series,now)
+                                    zz=p.size(native,b);self.assertIsNotNone(zz)
+                                    meta=dna.admission(native,zz,[],now,htf,local,btc_macro=btc,
+                                            rel_alpha=relative,btc_pressure=btc['pressure'],passive_probation=True)
+                                    self.assertTrue(meta['eligible'],meta['status'])
+                                    native['v167_expected']=meta;native['sizing']=zz;native['rank_score']=meta['v171_rank']
+                                    out,_=gate.filter_pool([native],{},b,now,defer_flow=True);self.assertEqual(out,[native])
+                                    out,_=pressure.filter_pool(out,btc,b,now);self.assertEqual(out,[native])
+                                    out,_,_=trend.filter_pool(out,{base['symbol']:mf},now,active=True);self.assertEqual(out,[native])
+                                    trend.annotate_pass(native,now)
+                                    self.assertTrue(pilot.phase_two_authorized(native,now,now+300))
+                                    cyc,calls=fx.cycle(native,authority=pilot.phase_two_authorized,
+                                            depth=fx.fx.payload(native,ts=now-10000) if stale else None)
+                                    selected,b,rejected=fx.fx.invoke(native,cyc,old={},clock=now+310,book=b)
+                                    self.assertEqual(len(calls),2)
+                                    if stale:
+                                        self.assertEqual(selected,[]);self.assertEqual(p.positions(b),[])
+                                        continue
+                                    self.assertEqual(len(selected),1,rejected)
+                                    active,=p.positions(b)
+                                    self.assertEqual(active['v167_expected']['v171_break_retest_nonpref_receipt'],meta['v171_break_retest_nonpref_receipt'])
+                                    self.assertTrue(p._valid_primary_leverage_record(active,active['sizing']))
+                                    witness=copy.deepcopy(active)
+                                    with patch.dict(os.environ,{flag:'false','HIGH_FREQ_PAPER':'false'}),hf.cycle(False):
+                                        self.assertTrue(p._valid_primary_leverage_record(active,active['sizing']))
+                                        self.assertEqual(active,witness)
+                            finally:
+                                pilot._SCOPE.reset(token)
             finally:
                 fx.doCleanups()
