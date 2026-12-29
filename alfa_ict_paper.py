@@ -1,0 +1,246 @@
+"""Owner-scoped ICT native PAPER bridge. Pure candle evidence, no IO.
+Only the protected HIGH_FREQ cycle may issue new geometry receipts.
+Historical validation replays the exact frozen model geometry, independently
+of current switches. No ICT receipt changes a prior position or order.
+"""
+from contextvars import ContextVar
+from decimal import Decimal, InvalidOperation
+import math
+import os
+import json
+
+ROUTE_FLAGS={
+    'ICT_BREAKER_BLOCK':'ALFA_ICT_BREAKER_ENABLED',
+    'ICT_MITIGATION_BLOCK':'ALFA_ICT_MITIGATION_ENABLED',
+    'ICT_REJECTION_BLOCK':'ALFA_ICT_REJECTION_ENABLED',
+    'ICT_FALSE_FLAG':'ALFA_ICT_FALSE_FLAG_ENABLED',
+}
+ENHANCER_FLAGS={x:'ALFA_ICT_'+x+'_ENABLED' for x in ('SMT','LIQUIDITY_VOID','PROPULSION','TRAPS')}
+ROUTES=tuple(ROUTE_FLAGS)
+VERSION='HIGH_FREQ_ICT_PAPER_V1'
+TAG='ict_tags'
+TF={'M5':300000,'M15':900000}
+FRAMES=('M1','M5','M15','H1','H4')
+_BTC=ContextVar('ict_native_btc',default=None)
+
+def enabled(route):
+    import alfa_high_freq_paper as hf
+    return hf.active() and route in ROUTE_FLAGS and os.getenv(ROUTE_FLAGS[route])=='true'
+
+def enhancer_flags():
+    import alfa_high_freq_paper as hf
+    return {k for k,v in ENHANCER_FLAGS.items() if hf.active() and os.getenv(v)=='true'}
+
+def remember_btc(bars,now):
+    if 'SMT' in enhancer_flags():
+        _BTC.set((now,tuple(bars)))
+
+def frame_map(series):
+    return dict(zip(FRAMES,series)) if isinstance(series,(tuple,list)) else series
+
+def _number(x):
+    if type(x) not in (int,float) or not math.isfinite(x) or x<=0:raise ValueError('number')
+    return Decimal(str(x))
+
+def _json_safe(x,depth=0):
+    # Finite, bounded JSON witness; no raw series, arbitrary objects or NaNs.
+    if depth>7:raise ValueError('nested evidence')
+    if x is None or type(x) is bool:return x
+    if type(x) in (int,float):
+        if not math.isfinite(x):raise ValueError('nonfinite evidence')
+        return x
+    if type(x) is str and len(x)<=128:return x
+    if type(x) is dict and len(x)<=32 and all(type(k) is str and len(k)<=64 for k in x):
+        return {k:_json_safe(v,depth+1) for k,v in x.items()}
+    if isinstance(x,(list,tuple)) and len(x)<=32:return [_json_safe(v,depth+1) for v in x]
+    raise ValueError('unsupported evidence')
+
+def _target_ok(proof,c,now):
+    # Target is the model's independently witnessed raw price, rounded toward
+    # entry, then front-run by one exchange tick. No copied ALT proof.
+    from mexc_geometry import directional_round
+    import alfa_high_freq_paper as hf
+    try:
+        if type(proof['front_run_ticks']) is not int or proof['front_run_ticks']!=1 or type(proof['known']) is not int or not 0<proof['known']<=now:return False
+        s=c['side'];t=_number(c['tick']);raw=_number(proof['unoffset_level'])
+        src=proof['source'];rng=proof['range'];e=_number(c['entry'])
+        if (src.get('known')!=proof['known'] or src.get('tf') not in FRAMES[1:] or
+                type(rng['known']) is not int or not 0<rng['known']<=rng['frozen_at']<=now):return False
+        lo,hi=_number(rng['low']),_number(rng['high'])
+        mid=(lo+hi)/2
+        if not lo<=e<=hi or not lo<=raw<=hi or _number(rng['midpoint'])!=mid or s*(mid-e)<=0:return False
+        kind=src['kind']
+        if kind==('EQUAL_HIGH' if s==1 else 'EQUAL_LOW'):
+            levels=list(map(_number,src['levels']))
+            if len(levels)!=2 or abs(levels[0]-levels[1])>2*t or raw!=(min(levels) if s==1 else max(levels)):return False
+        elif kind in ('FVG','VOID'):
+            zl,zh=_number(src['low']),_number(src['high'])
+            if zl>=zh or raw!=(zl if s==1 else zh):return False
+        elif kind=='PRIOR_CANDLE_BODY_LIQUIDITY':
+            edges=list(map(_number,(src['open'],src['close'])))
+            if raw!=(max(edges) if s==1 else min(edges)):return False
+        else:return False
+        offset=Decimal(str(directional_round(float(raw),float(t),-s)))-s*t
+        return (offset==_number(c['tp'])==_number(proof['tp']) and lo<=offset<=hi and s*(offset-mid)>0 and
+                proof['target_kind']==c.get('target_kind') and
+                c['target_kind'] in ('V1684_CONFIRMED_ZONE','V168_CONFIRMED_SWING','CONFIRMED_LIQUIDITY') and
+                hf.target_ok(c,c['tp']))
+    except (KeyError,TypeError,ValueError,InvalidOperation,OverflowError):return False
+
+def geometry_ok(c):
+    import alfa_high_freq_paper as hf
+    from mexc_geometry import directional_round
+    try:
+        m=c[hf.KEY]
+        if type(m) is not dict or set(m)!={'version','route','anchor_tf','anchor','anchor_known','anchor_source','buffer','original_invalidation','decision_ms','symbol','side','entry','stop','order_type','signal_id','signal_event_key','signal_known_ts','tp','target_kind','target','evidence'}:return False
+        if m['version']!=VERSION or m['route'] not in ROUTES or m['anchor_tf'] not in TF:return False
+        if any(m[k]!=c.get(k) for k in ('symbol','side','entry','stop','order_type','signal_id','signal_event_key','signal_known_ts','tp','target_kind')):return False
+        if c.get('setup')!=m['route'] or c.get('v167_route')!=m['route']:return False
+        if not all(type(m[k]) is int and m[k]>0 for k in ('anchor_known','signal_known_ts','decision_ms')) or not m['anchor_known']<=m['signal_known_ts']<=m['decision_ms']:return False
+        s=c['side'];e,sl,t,anchor,b,original=map(_number,(c['entry'],c['stop'],c['tick'],m['anchor'],m['buffer'],m['original_invalidation']))
+        if type(s) is not int or s not in (-1,1) or c['order_type'] not in ('MARKET','LIMIT'):return False
+        if not (Decimal('.006')*e<=s*(e-sl)<=Decimal('.03')*e and b>=2*t):return False
+        src=m['anchor_source']
+        if (type(src) is not dict or set(src)!={'center_ms','step','low','high'} or src['step']!=TF[m['anchor_tf']]
+                or type(src['center_ms']) is not int or not 0<src['center_ms']+src['step']<=m['anchor_known']
+                or _number(src['low'])>_number(src['high']) or anchor!=_number(src['low' if s==1 else 'high']) or original!=anchor):return False
+        if directional_round(float(anchor)-s*float(b),float(t),-s)!=c['stop']:return False
+        if s*(original-sl)+t*Decimal('0.000001')<b:return False
+        if _json_safe(m['target'])!=m['target'] or _json_safe(m['evidence'])!=m['evidence']:return False
+        return m['target'].get('target_authority')=='ICT_NATIVE_DETECTOR_SOURCE_V1' and _target_ok(m['target'],c,m['decision_ms'])
+    except (KeyError,TypeError,ValueError,InvalidOperation,OverflowError):return False
+
+def canonical(c):
+    import alfa_high_freq_paper as hf
+    m=c.get(hf.KEY)
+    return m['route'] if type(m) is dict and m.get('version')==VERSION and geometry_ok(c) else None
+
+def registered(c):
+    import alfa_high_freq_paper as hf
+    route=canonical(c)
+    return bool(route and enabled(route) and hf.registered(c))
+
+def annotate(c,series,now):
+    flags=enhancer_flags()
+    if not flags:return
+    tags={}
+    try:
+        from alfa_ict_market_context import evaluate
+        btc=_BTC.get()
+        evidence=evaluate(frame_map(series),{'M15':btc[1]} if btc and btc[0]==now else {},c['side'],c,c['tick'],now,flags)
+        for k,f in (('smt','SMT'),('liquidity_void','LIQUIDITY_VOID')):
+            if f in flags:tags[k]=_json_safe(evidence[k])
+    except Exception:
+        pass
+    try:
+        from alfa_ict_risk_targets import assess
+        evidence=assess(c,frame_map(series),now,working_ob=c.get('v1686_zone'))
+        for k,f in (('propulsion','PROPULSION'),('traps','TRAPS')):
+            if f in flags:tags[k]=_json_safe(evidence[k])
+    except Exception:
+        pass
+    for k,f in (('smt','SMT'),('liquidity_void','LIQUIDITY_VOID'),('propulsion','PROPULSION'),('traps','TRAPS')):
+        if f in flags and k not in tags:tags[k]={'status':'UNKNOWN'}
+    old=c.get(TAG,{})
+    c[TAG]={**old,**tags}
+
+def bonus(c):
+    # Two independent directional cues; max shift 0.05 rank points. No
+    # bonus for UNKNOWN or falsely labelled Propulsion/Trap advisory tags.
+    flags=enhancer_flags()
+    out=0.
+    for k,f in (('smt','SMT'),('liquidity_void','LIQUIDITY_VOID')):
+        if f not in flags:continue
+        tag=(c.get(TAG) or {}).get(k,{})
+        value=tag.get('rank_delta')
+        if tag.get('status')=='OBSERVED' and type(value) in (int,float) and math.isfinite(value):
+            out+=max(-.025,min(.025,value))
+    return out
+
+def _build(base,series,now,zones,proposal):
+    import alfa_high_freq_paper as hf
+    from mexc_geometry import directional_round
+    from mexc_direction import signal_event_key, scale, contiguous
+    from mexc_potential_v1684 import complete, zones as native_zones
+    from mexc_opportunity import rates, cost_r
+    from alfa_ict_risk_targets import select_target
+    route=proposal['route'];s=proposal['side'];order=proposal['order_type'];tf=proposal['anchor_tf']
+    if not enabled(route) or type(s) is not int or s not in (-1,1) or order not in ('MARKET','LIMIT') or tf not in TF:return None
+    sym=base['symbol'];tick=float(base['tick']);bid,ask=base['bid'],base['ask'];q=ask if s==1 else bid
+    e=directional_round(float(proposal['entry']),tick,s if order=='MARKET' else -s)
+    if order=='MARKET' and e!=directional_round(q,tick,s):return None
+    known=proposal['known_ms'];anchor_known=proposal['anchor_known_ms']
+    if not all(type(v) is int and v>0 for v in (known,anchor_known)) or not anchor_known<=known<=now:return None
+    # User-authorized model invalidation, not the generic M15 fractal path.
+    anchor=float(proposal['anchor_price']);original=float(proposal['invalidation'])
+    f=complete(series[FRAMES.index(tf)],TF[tf],now)
+    if not contiguous(f,TF[tf],15) or now-f[-1].ts-TF[tf]>=TF[tf]:return None
+    proposal_tags=_json_safe(proposal.get('ict_tags') or {})
+    center=(proposal_tags.get('second') or {}).get('center_ms') if route=='ICT_BREAKER_BLOCK' else anchor_known-TF[tf]
+    matched=[x for x in f if x.ts==center]
+    if len(matched)!=1 or (matched[0].low if s==1 else matched[0].high)!=anchor or original!=anchor:return None
+    suffix=[x for x in f if x.ts>=center]
+    if not contiguous(suffix,TF[tf],len(suffix)):return None
+    anchor_source=dict(center_ms=center,step=TF[tf],low=matched[0].low,high=matched[0].high)
+    a=scale(f)
+    if not a or not math.isfinite(a):return None
+    b=max(2*tick,.1*a)
+    stop=directional_round(anchor-s*b,tick,-s);d=s*(e-stop)
+    if d<=0 or not .006<=d/e<=.03 or s*(original-stop)+tick*1e-6<b or ask-bid>.2*d:return None
+    fees=rates(sym,order)
+    ident=f'{sym}:{s}:{route}:{anchor_known}:{known}:{order}:{e}'
+    event=signal_event_key(sym,s,known)
+    c={**base,**fees,'symbol':sym,'side':s,'entry':e,'stop':stop,'risk':d,'tick':tick,'order_type':order,
+       'fee_rate':(fees['entry_fee_rate']+fees['exit_fee_rate'])/2,'slippage_rate':(fees['entry_slip_rate']+fees['exit_slip_rate'])/2,
+       'spread_cost_rate':.0004+(ask-bid)/(2*e),'status':'READY','side_ua':'LONG' if s==1 else 'SHORT',
+       'status_ua':route,'reason_ua':route,'setup_ua':route,'setup':route,'v167_route':route,'ict_model':route,
+       'family':'LIQUIDITY_SWEEP' if route in ('ICT_REJECTION_BLOCK','ICT_FALSE_FLAG') else 'BREAKOUT_RETEST',
+       'regime':'TRANSITION','research_variant':None,'signal_id':ident,'signal_event_key':event,'signal_known_ts':known,
+       'trigger_tf':proposal.get('trigger_tf',tf),'trigger_ts':known-TF.get(proposal.get('trigger_tf',tf),TF[tf]),
+       'valid':True,'rejection_codes':[],'structural_stop':original,'reference':q,'retest_level':e,'alpha_limit_strict':True,
+       'limit_ttl_min':hf.TTL_MIN,'maker_pullback':order=='LIMIT','trail_atr_m5':scale(series[1]),
+       'risk_multiplier':1.,'score':82,'v1684_deferred_target':True}
+    if order=='LIMIT' and not hf.resting(c):return None
+    t=select_target(c,frame_map(series),now,zones=zones,**({'body_hint':proposal_tags} if route in ('ICT_REJECTION_BLOCK','ICT_FALSE_FLAG') else {}))
+    if not isinstance(t,dict):return None
+    # Model source proof shape normalized by the pure selector. Preserve
+    # exact observed origin and one-tick offset, reject UNKNOWN.
+    proof=_json_safe(t)
+    c.update(tp=proof['tp'],target_kind=proof['target_kind'])
+    if not _target_ok(proof,c,now):return None
+    # Do not leap over a nearer meaningful native barrier for PD or money.
+    source=float(proof['unoffset_level'])
+    nearest=native_zones(c,series,now,zones,high_freq=True,_observe=False)
+    if any(s*(directional_round(e+s*z['distance'],tick,-s)-source)<-tick*.5 for z in nearest):return None
+    proof['target_authority']='ICT_NATIVE_DETECTOR_SOURCE_V1'
+    rr=s*(c['tp']-e)/d
+    c.update(rr=rr,net_rr=rr-cost_r(c,c['tp'],partial=False),net_rr_estimate=rr-cost_r(c,c['tp'],partial=False))
+    c[hf.KEY]=dict(version=VERSION,route=route,anchor_tf=tf,anchor=anchor,anchor_known=anchor_known,anchor_source=anchor_source,buffer=b,
+        original_invalidation=original,decision_ms=now,symbol=sym,side=s,entry=e,stop=stop,order_type=order,
+        signal_id=ident,signal_event_key=event,signal_known_ts=known,tp=c['tp'],target_kind=c['target_kind'],
+        target=proof,evidence=proposal_tags)
+    c[TAG]={'entry':proposal_tags,'target':proof}
+    if not geometry_ok(c):return None
+    hf._SCOPE.get().add(hf._key(c[hf.KEY]))
+    annotate(c,series,now)
+    return c
+
+def nominate(base,series,now,zones):
+    if not any(enabled(r) for r in ROUTES):return []
+    out=[];seen=set()
+    from alfa_ict_block_entries import detect as blocks
+    from alfa_ict_reversal_routes import detect as reversals
+    for detector,rs in ((blocks,ROUTES[:2]),(reversals,ROUTES[2:])):
+        if not any(enabled(r) for r in rs):continue
+        for side in (1,-1):
+            try:
+                candidates=detector(frame_map(series),side,base,float(base['tick']),now)
+                for proposal in candidates[:8]:
+                    if proposal.get('route') not in rs or proposal.get('side')!=side:continue
+                    c=_build(base,series,now,zones,proposal)
+                    if c is not None and c['signal_id'] not in seen:
+                        seen.add(c['signal_id']);out.append(c)
+            except Exception:
+                # Module or source error may suppress only its own novel route.
+                continue
+    return out
