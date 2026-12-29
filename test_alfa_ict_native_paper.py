@@ -59,6 +59,92 @@ def candidate(fx,route,side):
         known_ms=known,ict_tags=tags)
     return base,series,prop
 
+# Real coherent provider-free M1→M5→M15 model fixture.
+from dataclasses import replace
+import mexc_multi_scanner as sc
+from test_alfa_ict_block_entries import bars, STEP
+def block_fixture(kind,side=1):
+ xs=bars(kind)
+ vals={
+  8:(100.4,101.2,99.5 if kind=='breaker' else 99.0,99.8),
+  13:(103.5,103.7,102.0,102.2),
+  14:(102.1,102.5,100.7,100.8),
+  15:(100.0,100.4,99.8,100.3),
+  16:(100.1,101.0,99.0 if kind=='breaker' else 99.1,99.6),
+  17:(100.1,102,99.55,101.7),
+  18:(101.7,103.5,100.1,103.2),
+  19:(103.2,104.6,102.9,104.2),
+ }
+ xs=[replace(x,**dict(zip(('open','high','low','close'),vals[i]))) if i in vals else x for i,x in enumerate(xs)]
+ m5=[]
+ for b in xs:
+  for i in range(3):m5.append(sc.Bar(b.ts+i*300000,b.open,b.high,b.low,b.close,1000.))
+ t=xs[-1].ts+STEP
+ post=[
+ (104.2,104.2,102.8,103.0),(103.0,103.3,102.7,103.0),(103.0,103.4,102.9,103.1),
+ (103.1,103.8,103.0,103.2),(103.2,103.3,102.4,102.7),(102.7,103.4,102.6,103.1),
+ (103.1,103.8,103.0,103.2),(102.95,103.4,101.9,102.0),(101.95,103.05,100.6,101.0)]
+ for i,v in enumerate(post):m5.append(sc.Bar(t+i*300000,*v,1000.))
+ m1=[sc.Bar(b.ts+i*60000,b.open,b.high,b.low,b.close,200.) for b in m5 for i in range(5)]
+ def aggregate(rows,step):
+  groups={}
+  for b in rows:groups.setdefault(b.ts//step*step,[]).append(b)
+  return [sc.Bar(k,v[0].open,max(b.high for b in v),min(b.low for b in v),v[-1].close,sum(b.volume for b in v)) for k,v in groups.items() if len(v)==step//300000 and v[0].ts==k]
+ m15=aggregate(m5,STEP);h=aggregate(m5,3600000);h4=aggregate(m5,14400000);now=t+len(post)*300000
+ if side==-1:
+  def flip(seq):return [sc.Bar(b.ts,*[round(x,8) for x in (200-b.open,200-b.low,200-b.high,200-b.close)],b.volume) for b in seq]
+  m1,m5,m15,h,h4=map(flip,(m1,m5,m15,h,h4))
+ base=dict(symbol='SUI_USDT',tick=.025,bid=100.975 if side==1 else 99.0,ask=101.0 if side==1 else 99.025,quote_valid=True,quote_ts=now)
+ return base,(m1,m5,m15,h,h4),now
+
+
+from dataclasses import replace
+import mexc_multi_scanner as sc
+from test_alfa_ict_block_entries import bars, STEP
+# Independent coherent synthetic bars, actual native FVG source and
+# 5-minute retracement. This MUST fail the final native target identity
+# because the original proximal TP is crossed in closed M1 after known.
+def fixture_fvg(kind,side=1):
+ xs=bars(kind)
+ vals={
+  8:(100.4,101.2,99.5 if kind=='breaker' else 99.0,99.8),
+  13:(103.5,103.7,102.0,102.2),
+  14:(102.1,102.5,100.7,100.8),
+  15:(100.0,100.4,99.8,100.3),
+  16:(100.1,101.0,99.0 if kind=='breaker' else 99.1,99.6),
+  17:(100.1,102,99.55,101.7),
+  18:(101.7,103.5,100.1,103.2),
+  19:(103.2,104.6,102.9,104.2),
+ }
+ # ensure older zone remains live: actual opposing M15 FVG full wicks
+ xs=[replace(x,**dict(zip(('open','high','low','close'),vals[i]))) if i in vals else x for i,x in enumerate(xs)]
+ # one actual M15 gap after fifteen flat warmup bars near107. FVG lower edge103.5, distal105.
+ warm=[]
+ for i in range(16):
+  warm.append(sc.Bar(xs[0].ts-(19-i)*STEP,107,107.5,106.5,107,1000.))
+ warm += [sc.Bar(xs[0].ts-3*STEP,106,106.5,105,105.8,1000.),
+          sc.Bar(xs[0].ts-2*STEP,105.8,106,103.4,103.6,1000.),
+          sc.Bar(xs[0].ts-STEP,103.4,103.5,102.7,103.1,1000.)]
+ # previous old fixture initial high104 and descending, FVG distal105 unaffected.
+ m5=[]
+ for b in warm+xs:
+  for i in range(3):m5.append(sc.Bar(b.ts+i*300000,b.open,b.high,b.low,b.close,1000.))
+ t=xs[-1].ts+STEP
+ post=[(104.2,104.2,100.6,101.0)] # equal after-break one complete 5m, price returned but no zone touch
+ for i,v in enumerate(post):m5.append(sc.Bar(t+i*300000,*v,1000.))
+ m1=[sc.Bar(b.ts+i*60000,b.open,b.high,b.low,b.close,200.) for b in m5 for i in range(5)]
+ def aggregate(rows,step):
+  groups={}
+  for b in rows:groups.setdefault(b.ts//step*step,[]).append(b)
+  return [sc.Bar(k,v[0].open,max(b.high for b in v),min(b.low for b in v),v[-1].close,sum(b.volume for b in v)) for k,v in groups.items() if len(v)==step//300000 and v[0].ts==k]
+ m15=aggregate(m5,STEP);h=aggregate(m5,3600000);h4=aggregate(m5,14400000);now=t+len(post)*300000
+ if side==-1:
+  def flip(seq):return [sc.Bar(b.ts,*[round(x,8) for x in (200-b.open,200-b.low,200-b.high,200-b.close)],b.volume) for b in seq]
+  m1,m5,m15,h,h4=map(flip,(m1,m5,m15,h,h4))
+ base=dict(symbol='SUI_USDT',tick=.025,bid=100.975 if side==1 else 99.0,ask=101.0 if side==1 else 99.025,quote_valid=True,quote_ts=now)
+ return base,(m1,m5,m15,h,h4),now
+
+
 class NativeICT(unittest.TestCase):
     def setUp(self):
         self.fx=Phase2Finalists(methodName='runTest');self.fx.setUp();self.addCleanup(self.fx.doCleanups)
@@ -113,6 +199,46 @@ class NativeICT(unittest.TestCase):
                         record=cancel.cancel_record(a,NOW+120000,'LIMIT_EXPIRED')
                         self.assertEqual(record['route_name'],route);self.assertEqual(record['ict_tags'],a['ict_tags'])
                     finally:pilot._SCOPE.reset(tok)
+
+    def test_real_block_detector_native_nomination_but_age_rejected(self):
+        # Actual pure detector + source map + host, not a hand-authored
+        # proposal. The newly confirmed target appears 45m after the break;
+        # it MUST NOT receive a fresh timestamp or bypass 10m native age.
+        import mexc_smc_v1686 as smc
+        from mexc_direction import trigger_age_limit
+        for route,kind in ((ict.ROUTES[0],'breaker'),(ict.ROUTES[1],'mitigation')):
+            for side in (1,-1):
+                with self.subTest(route=route,side=side),patch.dict(os.environ,{**FLAGS,**dict.fromkeys(ict.ROUTE_FLAGS.values(),'false'),ict.ROUTE_FLAGS[route]:'true'}),clean.cycle(True),hf.cycle(True):
+                    base,series,now=block_fixture(kind,side)
+                    zone=smc.structure_map(series,now,base['tick'],symbol=base['symbol'])
+                    raw=ict.nominate(base,series,now,zone)
+                    self.assertTrue(raw)
+                    self.assertTrue(all(ict.registered(c) and c['v167_route']==route for c in raw))
+                    for c in raw:
+                        self.assertGreaterEqual(now-c['signal_known_ts'],trigger_age_limit(c['trigger_tf']))
+                        self.assertIsNone(p.prepare(sc,base,c,[],[],{},now,*series[:4],sc.instrument_spec(base['symbol']),clean_primary=True))
+
+    def test_real_block_preconfirmed_fvg_crossed_after_trigger_cannot_donate_target(self):
+        import mexc_smc_v1686 as smc
+        from mexc_direction import trigger_age_limit
+        from mexc_potential_v1684 import levels
+        for route,kind in ((ict.ROUTES[0],'breaker'),(ict.ROUTES[1],'mitigation')):
+            for side in (1,-1):
+                with self.subTest(route=route,side=side),patch.dict(os.environ,{**FLAGS,**dict.fromkeys(ict.ROUTE_FLAGS.values(),'false'),ict.ROUTE_FLAGS[route]:'true'}),clean.cycle(True),hf.cycle(True):
+                    base,series,now=fixture_fvg(kind,side)
+                    z=smc.structure_map(series,now,base['tick'],symbol=base['symbol'])
+                    raw=ict.nominate(base,series,now,z)
+                    self.assertTrue(raw)
+                    for c in raw:
+                        self.assertLess(now-c['signal_known_ts'],trigger_age_limit(c['trigger_tf']))
+                        self.assertEqual(c['tp'],103.475 if side==1 else 96.525)
+                        self.assertEqual(c[hf.KEY]['target']['source']['kind'],'FVG')
+                        rows=levels(c,series,now,z,clean_primary=True,high_freq=True)
+                        self.assertTrue(rows)
+                        self.assertNotEqual(rows[0]['tp'],c['tp'])
+                        self.assertFalse(ict.registered(rows[0]))
+                        native=p.potential_targets(c,series,now,z,clean_primary=True,high_freq=True)
+                        self.assertFalse(any(ict.registered(x) and x.get('primary_target_origin')=='NATIVE_DETECTOR' for x in native))
 
     def test_flags_independent_nearer_barrier_and_unregistered(self):
         base,series,prop=candidate(self.fx,ict.ROUTES[0],1)

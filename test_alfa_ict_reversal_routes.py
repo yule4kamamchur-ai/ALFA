@@ -40,19 +40,19 @@ def proposal(rows,side=1,q=99.9,tf='M5',step=STEP,now=None,m1=(),quote_ts=None,q
 
 
 def rejections():
-    return bars([(100.9,101.6,100.2,101.5),
-                 (100.5,100.8,100.0,100.3),
-                 (100.3,100.5,99.3,99.4),
+    return bars([(101.5,101.6,100.2,100.9),
+                 (100.3,100.8,100.0,100.5),
+                 (99.4,100.5,99.3,100.3),
                  (99.5,100.1,99.45,99.7),
-                 (99.7,100.0,99.5,99.55),
+                 (99.55,100.0,99.5,99.5),
                  (99.55,100.0,99.5,99.6),
                  (99.6,99.9,98.8,99.8)])
 
 
 def flags():
-    return bars([(102.0,102.1,101.4,101.5),
-                 (101.5,101.6,100.8,100.9),
-                 (100.9,101.0,100.1,100.2),
+    return bars([(102.8,102.9,102.1,102.3),
+                 (102.3,102.4,101.7,101.8),
+                 (101.8,101.9,100.1,100.2),
                  (100.2,100.55,100.0,100.4),
                  (100.4,100.60,100.12,100.15),
                  (100.15,100.5,100.10,100.3),
@@ -76,6 +76,23 @@ class TestRejection(unittest.TestCase):
                 self.assertEqual(p['known_ms'],rejections()[-1].ts+STEP)
                 self.assertEqual(p['anchor_known_ms'],p['known_ms'])
                 self.assertTrue(p['ict_tags']['target_ahead_quote'])
+
+    def test_body_target_requires_opposite_polarity_and_nearest_failure_is_final(self):
+        for side in (-1,1):
+            rows=rejections()
+            # Reverse polarity of the sole valid target source: no proof.
+            b=rows[0]; bad=[Bar(b.ts,b.close,b.high,b.low,b.open)]+rows[1:]
+            self.assertEqual(proposal(bad,side),[])
+            # A nearer opposite body above entry but behind current quote
+            # cannot be skipped for the old farther target.
+            b=rows[3]; nearer=rows[:3]+[Bar(b.ts,99.7,100.1,99.45,99.5)]+rows[4:]
+            self.assertEqual(proposal(nearer,side),[])
+            # A nearer target ahead of quote but consumed by a later wick
+            # also cannot be skipped for the farther body.
+            b=rows[2]; consumed=rows[:2]+[Bar(b.ts,100.3,100.5,99.3,99.4)]+rows[3:]
+            # Consume nearer selected price by a future-before-confirm candle.
+            b=consumed[3]; consumed=consumed[:3]+[Bar(b.ts,99.5,100.35,99.45,99.7)]+consumed[4:]
+            self.assertEqual(proposal(consumed,side),[])
 
     def test_no_sweep_or_long_wick(self):
         rows=rejections()

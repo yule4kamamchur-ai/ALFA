@@ -43,3 +43,8 @@ native cycle. BTC reference is a scoped in-memory pointer, not a new
 persisted raw data stream. Only compact witnesses/tags are persisted. 
 
 ICT does not invent an entry score or market regime: native causal regime if available, UNKNOWN otherwise, zero uncalibrated detector score. Source confirmation must precede the captured quote. ICT telemetry remains fail-isolated and does not confer admission authority; all admission tags use the real route including Adaptive.
+
+## Route qualification fixtures
+
+The generated Rejection/FalseFlag fixtures use actual M15 detector output, coherent M1/M5 aggregates, native SMC zones, prior opposite-polarity candle-body source, strict PD and exact one-tick target. The test suite also sends real generated candidates through native prepare, target, DNA, actual funded Phase2 and retained receipt validation. These are synthetic causal integration fixtures, not realized trades or profit evidence.
+Breaker/Mitigation remain OFF pending a valid full native candidate: one coherent source's EQ appears 45m after the original M15 break (native signal age is 10m), and a preconfirmed opposing FVG within the existing dealing range is crossed in post-signal closed M1 even when its distal edge remains intact. The native target identity may not be substituted. Both negative paths are retained as regression tests; no threshold or safety relaxation.
