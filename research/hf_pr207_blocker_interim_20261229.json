@@ -1,0 +1,1501 @@
+{
+  "status": "INTERIM_CHART_PROXY_ONLY_NO_PRODUCTION_GO",
+  "base": "b21469280e87d771608753b3581450ed3e55ee00",
+  "window": {
+    "start": "2026-12-29T11:41:00Z",
+    "actual_start": "2026-12-29T11:41:54.421Z",
+    "actual_end": "2026-12-29T18:11:54.856Z",
+    "last_commit_sha": "6f62c21115eb080abdce90f48b8a0a926e371a90",
+    "last_commit_time": "2026-12-29T18:11:59Z"
+  },
+  "manifest": [
+    {
+      "sha": "1dbbc44faf766fc7f7fa4c74295f0d52abc79ed0",
+      "updated_ts": 1798544514421
+    },
+    {
+      "sha": "39ab5719d4b3626b48107834bd3ba798c98ba744",
+      "updated_ts": 1798544626686
+    },
+    {
+      "sha": "0acbd40e27e64d0d797ac98afc25d8bc8ef1cdc2",
+      "updated_ts": 1798544784069
+    },
+    {
+      "sha": "502139e74323135e5855b35cd07b411f49e7cb7b",
+      "updated_ts": 1798544870629
+    },
+    {
+      "sha": "fd2242947db0a33a8126f5835fe2612d7f57d902",
+      "updated_ts": 1798544986302
+    },
+    {
+      "sha": "adf94cf333b4c21e0780ee18e359a4ac5c5bf038",
+      "updated_ts": 1798545110969
+    },
+    {
+      "sha": "e1d3af5f3c0eec342db7c0e10bef0f3d77471d87",
+      "updated_ts": 1798545228290
+    },
+    {
+      "sha": "6ba26af78abf1752129314147c1eb6d1a9f0ce14",
+      "updated_ts": 1798545368901
+    },
+    {
+      "sha": "cffd7c37f0ba6400d1a723ef8209a3331576039a",
+      "updated_ts": 1798545469494
+    },
+    {
+      "sha": "148e2bd38742018b0171db093329e627a2534c31",
+      "updated_ts": 1798545590121
+    },
+    {
+      "sha": "a4c5b6689d8bcc7bb46a196d9befb96b592038d0",
+      "updated_ts": 1798545707040
+    },
+    {
+      "sha": "09c62f33b73533c5bf870af05504125196272600",
+      "updated_ts": 1798545828670
+    },
+    {
+      "sha": "61c6115a7a66662b1e51194e1e4bb79ca39e6231",
+      "updated_ts": 1798545970765
+    },
+    {
+      "sha": "77f8adfaa114f2878b4e4c8a476f0180c3e334ca",
+      "updated_ts": 1798546071677
+    },
+    {
+      "sha": "a74a0aa496851cbe84e57d2d85535e9f79e6b56d",
+      "updated_ts": 1798546192476
+    },
+    {
+      "sha": "0b09a5f2a9ddea3bc672fd428fd0e4c72cc11c93",
+      "updated_ts": 1798546308713
+    },
+    {
+      "sha": "337da86c85cd6a2fb3e5b9388bc5db1b1980bc34",
+      "updated_ts": 1798546425364
+    },
+    {
+      "sha": "4fba72cd1f027af363af4dcdd83fc77e1499d20a",
+      "updated_ts": 1798546582553
+    },
+    {
+      "sha": "6824024a21934d6ff9371b4f54aa561dbe4912d2",
+      "updated_ts": 1798546676409
+    },
+    {
+      "sha": "582583ed39c87b7410afad6e68107d888cd0e11a",
+      "updated_ts": 1798546788020
+    },
+    {
+      "sha": "71803f516c0eda0fbb30688e0b0b6b2c00c8aaf2",
+      "updated_ts": 1798546907224
+    },
+    {
+      "sha": "6b3d1c89d3a3b831791711f9a5cb2db448873b56",
+      "updated_ts": 1798547027850
+    },
+    {
+      "sha": "d8f2807d5e7da45cdfe9dbf73d2c92ecf52b7893",
+      "updated_ts": 1798547167950
+    },
+    {
+      "sha": "fc7e6978675605b7bd4e39ad785d131d244ce172",
+      "updated_ts": 1798547270886
+    },
+    {
+      "sha": "2c6a31dee1aa624b48e6d1ccf6d17c6d8df50cd3",
+      "updated_ts": 1798547393057
+    },
+    {
+      "sha": "75a6af86a8e5f24511dfdd13bb1b5f1bcb102ece",
+      "updated_ts": 1798547510989
+    },
+    {
+      "sha": "0c874f7304625f4e295df1ca4169412afbe4685c",
+      "updated_ts": 1798547630674
+    },
+    {
+      "sha": "b0747756f6d95145186d00643fc98bc46b960836",
+      "updated_ts": 1798547769850
+    },
+    {
+      "sha": "13b21f4428bc4e6704637c0c513eb912b4753715",
+      "updated_ts": 1798547869827
+    },
+    {
+      "sha": "12107668951da10bb7db45c6bbfa7b88caa31ecf",
+      "updated_ts": 1798547991427
+    },
+    {
+      "sha": "fab068b73fb78b08e5fc42ba3a650f4e8a5cffd7",
+      "updated_ts": 1798548107757
+    },
+    {
+      "sha": "3bb1e328b4f9a54aba48780cc00dd3ec1f8781e9",
+      "updated_ts": 1798548230662
+    },
+    {
+      "sha": "c77758e3810c83646c2b11f985fb9d757eb2fcd7",
+      "updated_ts": 1798548380905
+    },
+    {
+      "sha": "8425bfb00b9082426fe94693c8eec8669f786a48",
+      "updated_ts": 1798548472121
+    },
+    {
+      "sha": "5fe8f2937f9b3d7b254f23655051e54ef0b5c6b4",
+      "updated_ts": 1798548588683
+    },
+    {
+      "sha": "23efe38a634201286141f32901a0d520e6b80edb",
+      "updated_ts": 1798548711987
+    },
+    {
+      "sha": "9f0e1653732bf596865dde77f1bd19f54790cb94",
+      "updated_ts": 1798548825135
+    },
+    {
+      "sha": "558561084eb0f1c6f59ab8afe6dfe55a6aee5193",
+      "updated_ts": 1798548969657
+    },
+    {
+      "sha": "7d54e1ba43f4607ead1beab04734b1562f05755f",
+      "updated_ts": 1798549071355
+    },
+    {
+      "sha": "4fe3006ce99859d01ccb2b54810e921fa4ec27b2",
+      "updated_ts": 1798549190196
+    },
+    {
+      "sha": "3d44f8712e8a4cb97787bd337835eb77a5e573b9",
+      "updated_ts": 1798549306243
+    },
+    {
+      "sha": "7f4967e0f7b35fa916dced3f232741940745d148",
+      "updated_ts": 1798549431551
+    },
+    {
+      "sha": "e8ee9147f4ef6693f8cafe7a41cf137df8d6cf71",
+      "updated_ts": 1798549571880
+    },
+    {
+      "sha": "6334f621244b69e3c2cbf4b474a6b97c26683f47",
+      "updated_ts": 1798549671859
+    },
+    {
+      "sha": "5b455cc59f316728e308962574460d8a4152b2de",
+      "updated_ts": 1798549791293
+    },
+    {
+      "sha": "06e77616d43a2e3a0248ff2c74ff13b317fe1fed",
+      "updated_ts": 1798549907884
+    },
+    {
+      "sha": "518ac4b09e4c3b7da2f66d85e69508952ddaf163",
+      "updated_ts": 1798550027343
+    },
+    {
+      "sha": "ea5dacc529fbae9af77dcf89b13470bb6d9541ea",
+      "updated_ts": 1798550183199
+    },
+    {
+      "sha": "02208f95dc09db01a15352723c2d0dd34a087605",
+      "updated_ts": 1798550268802
+    },
+    {
+      "sha": "e9fbefe9f00dbcf7db45a509eca10c233bea28a5",
+      "updated_ts": 1798550388505
+    },
+    {
+      "sha": "9682a9da44dcf58366f2f5183019afd0062f03c8",
+      "updated_ts": 1798550511324
+    },
+    {
+      "sha": "4b04039d509ba8e6f674030874e6acaefe22aef6",
+      "updated_ts": 1798550634561
+    },
+    {
+      "sha": "1de646b39673e0726c388e24d5218e6471da845d",
+      "updated_ts": 1798550763802
+    },
+    {
+      "sha": "116f4977b83ac0f22659acd3f895b42906af95f4",
+      "updated_ts": 1798550869063
+    },
+    {
+      "sha": "1d4e0b2adc785d38001af21c20f4aefe601b825c",
+      "updated_ts": 1798550989095
+    },
+    {
+      "sha": "a4b7e6290cc0e0cdf5b1d807d0eeb890f7bb4cb5",
+      "updated_ts": 1798551111478
+    },
+    {
+      "sha": "10f0733c7c9eda2cf451bb5585fd76c593134ee5",
+      "updated_ts": 1798551228615
+    },
+    {
+      "sha": "4f75802bbeddb639daa8f9e0efeeed628a35145e",
+      "updated_ts": 1798551366679
+    },
+    {
+      "sha": "bb098ee396ad0c04ecff0ed87af1c63177605ccf",
+      "updated_ts": 1798551468445
+    },
+    {
+      "sha": "a186b24c5800c6b8a8835834dcbc079c58a23d67",
+      "updated_ts": 1798551590782
+    },
+    {
+      "sha": "1b9cf0ef2f6d6cb682afab54043364aaeee494b7",
+      "updated_ts": 1798551714556
+    },
+    {
+      "sha": "f999e205ef143f53d3c5f1ca886b372d2e259146",
+      "updated_ts": 1798551826137
+    },
+    {
+      "sha": "93d7facdcd1a54ac2fb1b0983ce5b42a76adc339",
+      "updated_ts": 1798551989871
+    },
+    {
+      "sha": "a266ccb90307e052c506dd86677a8138c97e0eee",
+      "updated_ts": 1798552068826
+    },
+    {
+      "sha": "f9e59b1b5a5a4a130ed6f2ef5e38f6473fa31831",
+      "updated_ts": 1798552186367
+    },
+    {
+      "sha": "d3c9b3d50f34bb1182e9d56f8aa204318cdeb0b8",
+      "updated_ts": 1798552316241
+    },
+    {
+      "sha": "fb501848ffa2d258384962c2c1ad319f5f7de338",
+      "updated_ts": 1798552427267
+    },
+    {
+      "sha": "9007d07fd835455144e39faf96f57ab953f1eb5d",
+      "updated_ts": 1798552566857
+    },
+    {
+      "sha": "c893c5975d35f6a0d1c9c074c9e8501f700d60c7",
+      "updated_ts": 1798552672578
+    },
+    {
+      "sha": "3e6879b1a25b600161655ae7dd679fdb13bab1ee",
+      "updated_ts": 1798552786372
+    },
+    {
+      "sha": "8ca4b337b1cb11c5f88ac6179b869b80d6979dab",
+      "updated_ts": 1798552956114
+    },
+    {
+      "sha": "edc01f7fdad9ee989a6d1cb75948289837d3aa8d",
+      "updated_ts": 1798553029757
+    },
+    {
+      "sha": "dd1d3d4d7753983f20e53204cda790c6e914c054",
+      "updated_ts": 1798553171509
+    },
+    {
+      "sha": "272792957b7ad01c883d50c24af046959039540c",
+      "updated_ts": 1798553269247
+    },
+    {
+      "sha": "51884cfc50349def87bc41fa7c700722ea59888e",
+      "updated_ts": 1798553386779
+    },
+    {
+      "sha": "ed14663d326bb975c02fc7032e1433cd737af3f8",
+      "updated_ts": 1798553509472
+    },
+    {
+      "sha": "b33cda5d49e79ad445dcbcbbc621068ec721a015",
+      "updated_ts": 1798553628475
+    },
+    {
+      "sha": "5095af2de79915ae16262fb9aee47d331b30f44b",
+      "updated_ts": 1798553787708
+    },
+    {
+      "sha": "79718fbbe3da7f8e7c9b55203a9f374716d99bae",
+      "updated_ts": 1798553873367
+    },
+    {
+      "sha": "0b99ae5918f4f17612e718a4eba95c5dae11c460",
+      "updated_ts": 1798553989986
+    },
+    {
+      "sha": "e9996b9b5a0b0df6d00ad30466e58be994f4bf71",
+      "updated_ts": 1798554110869
+    },
+    {
+      "sha": "808700a8edebed053962d8c8ed9cda5daa127da3",
+      "updated_ts": 1798554225589
+    },
+    {
+      "sha": "c573349ba9d08f7f8b47c6cfb774b974fd759fa6",
+      "updated_ts": 1798554368284
+    },
+    {
+      "sha": "3fb38a4b3baf2864c4ba8aed77419fb122353f61",
+      "updated_ts": 1798554471201
+    },
+    {
+      "sha": "dc1a6a34d4ef426c1630eef422477620f7d8e567",
+      "updated_ts": 1798554587582
+    },
+    {
+      "sha": "180721adcd45e43360c70d43cf82c345fb2f48c2",
+      "updated_ts": 1798554713733
+    },
+    {
+      "sha": "8c38ff0854bd700e44ca7b9f752231b1b40684ae",
+      "updated_ts": 1798554831201
+    },
+    {
+      "sha": "cc89780de6418f701a7da658708f94a4eba8795c",
+      "updated_ts": 1798554975223
+    },
+    {
+      "sha": "d601b3971a1ef10fad7f82af815635d05ba84048",
+      "updated_ts": 1798555071168
+    },
+    {
+      "sha": "b157ca475d81cd20d6cfd6261a992b98b3747488",
+      "updated_ts": 1798555191898
+    },
+    {
+      "sha": "f2b5bfdaa69e1f385ad5397dc8d58146671a4c08",
+      "updated_ts": 1798555312187
+    },
+    {
+      "sha": "65ce494938970fee77a99eb51afd66eb34ed1ae3",
+      "updated_ts": 1798555430659
+    },
+    {
+      "sha": "49e4655f2d0ed6dc39ffdc7f8f774b89f87f99bd",
+      "updated_ts": 1798555584206
+    },
+    {
+      "sha": "b0ec7ac88f4f62f5f6adec50ca112ee5e43249ee",
+      "updated_ts": 1798555667300
+    },
+    {
+      "sha": "4787fbe1f819187a5d3e1eceef78dcdcee606672",
+      "updated_ts": 1798555793806
+    },
+    {
+      "sha": "6c86b831bb6d1c51535268508a5a4c7379470b79",
+      "updated_ts": 1798555908207
+    },
+    {
+      "sha": "78adc3f49cc58bfbe3d0527897b1c6b18a9d8280",
+      "updated_ts": 1798556035919
+    },
+    {
+      "sha": "1eced67f341c232ad0a9e316a125fdaa3917954b",
+      "updated_ts": 1798556175497
+    },
+    {
+      "sha": "5f61a1c8fe621288d401dca59a30c0e5cf4c9e0a",
+      "updated_ts": 1798556268240
+    },
+    {
+      "sha": "87114334df0784e8aa4e1ea76d4438441a06637d",
+      "updated_ts": 1798556390336
+    },
+    {
+      "sha": "f207a6aa58a794becac049c5ecce22eff67a0b95",
+      "updated_ts": 1798556513119
+    },
+    {
+      "sha": "b76831081275826dbe738b68ee9af40a4135a687",
+      "updated_ts": 1798556648938
+    },
+    {
+      "sha": "f6026ccfd8d0adf98a455c30efdbe1b9374f9409",
+      "updated_ts": 1798556773437
+    },
+    {
+      "sha": "ecdf0b4ef003e718986fc257ea14339a952faaea",
+      "updated_ts": 1798556871669
+    },
+    {
+      "sha": "e5e6b71e2feed714fdd0bab9b9cc17cca7e18e4d",
+      "updated_ts": 1798556987446
+    },
+    {
+      "sha": "9e84835a376b205e849747c56513c0006c66693c",
+      "updated_ts": 1798557112714
+    },
+    {
+      "sha": "2ac0f22bd05e4fcdb68b165316e6333117f1fd75",
+      "updated_ts": 1798557234972
+    },
+    {
+      "sha": "3cc4db49f60d7419b9615d2eef377c0ac7b2b75e",
+      "updated_ts": 1798557384958
+    },
+    {
+      "sha": "3052c3a0ccc79878ea480bbaa347e56a28287c34",
+      "updated_ts": 1798557470654
+    },
+    {
+      "sha": "38e470776a3534e2a06af39d6368fe3fbb196875",
+      "updated_ts": 1798557588727
+    },
+    {
+      "sha": "47b1e9a53ec7f762b7d3f0961fbd78f67ef59565",
+      "updated_ts": 1798557712345
+    },
+    {
+      "sha": "0b9511fa3a85e773b2541539512ecdb94d9ec7ab",
+      "updated_ts": 1798557825446
+    },
+    {
+      "sha": "aed8761ac7ead9ae0278ca57fde3bde9c3a824a2",
+      "updated_ts": 1798557971476
+    },
+    {
+      "sha": "1c90537f82da1aa4880d4e6367aaee6ce5cd876f",
+      "updated_ts": 1798558068600
+    },
+    {
+      "sha": "b473a90cdbb0f5d32fd128f3ab14fdf00d16278f",
+      "updated_ts": 1798558187588
+    },
+    {
+      "sha": "07f36ffff3c4fb36b1214120fdaeefc12346153d",
+      "updated_ts": 1798558311749
+    },
+    {
+      "sha": "81098c8fac2188e9d018ef0dd25f8b66ff01d409",
+      "updated_ts": 1798558426010
+    },
+    {
+      "sha": "baa7ca1cbfb6ba50dec88e93cf8746d591180281",
+      "updated_ts": 1798558571993
+    },
+    {
+      "sha": "d34539254aae1b12da9131846f392478801f91ea",
+      "updated_ts": 1798558671965
+    },
+    {
+      "sha": "0068b1b2f13100618a54c94a8286ffc51dc25ac4",
+      "updated_ts": 1798558788632
+    },
+    {
+      "sha": "fcd95865cec03cb7008b7d5c3eaa7fc48c155de2",
+      "updated_ts": 1798558911163
+    },
+    {
+      "sha": "c40652dcca42e898733623e73fdf13d02fa63998",
+      "updated_ts": 1798559029599
+    },
+    {
+      "sha": "42c0bfa71c8a9b18299cc60076649ef86e930baf",
+      "updated_ts": 1798559177649
+    },
+    {
+      "sha": "1eae89a07546f2d4684172b637a970af11567e9b",
+      "updated_ts": 1798559271157
+    },
+    {
+      "sha": "b8726de2c7b340bd5f8b59749a7b938a1125c90f",
+      "updated_ts": 1798559391515
+    },
+    {
+      "sha": "71e8c68f9a61885bbdf017aedaa7bc0d1498b75f",
+      "updated_ts": 1798559513916
+    },
+    {
+      "sha": "4ffecbd16b56f8b9d5a284faf179ee0309e13664",
+      "updated_ts": 1798559630746
+    },
+    {
+      "sha": "f702f11a4e41fa2718136fea8dac3d6ef34bdd4b",
+      "updated_ts": 1798559772599
+    },
+    {
+      "sha": "248a334568e31a2f3cb185397940738c700105d1",
+      "updated_ts": 1798559871001
+    },
+    {
+      "sha": "0162aaf42cad32866c8666236901b353091449f7",
+      "updated_ts": 1798559988454
+    },
+    {
+      "sha": "be26400e1a849628e8a449df735df5417f8b3c3c",
+      "updated_ts": 1798560108941
+    },
+    {
+      "sha": "2fdd2d7b6df696a2d31bf6d094176215a6817291",
+      "updated_ts": 1798560233598
+    },
+    {
+      "sha": "6211d6970b1f6a360157a45853fcc7a44ea5b852",
+      "updated_ts": 1798560367790
+    },
+    {
+      "sha": "b724cc25517ddc89f376cd91e4cd81b0e93282d8",
+      "updated_ts": 1798560478649
+    },
+    {
+      "sha": "d090c65c5626f2e98083ba6234aaed8facc98190",
+      "updated_ts": 1798560589820
+    },
+    {
+      "sha": "9a073a6cb9c9dbb22fbd6d45347811faa75dfd77",
+      "updated_ts": 1798560715749
+    },
+    {
+      "sha": "1775b96f65698f26b6ee64ae8f1000ccc07eff69",
+      "updated_ts": 1798560830773
+    },
+    {
+      "sha": "3476198b7abedb2f7b0e4b3c41d7d7a0ecab78e0",
+      "updated_ts": 1798560982446
+    },
+    {
+      "sha": "28d32570decbdefbccfdf862fc2c16b703205caa",
+      "updated_ts": 1798561069640
+    },
+    {
+      "sha": "a17f50725dd1cf125a0140de4c5ee30d79770f58",
+      "updated_ts": 1798561187818
+    },
+    {
+      "sha": "7c02e1635ae971774b3e1ee590141d19b76d0ba1",
+      "updated_ts": 1798561312101
+    },
+    {
+      "sha": "8a8272df589e8e5c24a515a88b1219fa66996717",
+      "updated_ts": 1798561427802
+    },
+    {
+      "sha": "90767bffa4dab9e79e64cb7c79b70734d1ed05e3",
+      "updated_ts": 1798561567760
+    },
+    {
+      "sha": "b04f2f257cac60309dff96c879c024d7e7f7724a",
+      "updated_ts": 1798561671356
+    },
+    {
+      "sha": "f2c149e03f34611ac77092eaa1cfc27300b0616a",
+      "updated_ts": 1798561789015
+    },
+    {
+      "sha": "65d931626bdae73ff2c279498bed228afbfd79d3",
+      "updated_ts": 1798561910076
+    },
+    {
+      "sha": "39cf476845bd5552342b4ce93ddb12a5cb5195f9",
+      "updated_ts": 1798562029267
+    },
+    {
+      "sha": "792545806e9cc0514e0196a677f273baec32751a",
+      "updated_ts": 1798562174075
+    },
+    {
+      "sha": "78e6f1193bf04592bb6373d562e5d69331b673db",
+      "updated_ts": 1798562272762
+    },
+    {
+      "sha": "e7c11005ca0137e871d372c254f93bb110109b7e",
+      "updated_ts": 1798562387655
+    },
+    {
+      "sha": "82fa312ef1265f3991a5a1f3c06e6eb7fa334734",
+      "updated_ts": 1798562512591
+    },
+    {
+      "sha": "bc3c5dcc96e53c107f7d61d2bee7e94b584dd4dc",
+      "updated_ts": 1798562650463
+    },
+    {
+      "sha": "682ee6932aea0321d56c7a245ae12a7d2eb3f27c",
+      "updated_ts": 1798562777063
+    },
+    {
+      "sha": "dd546d879b18c44c9cb4efe07424870e0c16a222",
+      "updated_ts": 1798562869661
+    },
+    {
+      "sha": "c3fdf43081d93791fbbeae976241c8105a863685",
+      "updated_ts": 1798562988732
+    },
+    {
+      "sha": "0780d248214c64bfcb545cba9f34299fd20401af",
+      "updated_ts": 1798563114796
+    },
+    {
+      "sha": "4fef84a0abab31a8c57271c38833f73ddfc68183",
+      "updated_ts": 1798563234639
+    },
+    {
+      "sha": "63729dd97e5b6d3c86e5278acd5cb57d72ec9eb2",
+      "updated_ts": 1798563373530
+    },
+    {
+      "sha": "041b952d5e49b2cc5e2fe14f11419602e7f11afa",
+      "updated_ts": 1798563479756
+    },
+    {
+      "sha": "bd1ab9baed41cdd0f2f48fa60b51b5606b16655f",
+      "updated_ts": 1798563588419
+    },
+    {
+      "sha": "51708e15fe42f78873b1a3b0fa8083e65ff065ea",
+      "updated_ts": 1798563713281
+    },
+    {
+      "sha": "0b26014b7703664e66082f086db5dd31fbdc5fdc",
+      "updated_ts": 1798563829426
+    },
+    {
+      "sha": "bcc7e00a98cfa558a291b9a7f123bd11d598076c",
+      "updated_ts": 1798563965824
+    },
+    {
+      "sha": "433d941d1a9667ed1697c64942a63c250ca3ed22",
+      "updated_ts": 1798564073850
+    },
+    {
+      "sha": "d1620ed403f5f7d288ecf0de7400d938b3e0683f",
+      "updated_ts": 1798564193652
+    },
+    {
+      "sha": "5fa3d460cc90d50ba9ae44b04cc21c159f152180",
+      "updated_ts": 1798564305924
+    },
+    {
+      "sha": "2459a4127c806f1eb3d0434288f0a68cbd345813",
+      "updated_ts": 1798564430768
+    },
+    {
+      "sha": "5de181832d53d94b148f1b40153e64739a6fa816",
+      "updated_ts": 1798564579763
+    },
+    {
+      "sha": "e65c325379a51f6d68c20965e57107a8e4c72318",
+      "updated_ts": 1798564672602
+    },
+    {
+      "sha": "fe7a391c94df25c0d093683f744e011416136c7d",
+      "updated_ts": 1798564787065
+    },
+    {
+      "sha": "9ded4ca144b1f20c65ec87433d8116cf20f7cddb",
+      "updated_ts": 1798564914964
+    },
+    {
+      "sha": "e8774f997185d3da745d2e01f9b32374ea49a84d",
+      "updated_ts": 1798565029752
+    },
+    {
+      "sha": "839fee7b73ac4193c7bbc2229b117b139016b8e5",
+      "updated_ts": 1798565171554
+    },
+    {
+      "sha": "05a95324aade32b386b0ddcb0822a061ad711731",
+      "updated_ts": 1798565269169
+    },
+    {
+      "sha": "9201be0f325b30c68aa410d2b73561453540ca9c",
+      "updated_ts": 1798565389669
+    },
+    {
+      "sha": "252177e3e6040228d2ca762e9437283c27442d67",
+      "updated_ts": 1798565507220
+    },
+    {
+      "sha": "429349879b0369032f98c17e3564449555a6523d",
+      "updated_ts": 1798565635085
+    },
+    {
+      "sha": "12cf6817238fd69a2c071468e27219bda2054c0c",
+      "updated_ts": 1798565767761
+    },
+    {
+      "sha": "c6501c952d193e24bd456e9676d429dade142080",
+      "updated_ts": 1798565873205
+    },
+    {
+      "sha": "017d62df071a122c9c3e8b67fc37a1b6b793a34a",
+      "updated_ts": 1798565989770
+    },
+    {
+      "sha": "277f54507def4235aeb082e9b482c4fde4c778fe",
+      "updated_ts": 1798566114385
+    },
+    {
+      "sha": "c893f1bd5e573f0b596cb2943aceb80a1072cd4d",
+      "updated_ts": 1798566232398
+    },
+    {
+      "sha": "3472f851b4c9154129762522c3c7950f093a6fd9",
+      "updated_ts": 1798566381038
+    },
+    {
+      "sha": "9219bab70d08aa78fdc083b3e29291cd90946c0d",
+      "updated_ts": 1798566466958
+    },
+    {
+      "sha": "d6faf6d286a9c6aa37d8f7f7e8d78c7a78f4dd66",
+      "updated_ts": 1798566589605
+    },
+    {
+      "sha": "89cb9a7f19c373ccf3217c2578f1a1744482f322",
+      "updated_ts": 1798566714946
+    },
+    {
+      "sha": "4012da4d0d14a517e4c2a71eed6b520c02ab4584",
+      "updated_ts": 1798566827836
+    },
+    {
+      "sha": "bb3a6b244e38c373c150ba88753483df5ea9b27b",
+      "updated_ts": 1798567068702
+    },
+    {
+      "sha": "8a199171650777de1daf81bcad0e6e04a73a38e4",
+      "updated_ts": 1798567192663
+    },
+    {
+      "sha": "2ddc2b24bbdce62cc28bce7a9a9cb5e29172b7b6",
+      "updated_ts": 1798567312415
+    },
+    {
+      "sha": "84351868c9b198fca2bda10a28c6ae42a0012ae5",
+      "updated_ts": 1798567431633
+    },
+    {
+      "sha": "447a079c28e8aefbc4e1d3102f825b0997c63124",
+      "updated_ts": 1798567573337
+    },
+    {
+      "sha": "b6ee214f16ede78df1f1a94530a64bd195db9a8b",
+      "updated_ts": 1798567665739
+    },
+    {
+      "sha": "39de256ca3eeb05a17b2c195eeef0380909c89f6",
+      "updated_ts": 1798567786701
+    },
+    {
+      "sha": "6f62c21115eb080abdce90f48b8a0a926e371a90",
+      "updated_ts": 1798567914856
+    }
+  ],
+  "method": {
+    "terminal": "Sum per allowed clean target_outcomes.clean. Same signal/reason can recur; raw observations not unique. Count unique signal+reason and first-cycle reason sets separately, latter overlap across reasons.",
+    "exact": "Bind best potential PR206 receipt exact identity (symbol/order/side/entry/sl/tp), SHA256 event and signal (strip only exact native LIMIT :DNA:<entry>, source mexc_asset_dna_v171.py:319), same canonical route, exact RR tolerance 1e-8, one matching raw diagnostic row, terminal reason recorded. Keep earliest by rawSignalSHA,symbol,side,entry,sl,tp,type; sensitivity earliest eventSHA+route+reason. Cross-reason event overlap possible. Native BBO/funding unavailable for counterfactual; no executable fill claim.",
+    "replay": "Only closed native OHLC M1 <= scan_started, dedup per symbol+timestamp; conflict excludes. 60-minute LIMIT TTL, strict 1 tick trade-through chart only; partial placement or expiry and target-on-fill-bar ambiguous. SL-first same bar. Market hypothetical exact entry; first partial minute touch unknown, never use future for eligibility. 240m post-entry fixed mark for TIMEOUT model sensitivity only. Missing bars/right censor separately, no fills excluded. NetR 12/16bp of entry notional approximate roundtrip stress, not native costs/funding. Preview USD only where planned loss/TP values already recorded and TP/SL hit; not actual P&L. Constraints capacity SideHeat/slots/SYMBOL_BUSY not hypothetical free capital. Adverse post-fill market open beyond SL uses actual adverse OHLC open; LIMIT fill bar open already at/beyond stop is UNKNOWN; planned USD only for exact planned target/stop (not gaps).",
+    "morning": "Re-fetch immutable commits from start 11:41Z through 05:00Z 30.12; page all (100/page), dedup SHA then reject duplicate updated_ts. Extend manifest after last commit 18:11:59Z. Run offline script on entire merged cohort (not addition of dedup counts, because raw/geometry keys repeat); recompute future candles and censoring with full overnight coverage. Do not merge or activate.",
+    "jit": "JIT event hash uses ordinary._hash(event_key) = SHA256(JSON-serialized key), distinct from clean_path raw string SHA. For specific reason, require same exact event/symbol/side/order, one matching JIT reason, unique raw row with one clean geometry. Multiple siblings (e.g. SOL V176_DEPTH_COUNT_AGAINST) remain UNKNOWN exact impact."
+  },
+  "aggregate": {
+    "cycles": 195,
+    "raw": 3236,
+    "allowed": 938,
+    "geometries": 1042,
+    "terminal_observations": 1001,
+    "omitted": 0,
+    "observer_errors": 0,
+    "target_omitted": 0,
+    "counts": {
+      "V1711_LOCAL_OPPOSING": 6,
+      "ALFA_PRIMARY_DEPTH_UNKNOWN": 27,
+      "V1711_FLAT_WITHOUT_BREAK": 69,
+      "ALFA_PRIMARY_NET_TP_LT_10": 85,
+      "NOT_SELECTED": 7,
+      "ALFA_CLEAN_COST_R_GT_0_12": 303,
+      "ADMITTED": 4,
+      "V173_SIDE_HEAT_CAP": 175,
+      "CAT_A_HTF_NEUTRAL_BOTH_ZERO": 3,
+      "V168_SYMBOL_BUSY": 106,
+      "PHASE2_PENDING_REPLACEMENT_UNPROVEN": 44,
+      "V168_TARGET_R_RANGE": 4,
+      "V171_SHADOW_QUARANTINE": 3,
+      "V176_BTC_BEARISH_LONG_LAGGARD": 5,
+      "ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN": 13,
+      "CAT_A_EXHAUSTED_IMPULSE": 1,
+      "V168_ACTIVE_RISK_BUSY": 146
+    },
+    "generation": {
+      "CLEAN_TARGETS_GENERATED": 740,
+      "NO_CLEAN_ENTRIES": 130,
+      "NO_CLEAN_TARGETS": 24,
+      "CLEAN_PREPARE_FAILED": 31,
+      "ADAPTIVE_BASELINE_OBSERVATION_ONLY": 12,
+      "CLEAN_BRANCH_NOT_REACHED_BASELINE_GATE": 1
+    },
+    "checks": {
+      "HIGH_FREQ_M15_ANCHOR_EXAMINED": 4354,
+      "HIGH_FREQ_M15_ANCHOR_ACCEPTED": 3079,
+      "HIGH_FREQ_MICRO_TP_EXCLUDED": 10542,
+      "NEAREST_OBSERVED_TARGET_FOUND": 1042,
+      "NEXT_STRUCTURAL_RR_SELECTED": 1000,
+      "HIGH_FREQ_M15_STOP_OUTSIDE_BAND_OR_QUOTE": 1132,
+      "STRUCTURAL_TARGET_INVALID_DUPLICATE_OR_UNREACHABLE": 442,
+      "HIGH_FREQ_M15_NO_CONFIRMED_ANCHORS": 27,
+      "HIGH_FREQ_M15_LIMIT_NO_VALID_STOP": 95,
+      "HIGH_FREQ_LIMIT_DISTANCE_GT_1_PCT_OR_NOT_RESTING": 32,
+      "LIMIT_ENTRY_DUPLICATE_OR_OUTSIDE_RESTING_DISTANCE": 10,
+      "NEXT_STRUCTURAL_EXT_BLOCKED": 34,
+      "NEAREST_TARGET_R_BAND_NONE": 39,
+      "HIGH_FREQ_M15_ORIGINAL_INVALIDATION_BUFFER_BLOCKED": 143,
+      "PREPARE_PASSIVE_NONSAFE_RAW_REASONS": 26,
+      "PREPARE_PASSIVE_RAW_GEOMETRY_OR_EXECUTION": 31,
+      "PREPARE_PASSIVE_RAW_NEAR_LIQUIDITY": 31,
+      "PREPARE_PASSIVE_RAW_OPPOSITE_IMPULSE": 5,
+      "PREPARE_PASSIVE_RAW_INVALIDATED_AFTER_TRIGGER": 5,
+      "PREPARE_PASSIVE_RAW_M1_NO_M5_CONTEXT": 12,
+      "PREPARE_PASSIVE_REVALIDATION_FAILED": 31,
+      "PREPARE_NATIVE_REVALIDATION_NONE": 31,
+      "PREPARE_PASSIVE_RAW_CHASE_DISTANCE": 14,
+      "PREPARE_PASSIVE_RAW_CURRENT_WAVE_OPPOSES": 12,
+      "HIGH_FREQ_MICRO_DETECTOR_TP_EXCLUDED": 13,
+      "PREPARE_PASSIVE_RAW_DELAYED_WAVE_SPENT": 4,
+      "ADAPTIVE_NEAREST_TARGET_IDENTITY_MISMATCH": 2,
+      "PREPARE_PASSIVE_RETEST_DISTANCE": 5
+    },
+    "jit": {
+      "HIGH_FREQ_FRESH_GEOMETRY": 1,
+      "V176_DEPTH_COUNT_AGAINST": 1,
+      "PASS": 4,
+      "ALFA_PRIMARY_DEPTH_STALE_2000": 3,
+      "MARK": 4,
+      "JIT_DEALS_TRADE_FLOW_INVALID": 4,
+      "V176_TRADE_FLOW_AGAINST": 1
+    },
+    "unique_signals": 235,
+    "unique_event_routes": 434,
+    "signal_reason_counts": {
+      "V1711_LOCAL_OPPOSING": 5,
+      "ALFA_PRIMARY_DEPTH_UNKNOWN": 11,
+      "V1711_FLAT_WITHOUT_BREAK": 19,
+      "ALFA_PRIMARY_NET_TP_LT_10": 20,
+      "NOT_SELECTED": 5,
+      "ALFA_CLEAN_COST_R_GT_0_12": 81,
+      "ADMITTED": 4,
+      "V173_SIDE_HEAT_CAP": 37,
+      "CAT_A_HTF_NEUTRAL_BOTH_ZERO": 1,
+      "V168_SYMBOL_BUSY": 18,
+      "PHASE2_PENDING_REPLACEMENT_UNPROVEN": 11,
+      "V168_TARGET_R_RANGE": 3,
+      "V171_SHADOW_QUARANTINE": 1,
+      "V176_BTC_BEARISH_LONG_LAGGARD": 2,
+      "ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN": 9,
+      "CAT_A_EXHAUSTED_IMPULSE": 1,
+      "V168_ACTIVE_RISK_BUSY": 33
+    },
+    "first_signal_cycle_counts": {
+      "V1711_LOCAL_OPPOSING": 5,
+      "ALFA_PRIMARY_DEPTH_UNKNOWN": 6,
+      "V1711_FLAT_WITHOUT_BREAK": 15,
+      "ALFA_PRIMARY_NET_TP_LT_10": 19,
+      "NOT_SELECTED": 2,
+      "ALFA_CLEAN_COST_R_GT_0_12": 68,
+      "CAT_A_HTF_NEUTRAL_BOTH_ZERO": 1,
+      "V168_SYMBOL_BUSY": 16,
+      "V173_SIDE_HEAT_CAP": 30,
+      "ADMITTED": 1,
+      "PHASE2_PENDING_REPLACEMENT_UNPROVEN": 6,
+      "V168_TARGET_R_RANGE": 2,
+      "V171_SHADOW_QUARANTINE": 1,
+      "V176_BTC_BEARISH_LONG_LAGGARD": 1,
+      "ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN": 8,
+      "CAT_A_EXHAUSTED_IMPULSE": 1,
+      "V168_ACTIVE_RISK_BUSY": 25
+    }
+  },
+  "m1": {
+    "rows": 203868,
+    "unique": 4692,
+    "conflicts": 0
+  },
+  "exact": {
+    "matched": 377,
+    "unique": 226,
+    "blocked": 225,
+    "unknown_or_unbound_geometry_observations": 624
+  },
+  "by_unique_geometry": [
+    {
+      "k": "ALFA_PRIMARY_DEPTH_UNKNOWN",
+      "n": 8,
+      "ready": 6,
+      "win": 2,
+      "net12": -0.31786673792402964,
+      "net16": -0.5013204422932342,
+      "gain12": 1.8481741791253403,
+      "loss12": 2.1660409170493695,
+      "outcomes": {
+        "TIMEOUT_240M": 4,
+        "LIMIT_TTL_NO_CHART_FILL": 2,
+        "TP": 1,
+        "SL": 1
+      },
+      "plannedUSD_n": 2,
+      "plannedUSD_TP_SL": 2.665000007877051,
+      "adverse_stop_gap_n": 0,
+      "pf12": 0.8532498922702557,
+      "ev12": -0.05297778965400494
+    },
+    {
+      "k": "V1711_LOCAL_OPPOSING",
+      "n": 3,
+      "ready": 3,
+      "win": 3,
+      "net12": 0.8610735315796072,
+      "net16": 0.7851537882831274,
+      "gain12": 0.8610735315796072,
+      "loss12": 0,
+      "outcomes": {
+        "TIMEOUT_240M": 3
+      },
+      "plannedUSD_n": 0,
+      "plannedUSD_TP_SL": 0,
+      "adverse_stop_gap_n": 0,
+      "pf12": null,
+      "ev12": 0.2870245105265357
+    },
+    {
+      "k": "V1711_FLAT_WITHOUT_BREAK",
+      "n": 25,
+      "ready": 17,
+      "win": 7,
+      "net12": 1.4847045864829647,
+      "net16": 1.0575460875843554,
+      "gain12": 6.387986619794531,
+      "loss12": 4.903282033311566,
+      "outcomes": {
+        "SL": 1,
+        "TIMEOUT_240M": 14,
+        "LIMIT_TTL_NO_CHART_FILL": 2,
+        "TP": 2,
+        "CENSORED_POST_FILL": 6
+      },
+      "plannedUSD_n": 3,
+      "plannedUSD_TP_SL": 12.88845910720411,
+      "adverse_stop_gap_n": 0,
+      "pf12": 1.3027981210128818,
+      "ev12": 0.08733556391076262
+    },
+    {
+      "k": "CAT_A_HTF_NEUTRAL_BOTH_ZERO",
+      "n": 1,
+      "ready": 0,
+      "win": 0,
+      "net12": 0,
+      "net16": 0,
+      "gain12": 0,
+      "loss12": 0,
+      "outcomes": {
+        "LIMIT_TTL_NO_CHART_FILL": 1
+      },
+      "plannedUSD_n": 0,
+      "plannedUSD_TP_SL": 0,
+      "adverse_stop_gap_n": 0,
+      "pf12": null,
+      "ev12": null
+    },
+    {
+      "k": "ALFA_CLEAN_COST_R_GT_0_12",
+      "n": 31,
+      "ready": 19,
+      "win": 2,
+      "net12": -16.76664045009815,
+      "net16": -17.828790238763705,
+      "gain12": 1.6672426829268183,
+      "loss12": 18.43388313302497,
+      "outcomes": {
+        "SL": 15,
+        "LIMIT_TTL_NO_CHART_FILL": 5,
+        "TIMEOUT_240M": 3,
+        "CENSORED_POST_FILL": 6,
+        "TP": 1,
+        "CENSORED_TTL": 1
+      },
+      "plannedUSD_n": 16,
+      "plannedUSD_TP_SL": -70.80788417381565,
+      "adverse_stop_gap_n": 0,
+      "pf12": 0.09044446419104679,
+      "ev12": -0.8824547605314816
+    },
+    {
+      "k": "ALFA_PRIMARY_NET_TP_LT_10",
+      "n": 15,
+      "ready": 11,
+      "win": 3,
+      "net12": -2.7421537249124937,
+      "net16": -3.1502421820666267,
+      "gain12": 0.6757688942142154,
+      "loss12": 3.417922619126709,
+      "outcomes": {
+        "SL": 2,
+        "LIMIT_TTL_NO_CHART_FILL": 2,
+        "TIMEOUT_240M": 9,
+        "CENSORED_POST_FILL": 2
+      },
+      "plannedUSD_n": 2,
+      "plannedUSD_TP_SL": -12.219211015280758,
+      "adverse_stop_gap_n": 0,
+      "pf12": 0.1977133392173977,
+      "ev12": -0.24928670226477215
+    },
+    {
+      "k": "V173_SIDE_HEAT_CAP",
+      "n": 46,
+      "ready": 28,
+      "win": 20,
+      "net12": 0.552100178383025,
+      "net16": -0.27493385948832505,
+      "gain12": 6.45460808358316,
+      "loss12": 5.902507905200133,
+      "outcomes": {
+        "TIMEOUT_240M": 23,
+        "SL": 5,
+        "LIMIT_TTL_NO_CHART_FILL": 4,
+        "CENSORED_POST_FILL": 11,
+        "UNKNOWN_PLACEMENT_PARTIAL_MINUTE": 1,
+        "CENSORED_TTL": 1,
+        "CENSORED_START": 1
+      },
+      "plannedUSD_n": 5,
+      "plannedUSD_TP_SL": -31.53069336094075,
+      "adverse_stop_gap_n": 0,
+      "pf12": 1.0935365419666148,
+      "ev12": 0.019717863513679466
+    },
+    {
+      "k": "V168_SYMBOL_BUSY",
+      "n": 30,
+      "ready": 6,
+      "win": 3,
+      "net12": -1.708356683844466,
+      "net16": -1.9359915811499853,
+      "gain12": 1.68020222953386,
+      "loss12": 3.3885589133783256,
+      "outcomes": {
+        "LIMIT_TTL_NO_CHART_FILL": 9,
+        "TIMEOUT_240M": 3,
+        "CENSORED_POST_FILL": 15,
+        "SL": 3
+      },
+      "plannedUSD_n": 3,
+      "plannedUSD_TP_SL": -17.26856945371436,
+      "adverse_stop_gap_n": 0,
+      "pf12": 0.4958456596107198,
+      "ev12": -0.28472611397407765
+    },
+    {
+      "k": "PHASE2_PENDING_REPLACEMENT_UNPROVEN",
+      "n": 8,
+      "ready": 3,
+      "win": 1,
+      "net12": -0.6823696598639577,
+      "net16": -0.7606198639455903,
+      "gain12": 0.8089142857142737,
+      "loss12": 1.4912839455782314,
+      "outcomes": {
+        "LIMIT_TTL_NO_CHART_FILL": 5,
+        "TIMEOUT_240M": 2,
+        "SL": 1
+      },
+      "plannedUSD_n": 1,
+      "plannedUSD_TP_SL": -7.04666631416269,
+      "adverse_stop_gap_n": 0,
+      "pf12": 0.5424280789133183,
+      "ev12": -0.2274565532879859
+    },
+    {
+      "k": "V176_BTC_BEARISH_LONG_LAGGARD",
+      "n": 1,
+      "ready": 0,
+      "win": 0,
+      "net12": 0,
+      "net16": 0,
+      "gain12": 0,
+      "loss12": 0,
+      "outcomes": {
+        "LIMIT_TTL_NO_CHART_FILL": 1
+      },
+      "plannedUSD_n": 0,
+      "plannedUSD_TP_SL": 0,
+      "adverse_stop_gap_n": 0,
+      "pf12": null,
+      "ev12": null
+    },
+    {
+      "k": "ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN",
+      "n": 8,
+      "ready": 7,
+      "win": 1,
+      "net12": -6.270226599385884,
+      "net16": -6.581601017341397,
+      "gain12": 0.28410697674418806,
+      "loss12": 6.554333576130071,
+      "outcomes": {
+        "TIMEOUT_240M": 2,
+        "SL": 5,
+        "CENSORED_POST_FILL": 1
+      },
+      "plannedUSD_n": 5,
+      "plannedUSD_TP_SL": -27.80607852383646,
+      "adverse_stop_gap_n": 0,
+      "pf12": 0.04334643231752261,
+      "ev12": -0.8957466570551263
+    },
+    {
+      "k": "CAT_A_EXHAUSTED_IMPULSE",
+      "n": 1,
+      "ready": 1,
+      "win": 1,
+      "net12": 2.145924999999993,
+      "net16": 2.090399999999993,
+      "gain12": 2.145924999999993,
+      "loss12": 0,
+      "outcomes": {
+        "TP": 1
+      },
+      "plannedUSD_n": 1,
+      "plannedUSD_TP_SL": 10.022830071949487,
+      "adverse_stop_gap_n": 0,
+      "pf12": null,
+      "ev12": 2.145924999999993
+    },
+    {
+      "k": "V168_ACTIVE_RISK_BUSY",
+      "n": 48,
+      "ready": 4,
+      "win": 3,
+      "net12": 4.020849704099793,
+      "net16": 3.920164430184165,
+      "gain12": 5.124865704099793,
+      "loss12": 1.1040160000000003,
+      "outcomes": {
+        "TP": 3,
+        "LIMIT_TTL_NO_CHART_FILL": 3,
+        "CENSORED_POST_FILL": 41,
+        "SL": 1
+      },
+      "plannedUSD_n": 4,
+      "plannedUSD_TP_SL": 36.32323253818595,
+      "adverse_stop_gap_n": 0,
+      "pf12": 4.642021224420472,
+      "ev12": 1.0052124260249482
+    }
+  ],
+  "by_first_event_route_reason": [
+    {
+      "k": "ALFA_PRIMARY_DEPTH_UNKNOWN",
+      "n": 8,
+      "ready": 6,
+      "win": 2,
+      "net12": -0.31786673792402964,
+      "net16": -0.5013204422932342,
+      "gain12": 1.8481741791253403,
+      "loss12": 2.1660409170493695,
+      "outcomes": {
+        "TIMEOUT_240M": 4,
+        "LIMIT_TTL_NO_CHART_FILL": 2,
+        "TP": 1,
+        "SL": 1
+      },
+      "plannedUSD_n": 2,
+      "plannedUSD_TP_SL": 2.665000007877051,
+      "adverse_stop_gap_n": 0,
+      "pf12": 0.8532498922702557,
+      "ev12": -0.05297778965400494
+    },
+    {
+      "k": "V1711_LOCAL_OPPOSING",
+      "n": 3,
+      "ready": 3,
+      "win": 3,
+      "net12": 0.8610735315796072,
+      "net16": 0.7851537882831274,
+      "gain12": 0.8610735315796072,
+      "loss12": 0,
+      "outcomes": {
+        "TIMEOUT_240M": 3
+      },
+      "plannedUSD_n": 0,
+      "plannedUSD_TP_SL": 0,
+      "adverse_stop_gap_n": 0,
+      "pf12": null,
+      "ev12": 0.2870245105265357
+    },
+    {
+      "k": "V1711_FLAT_WITHOUT_BREAK",
+      "n": 19,
+      "ready": 13,
+      "win": 5,
+      "net12": 1.4802568628078583,
+      "net16": 1.1477019854370818,
+      "gain12": 5.291448639709173,
+      "loss12": 3.8111917769013144,
+      "outcomes": {
+        "SL": 1,
+        "TIMEOUT_240M": 10,
+        "LIMIT_TTL_NO_CHART_FILL": 2,
+        "TP": 2,
+        "CENSORED_POST_FILL": 4
+      },
+      "plannedUSD_n": 3,
+      "plannedUSD_TP_SL": 12.88845910720411,
+      "adverse_stop_gap_n": 0,
+      "pf12": 1.3883973700246015,
+      "ev12": 0.1138659125236814
+    },
+    {
+      "k": "CAT_A_HTF_NEUTRAL_BOTH_ZERO",
+      "n": 1,
+      "ready": 0,
+      "win": 0,
+      "net12": 0,
+      "net16": 0,
+      "gain12": 0,
+      "loss12": 0,
+      "outcomes": {
+        "LIMIT_TTL_NO_CHART_FILL": 1
+      },
+      "plannedUSD_n": 0,
+      "plannedUSD_TP_SL": 0,
+      "adverse_stop_gap_n": 0,
+      "pf12": null,
+      "ev12": null
+    },
+    {
+      "k": "ALFA_CLEAN_COST_R_GT_0_12",
+      "n": 28,
+      "ready": 18,
+      "win": 2,
+      "net12": -15.608297592955292,
+      "net16": -16.617666429239893,
+      "gain12": 1.6672426829268183,
+      "loss12": 17.27554027588211,
+      "outcomes": {
+        "SL": 14,
+        "LIMIT_TTL_NO_CHART_FILL": 3,
+        "TIMEOUT_240M": 3,
+        "CENSORED_POST_FILL": 6,
+        "TP": 1,
+        "CENSORED_TTL": 1
+      },
+      "plannedUSD_n": 15,
+      "plannedUSD_TP_SL": -65.46803677991454,
+      "adverse_stop_gap_n": 0,
+      "pf12": 0.09650885913272468,
+      "ev12": -0.8671276440530717
+    },
+    {
+      "k": "ALFA_PRIMARY_NET_TP_LT_10",
+      "n": 11,
+      "ready": 7,
+      "win": 2,
+      "net12": -2.2403856474162245,
+      "net16": -2.5062304980129806,
+      "gain12": 0.5548115171650237,
+      "loss12": 2.795197164581248,
+      "outcomes": {
+        "SL": 2,
+        "LIMIT_TTL_NO_CHART_FILL": 2,
+        "TIMEOUT_240M": 5,
+        "CENSORED_POST_FILL": 2
+      },
+      "plannedUSD_n": 2,
+      "plannedUSD_TP_SL": -12.219211015280758,
+      "adverse_stop_gap_n": 0,
+      "pf12": 0.19848743558958953,
+      "ev12": -0.32005509248803204
+    },
+    {
+      "k": "V173_SIDE_HEAT_CAP",
+      "n": 39,
+      "ready": 23,
+      "win": 18,
+      "net12": 1.300213073844432,
+      "net16": 0.615887259492104,
+      "gain12": 5.9002074359529075,
+      "loss12": 4.599994362108474,
+      "outcomes": {
+        "TIMEOUT_240M": 19,
+        "SL": 4,
+        "LIMIT_TTL_NO_CHART_FILL": 4,
+        "CENSORED_POST_FILL": 9,
+        "UNKNOWN_PLACEMENT_PARTIAL_MINUTE": 1,
+        "CENSORED_TTL": 1,
+        "CENSORED_START": 1
+      },
+      "plannedUSD_n": 4,
+      "plannedUSD_TP_SL": -25.163288135234122,
+      "adverse_stop_gap_n": 0,
+      "pf12": 1.2826553624836319,
+      "ev12": 0.05653100321062748
+    },
+    {
+      "k": "V168_SYMBOL_BUSY",
+      "n": 20,
+      "ready": 6,
+      "win": 3,
+      "net12": -1.708356683844466,
+      "net16": -1.9359915811499853,
+      "gain12": 1.68020222953386,
+      "loss12": 3.3885589133783256,
+      "outcomes": {
+        "LIMIT_TTL_NO_CHART_FILL": 5,
+        "TIMEOUT_240M": 3,
+        "CENSORED_POST_FILL": 9,
+        "SL": 3
+      },
+      "plannedUSD_n": 3,
+      "plannedUSD_TP_SL": -17.26856945371436,
+      "adverse_stop_gap_n": 0,
+      "pf12": 0.4958456596107198,
+      "ev12": -0.28472611397407765
+    },
+    {
+      "k": "PHASE2_PENDING_REPLACEMENT_UNPROVEN",
+      "n": 7,
+      "ready": 3,
+      "win": 1,
+      "net12": -0.6823696598639577,
+      "net16": -0.7606198639455903,
+      "gain12": 0.8089142857142737,
+      "loss12": 1.4912839455782314,
+      "outcomes": {
+        "LIMIT_TTL_NO_CHART_FILL": 4,
+        "TIMEOUT_240M": 2,
+        "SL": 1
+      },
+      "plannedUSD_n": 1,
+      "plannedUSD_TP_SL": -7.04666631416269,
+      "adverse_stop_gap_n": 0,
+      "pf12": 0.5424280789133183,
+      "ev12": -0.2274565532879859
+    },
+    {
+      "k": "V176_BTC_BEARISH_LONG_LAGGARD",
+      "n": 1,
+      "ready": 0,
+      "win": 0,
+      "net12": 0,
+      "net16": 0,
+      "gain12": 0,
+      "loss12": 0,
+      "outcomes": {
+        "LIMIT_TTL_NO_CHART_FILL": 1
+      },
+      "plannedUSD_n": 0,
+      "plannedUSD_TP_SL": 0,
+      "adverse_stop_gap_n": 0,
+      "pf12": null,
+      "ev12": null
+    },
+    {
+      "k": "ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN",
+      "n": 6,
+      "ready": 5,
+      "win": 1,
+      "net12": -3.96157068652281,
+      "net16": -4.170059800190633,
+      "gain12": 0.28410697674418806,
+      "loss12": 4.2456776632669975,
+      "outcomes": {
+        "TIMEOUT_240M": 2,
+        "SL": 3,
+        "CENSORED_POST_FILL": 1
+      },
+      "plannedUSD_n": 3,
+      "plannedUSD_TP_SL": -16.822780534552344,
+      "adverse_stop_gap_n": 0,
+      "pf12": 0.06691675611698962,
+      "ev12": -0.792314137304562
+    },
+    {
+      "k": "CAT_A_EXHAUSTED_IMPULSE",
+      "n": 1,
+      "ready": 1,
+      "win": 1,
+      "net12": 2.145924999999993,
+      "net16": 2.090399999999993,
+      "gain12": 2.145924999999993,
+      "loss12": 0,
+      "outcomes": {
+        "TP": 1
+      },
+      "plannedUSD_n": 1,
+      "plannedUSD_TP_SL": 10.022830071949487,
+      "adverse_stop_gap_n": 0,
+      "pf12": null,
+      "ev12": 2.145924999999993
+    },
+    {
+      "k": "V168_ACTIVE_RISK_BUSY",
+      "n": 39,
+      "ready": 4,
+      "win": 3,
+      "net12": 4.020849704099793,
+      "net16": 3.920164430184165,
+      "gain12": 5.124865704099793,
+      "loss12": 1.1040160000000003,
+      "outcomes": {
+        "TP": 3,
+        "LIMIT_TTL_NO_CHART_FILL": 2,
+        "CENSORED_POST_FILL": 33,
+        "SL": 1
+      },
+      "plannedUSD_n": 4,
+      "plannedUSD_TP_SL": 36.32323253818595,
+      "adverse_stop_gap_n": 0,
+      "pf12": 4.642021224420472,
+      "ev12": 1.0052124260249482
+    }
+  ],
+  "edge_fixtures": "Exact Node --selftest 6/6 PASS after independent auditor requested adverse gap-open and LIMIT gap-through-stop fixtures. Package analyze rerun on reconstructed compact whole cohort: all 1001 terminal counts and 226 distinct geometry bonds unchanged; no adverse-gap stops in this cohort, hence first-event metrics unchanged; added exact JIT scoped sensitivity via serialized-event hash.",
+  "recommendation": "NO-GO for changing any gate; cost and net-TP protective in this proxy; FLAT small conditional positive but only 13 mature event-route cases; capacity and fresh-data protections remain requirements. One exactly bound HIGH_FREQ_FRESH_GEOMETRY chart TIMEOUT at 240m +0.074/+0.037 R (12/16bp), no confirmed execution/P&L; V176_DEPTH_COUNT_AGAINST remains exact impact UNKNOWN due sibling variants. Combined LIMIT too far/not resting not distinguishable.",
+  "by_jit_exact_bound": [
+    {
+      "k": "HIGH_FREQ_FRESH_GEOMETRY",
+      "n": 1,
+      "ready": 1,
+      "win": 1,
+      "net12": 0.07425653206650175,
+      "net16": 0.03744893111638328,
+      "gain12": 0.07425653206650175,
+      "loss12": 0,
+      "outcomes": {
+        "TIMEOUT_240M": 1
+      },
+      "plannedUSD_n": 0,
+      "plannedUSD_TP_SL": 0,
+      "adverse_stop_gap_n": 0,
+      "pf12": null,
+      "ev12": 0.07425653206650175
+    },
+    {
+      "k": "JIT_DEALS_TRADE_FLOW_INVALID",
+      "n": 1,
+      "ready": 1,
+      "win": 0,
+      "net12": -0.3692962962962934,
+      "net16": -0.39362962962962667,
+      "gain12": 0,
+      "loss12": 0.3692962962962934,
+      "outcomes": {
+        "TIMEOUT_240M": 1
+      },
+      "plannedUSD_n": 0,
+      "plannedUSD_TP_SL": 0,
+      "adverse_stop_gap_n": 0,
+      "pf12": 0,
+      "ev12": -0.3692962962962934
+    }
+  ]
+}
