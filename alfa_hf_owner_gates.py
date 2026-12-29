@@ -56,5 +56,23 @@ def category(c,res):
             'triggered_guards':residual,'allowed':not residual,
             'primary_reason':residual[0] if residual else None}
 
+def retained_quality_cost_reason(c):
+    """Revalidate actual costs on a new admission after quote/Plan-B refresh.
+
+    A previous observation is restrictive here: it cannot ever grant scope or
+    eligibility. Existing positions are not re-sized or re-evaluated.
+    """
+    if not hf.active():return None
+    meta=c.get('v167_expected') or {}
+    tags=(c.get('v171_quarantine_status'),meta.get('v171_quarantine_status')) if isinstance(meta,dict) else (c.get('v171_quarantine_status'),)
+    quarantine=any(isinstance(t,dict) and t.get('policy')==VERSION and t.get('bypassed') is True for t in tags)
+    cat=c.get('cat_a_status')
+    category=isinstance(cat,dict) and cat.get('policy')==VERSION and bool(cat.get('passive_guards'))
+    if not (quarantine or category):return None
+    proof=clean.cost_proof(c)
+    if proof is None:return 'ALFA_CLEAN_COST_R_UNKNOWN'
+    if proof['within_cap'] is not True:return 'ALFA_CLEAN_COST_R_GT_0_12'
+    return clean.gross_reason(c)
+
 def copy_tags(c):
     return {k:deepcopy(c[k]) for k in TAGS if k in c}

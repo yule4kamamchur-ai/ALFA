@@ -830,6 +830,8 @@ def _primary_final_floor_reason(c,net_tp):
     if independent_shadow.current_policy() is not None:return None
     target_reason=_primary_target_origin_reason(c,required=True)
     if target_reason:return target_reason
+    cost_reason=hf_gates.retained_quality_cost_reason(c)
+    if cost_reason:return cost_reason
     if c.get('order_type')=='LIMIT' and c.get('v177_two_step_limit'):
         # Existing resting two-stage orders retain chronological management.
         # New repricing is not eligible until both funded geometries prove the floor.
@@ -1648,9 +1650,10 @@ def _cat_a_admit_check(book,pick,now,diag=None):
     Applies to both MARKET and LIMIT entries on primary PAPER only.
     Never modifies Shadow books, SL/TP/BE, Profit Lock, Runner, or risk rules.
     """
+    if independent_shadow.current_policy() is not None:return True,None
     # New-entry-only telemetry: never retain an injected or stale old tag.
     pick.pop('cat_a_status',None)
-    if independent_shadow.current_policy() is not None or not cat_a.guards_enabled():
+    if not cat_a.guards_enabled():
         return True,None
     # A misconfigured activation may hold new admissions only; management continues.
     if _primary_budget_enabled():
@@ -2502,7 +2505,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                             meta=dna.admission(c,z,evidence_history,now,htf_ctx,local,evidence_cache=dna_cache,
                                 btc_pressure=(state.get('btc_macro') or {}).get('pressure'),rel_alpha=base.get('relative_alpha'),
                                 btc_macro=state.get('btc_macro'),passive_probation=True);c['v167_expected']=meta
-                    c.pop('v171_quarantine_status',None)
+                    if private_policy is None:c.pop('v171_quarantine_status',None)
                     if 'v171_quarantine_status' in meta:
                         c['v171_quarantine_status']=deepcopy(meta['v171_quarantine_status']);option['v171_quarantine_status']=deepcopy(meta['v171_quarantine_status'])
                     if actual is None or not meta['eligible']:
