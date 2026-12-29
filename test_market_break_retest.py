@@ -23,6 +23,34 @@ def fixture(side=1):
               quote_valid=True,analysis_fresh=True,trend_tick_valid=True,contract_spec={'fixture':True},quote_ts=now)
     return base,m,f,m15,h,now
 
+def same_geometry_fixture(side=1):
+    """Closed M1/M5/M15/H1 agree exactly; deterministic synthetic source."""
+    step=900000; n=96; flat=8; width=2.13; f=[]
+    for i in range(n):
+        mid=60+i*(39.8/(n-flat-1)) if i<n-flat else 99.8
+        for j in range(3):
+            hi,lo=(mid+width,mid-width) if i<n-flat else (100.,99.6)
+            f.append(b(T-n*step+i*step+j*300000,mid-.04 if i<n-flat else 99.8,hi,lo,mid,100.))
+    f[-1]=b(T-300000,99.85,100.55,99.8,100.3,200.)
+    m=[b(x.ts+j*60000,x.open if j==0 else x.close,x.high,x.low,x.close,x.volume/5)
+       for x in f for j in range(5)]
+    m += [b(T,100.25,100.30,99.99,100.05),b(T+60000,100.05,100.35,100.,100.25)]
+    def aggregate(rows,base_step,target_step):
+        groups={}
+        for x in rows:groups.setdefault(x.ts//target_step*target_step,[]).append(x)
+        return [b(k,v[0].open,max(x.high for x in v),min(x.low for x in v),v[-1].close,sum(x.volume for x in v))
+                for k,v in groups.items() if len(v)==target_step//base_step and v[0].ts==k]
+    m15,h,h4=[aggregate(f,300000,k) for k in (900000,3600000,14400000)]
+    if side==-1:f,m,m15,h,h4=map(mirror,(f,m,m15,h,h4))
+    assert f==aggregate(m,60000,300000)
+    assert m15==aggregate(f,300000,900000)
+    assert h==aggregate(f,300000,3600000)
+    q=100.25 if side==1 else 99.75;now=T+120500
+    base=dict(symbol='SUI_USDT',tick=.01,bid=q-.01 if side==1 else q,ask=q if side==1 else q+.01,
+              price=q,quote_valid=True,analysis_fresh=True,trend_tick_valid=True,contract_spec={'fixture':True},quote_ts=now)
+    return base,m,f,m15,h,h4,now
+
+
 class MarketBreakRetest(unittest.TestCase):
     def test_first_closed_causal_retest_and_future_prefix(self):
         for side in (1,-1):
@@ -60,6 +88,84 @@ class MarketBreakRetest(unittest.TestCase):
                          [{'signal_event_key':out[0]['signal_event_key'],'order_type':'LIMIT','status':'READY'}],
                          [{**out[0],'stop':out[0]['stop']-.1}]):
             self.assertEqual(len(early.break_retest_market(sc,base,{},now,**{**kw,'existing':existing})[0]),1)
+
+    def test_clean_hf_true_retest_not_suppressed_by_blocked_raw_same_geometry(self):
+        import os
+        from unittest.mock import patch
+        import alfa_clean_profile as clean
+        import alfa_high_freq_paper as hf
+        flag='ALFA_CLEAN_BREAK_RETEST_DEDUP_ENABLED'
+        for side in (1,-1):
+            with self.subTest(side=side):
+                base,m,f,m15,h,_,now=same_geometry_fixture(side)
+                spec=sc.instrument_spec(base['symbol'])
+                kw=dict(m1=m,m5=f,m15=m15,h1=h,spec=spec,market_break_retest=True)
+                direct,dwhy=early.break_retest_market(sc,base,{},now,m=m,f=f,fifteen=m15,hour=h,spec=spec,existing=[])
+                self.assertEqual(dwhy,'READY');expected,=direct
+                with patch.dict(os.environ,{'HIGH_FREQ_PAPER':'true','ALFA_CLEAN_ECONOMICS_V2':'true',flag:'false'}),clean.cycle(True),hf.cycle(True):
+                    self.assertTrue(hf.active())
+                    off,owhy,_=early.select(sc,base,{},now,**kw)
+                    self.assertEqual(owhy[early.BREAK_RETEST],'SAME_EVENT_MARKET_INTENT')
+                    matches=[x for x in off if x['signal_event_key']==expected['signal_event_key'] and
+                        x['order_type']=='MARKET' and all(x[k]==expected[k] for k in ('entry','stop','tp'))]
+                    self.assertTrue(matches)
+                    self.assertTrue(all(not early.is_break_retest_candidate(x) for x in matches))
+                    self.assertTrue(all(clean.canonical_route(dict(x,v167_route=x['setup'],v178_context={'entry_model':early.BREAK_RETEST})) is None for x in matches))
+                with patch.dict(os.environ,{'HIGH_FREQ_PAPER':'true','ALFA_CLEAN_ECONOMICS_V2':'true',flag:'true'}),clean.cycle(True),hf.cycle(True):
+                    on,why,_=early.select(sc,base,{},now,**kw)
+                    self.assertEqual(why[early.BREAK_RETEST],'READY')
+                    new=[x for x in on if early.is_break_retest_candidate(x)]
+                    self.assertEqual(new,[expected])
+                    self.assertEqual([x for x in on if not early.is_break_retest_candidate(x)],off)
+                    self.assertEqual(clean.canonical_route(dict(expected,v167_route=early.BOS,v178_context={'entry_model':early.BREAK_RETEST})),'BREAKOUT_RETEST')
+                    duplicate,dwhy=early.break_retest_market(sc,base,{},now,m=m,f=f,fifteen=m15,hour=h,spec=spec,existing=[expected])
+                    self.assertEqual((duplicate,dwhy),([], 'SAME_EVENT_MARKET_INTENT'))
+                    used,uwhy=early.break_retest_market(sc,base,{expected['signal_event_key']:T},now,m=m,f=f,fifteen=m15,hour=h,spec=spec,existing=[])
+                    self.assertEqual((used,uwhy),([], 'CONSUMED'))
+                for authority,drain in ((False,False),(True,True)):
+                    with patch.dict(os.environ,{'HIGH_FREQ_PAPER':'true','ALFA_CLEAN_ECONOMICS_V2':'true',flag:'true'}),clean.cycle(True,drain=drain),hf.cycle(authority):
+                        self.assertFalse(hf.active())
+                        legacy,lwhy,_=early.select(sc,base,{},now,**kw)
+                        self.assertEqual((legacy,lwhy),(off,owhy))
+
+    def test_same_geometry_retest_through_native_update_no_legacy_probe_enrollment(self):
+        import os
+        from unittest.mock import patch
+        import alfa_high_freq_paper as hf
+        import mexc_profit_v168 as p
+        import test_alfa_atr_raw_detector_fixture as native
+        import alfa_primary_liquidation as liq
+        base,m,f,m15,h,h4,now=same_geometry_fixture()
+        fixture=native.state_fixture
+        def state_fixture():
+            state,inputs,flow,book,series,clock=fixture()
+            self.assertEqual(clock,now)
+            row=state['instruments'][0]
+            row.update(price=base['price'],bid=base['bid'],ask=base['ask'],liquidation_mark=liq.capture_mark(
+                dict(symbol=base['symbol'],timestamp=now,bid1=base['bid'],ask1=base['ask'],fairPrice=(base['bid']+base['ask'])/2),now))
+            inputs[base['symbol']].update(price=base['price'])
+            return state,inputs,flow,book,series,clock
+        def run(flag):
+            with (patch.dict(os.environ,{'HIGH_FREQ_PAPER':'true','ALFA_CLEAN_BREAK_RETEST_DEDUP_ENABLED':flag,
+                    'ALFA_CLEAN_PATH_DIAGNOSTICS_ENABLED':'true'}),hf.cycle(True),
+                    patch.object(native,'source_bars',return_value=(base,(m,f,m15,h,h4),now)),
+                    patch.object(native,'state_fixture',side_effect=state_fixture)):
+                return native.phase2_fixture(enabled=False)
+        off,book_a,gets_a=run('false');on,book_b,gets_b=run('true')
+        a=off['decision_audit']['market_limit_funnel']['native_market_break_retest']
+        b=on['decision_audit']['market_limit_funnel']['native_market_break_retest']
+        self.assertEqual(a['raw'],0)
+        self.assertEqual(b['raw'],1)
+        model=[r for r in on['clean_path_diagnostics']['records'] if r['canonical_route']=='BREAKOUT_RETEST']
+        self.assertEqual(len(model),1,model)
+        self.assertEqual(model[0]['order_type'],'MARKET')
+        for k in ('v168_probes','v168_probe_history','v168_probe_unfilled'):
+            self.assertEqual(book_a.get(k),book_b.get(k))
+        # The correction is not a trade mandate; all later native geometry,
+        # finance, trend and final JIT/Depth guards remain.
+        self.assertEqual(gets_a,[])
+        self.assertEqual(gets_b,[])
+        self.assertEqual(p.positions(book_a),p.positions(book_b))
 
     def test_native_primary_funnel_new_retest_does_not_bypass_nonpref_or_funding(self):
         import os,copy
