@@ -92,7 +92,11 @@ def issue(c,anchor,known,buffer,original,now):
     c[KEY]=dict(version=VERSION,anchor_tf='M15',anchor=anchor,anchor_known=known,
                 buffer=buffer,original_invalidation=original,decision_ms=now,
                 **{k:c[k] for k in ('symbol','side','entry','stop','order_type','signal_id','signal_event_key')})
-    if active():_SCOPE.get().add(_key(c[KEY]))
+    if active():
+        _SCOPE.get().add(_key(c[KEY]))
+        if os.getenv('ALFA_HF_NEXT_STRUCTURAL_TP_ENABLED')=='true':
+            import alfa_hf_next_structural_tp as next_tp
+            next_tp.register_seed(c)
     return c
 
 def geometry_ok(c):

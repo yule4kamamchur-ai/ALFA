@@ -329,10 +329,19 @@ class NextStructuralRRTests(unittest.TestCase):
                 # into new NATIVE_BASE authority after choosing another level.
                 detector=dict(c,tp=100.+side,target_kind='CONFIRMED_LIQUIDITY')
                 with patch.object(p.alt_horizon,'active',return_value=False):
+                    self.assertEqual(p.potential_targets(detector,series,now,[z(4.)],clean_primary=True,high_freq=True),[])
+                    hf.issue(detector,100.-side*1.9,now-1800000,.1,100.-side,now)
                     alt,=p.potential_targets(detector,series,now,[z(4.)],clean_primary=True,high_freq=True)
                 self.assertEqual(alt['primary_target_origin'],'ALTERNATIVE_BASE')
                 self.assertTrue(nt.valid(alt))
                 self.assertEqual(p._primary_target_origin_reason(alt,required=True),'ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN')
+                # A post-issuance target-kind mutation must not grant the
+                # placeholder's new native BASE authority.
+                only=deepcopy(detector);only.update(signal_id='det-only',signal_event_key='det-only-event')
+                hf.issue(only,100.-side*1.9,now-1800000,.1,100.-side,now)
+                forged=dict(only,tp=100.+side*2,target_kind='SMC_PLACEHOLDER')
+                self.assertTrue(hf.registered(forged));self.assertFalse(nt.selection_scope(forged))
+                self.assertEqual(p.potential_targets(forged,series,now,[z(1.),z(4.)],clean_primary=True,high_freq=True),[])
         # Outside the protected ordinary HF scope the new flag cannot grant a target.
         with patch.dict(os.environ,{nt.FLAG:'true','HIGH_FREQ_PAPER':'true','ALFA_CLEAN_ECONOMICS_V2':'true'}),clean.cycle(False),hf.cycle(False):
             self.assertFalse(nt.scope(c))

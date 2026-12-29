@@ -477,6 +477,15 @@ class MarketBreakRetest(unittest.TestCase):
         self.assertEqual(active['v167_expected']['v171_break_retest_nonpref_receipt']['former_rejection'],
                          'V171_NONPREF_MARKET_NEEDS_PROOF')
         self.assertTrue(p._valid_primary_leverage_record(active,active['sizing']))
+        # A later cycle's transient next-target registry cannot retroactively
+        # invalidate an already funded legacy native target record.
+        import alfa_hf_next_structural_tp as nt
+        import alfa_clean_profile as clean
+        old_candidate=active['sizing']['primary_leverage_witness']['candidate']
+        with patch.dict(os.environ,{'HIGH_FREQ_PAPER':'true','ALFA_CLEAN_ECONOMICS_V2':'true',nt.FLAG:'true'}),clean.cycle(True),hf.cycle(True):
+            hf._SCOPE.get().add(nt._identity_key(old_candidate))
+            self.assertTrue(nt.required(old_candidate))
+            self.assertTrue(p._valid_primary_leverage_record(active,active['sizing']))
         for k in ('v168_probes','v168_probe_history','v168_probe_unfilled'):
             self.assertEqual(book.get(k),old.get(k))
 
@@ -542,5 +551,10 @@ class MarketBreakRetest(unittest.TestCase):
         self.assertGreaterEqual(active['v168_barrier_count'],1)
         self.assertGreaterEqual(active['sizing']['v168_net_tp_usd'],10.)
         self.assertTrue(p._valid_primary_leverage_record(active,active['sizing']))
+        retained=copy.deepcopy(active);retained['tp']+=.5;retained['stop']+=.1
+        with patch.dict(os.environ,{flag:'false','HIGH_FREQ_PAPER':'false'}),hf.cycle(False):
+            self.assertTrue(p._valid_primary_leverage_record(retained,retained['sizing']))
+        bad=copy.deepcopy(active);bad.pop('tp_mode');bad.pop('tp_next_structural_receipt')
+        self.assertFalse(p._valid_primary_leverage_record(bad,bad['sizing']))
         for k in ('v168_probes','v168_probe_history','v168_probe_unfilled'):
             self.assertEqual(book.get(k),old.get(k))

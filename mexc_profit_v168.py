@@ -583,7 +583,7 @@ def _valid_primary_leverage_record(a,z):
             if c.get(k)!=a.get(k):return False
         if c['entry']!=a['entry'] or c['stop']!=a['initial_stop']:return False
         if c[PRIMARY_TARGET_ORIGIN]!=a.get(PRIMARY_TARGET_ORIGIN):return False
-        if next_tp.required(c) or next_tp.required(a):
+        if any(k in x for x in (c,a) for k in (next_tp.KEY,'tp_mode')):
             if (not v2_receipt or c.get(next_tp.KEY)!=a.get(next_tp.KEY) or c.get('tp_mode')!=a.get('tp_mode')
                     or not next_tp.valid(c,historical=True)):return False
         if c[PRIMARY_TARGET_ORIGIN]=='ALTERNATIVE_BASE':

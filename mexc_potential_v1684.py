@@ -97,7 +97,7 @@ def levels(c,series,now,smc_zones=(),*,capture_alt=False,clean_primary=False,hig
     trace=horizon_diag.source_trace(now) if capture_alt else None
     clean=clean_primary is True
     high_freq=high_freq is True and clean
-    next_capture=high_freq and next_tp.scope(c)
+    next_capture=high_freq and next_tp.selection_scope(c)
     next_sources={}
     if clean:
         # The caller's native structure map is causal. Do not let malformed

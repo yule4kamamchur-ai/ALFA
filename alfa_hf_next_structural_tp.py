@@ -36,6 +36,22 @@ def _item(c,row,source):
     g,d=distance(c,row['tp'])
     return dict(tp=row['tp'],gross_rr=str(g/d),target_kind=row['target_kind'],source=deepcopy(source))
 
+def _seed_key(c,original_kind,original_tp):
+    # Original detector/placeholder price and target kind bound at native M15
+    # issuance, not inferred from a subsequent candidate mutation.
+    identity=[c.get(k) for k in FIELDS if k!='tp']+[original_kind,original_tp]
+    return VERSION+':seed:'+json.dumps(identity,separators=(',',':'),allow_nan=False)
+
+def register_seed(c):
+    if scope(c):
+        try:hf._SCOPE.get().add(_seed_key(c,c.get('target_kind'),c.get('tp')))
+        except (ValueError,TypeError):pass
+
+def selection_scope(c):
+    if not scope(c):return False
+    try:return _seed_key(c,c.get('target_kind'),c.get('tp')) in hf._SCOPE.get()
+    except (ValueError,TypeError):return False
+
 def select(c,rows,sources,detector,now):
     """Return (choice, reason). Existing reachable distinct list only.
 
@@ -44,7 +60,7 @@ def select(c,rows,sources,detector,now):
     """
     if not rows:return None,None
     nearest=min(rows,key=lambda x:distance(c,x['tp'])[0])
-    if not scope(c):return nearest,None
+    if not selection_scope(c):return nearest,None
     try:
         g,d=distance(c,nearest['tp'])
         if g>=MIN*d:return nearest,None
@@ -86,17 +102,18 @@ def _source_ok(item,c,now):
                 and source['target_kind']==item['target_kind'] and item['target_kind'] in
                 ('CONFIRMED_LIQUIDITY','V1684_CONFIRMED_ZONE','V168_CONFIRMED_SWING'))
     step=source['step']
-    if step not in (300000,900000,3600000,14400000) or type(step) is not int:return False
+    if step not in (300000,900000,3600000,14400000) or type(step) is not int or known%step:return False
     if item['target_kind']!='V1684_CONFIRMED_ZONE' or directional_round(p,c['tick'],-s)!=tp:return False
     if kind=='SWING':
         return (set(source)=={'type','step','price','center','known','crossed'}
-                and type(source['center']) is int and source['center']>0
+                and type(source['center']) is int and source['center']>0 and source['center']%step==0
                 and known==source['center']+step*(3 if step==300000 else 2) and type(source['crossed']) is bool)
     if kind=='OPPOSING_ZONE':
         return (set(source)=={'type','step','price','known','low','high','side','kind','touches'}
                 and type(source['side']) is int and source['side']==-s
                 and type(source['kind']) is str and bool(source['kind'])
                 and type(source['touches']) is int and source['touches']>=0
+                and all(type(source[k]) in (int,float) and math.isfinite(source[k]) for k in ('low','high'))
                 and 0<source['low']<=source['high'] and p==(source['low'] if s==1 else source['high']))
     return False
 
@@ -128,7 +145,8 @@ def valid(c,*,historical=False):
             if origin!='NATIVE_DETECTOR' or m['original_kind']=='SMC_PLACEHOLDER':return False
         elif g>BASE_MAX*d or origin!=('NATIVE_BASE' if m['original_kind']=='SMC_PLACEHOLDER' else 'ALTERNATIVE_BASE'):
             return False
-        if not historical and (not scope(c) or _key(m) not in hf._SCOPE.get()):return False
+        if not historical and (not scope(c) or _key(m) not in hf._SCOPE.get()
+                or _seed_key(c,m['original_kind'],m['original_tp']) not in hf._SCOPE.get()):return False
         return True
     except (KeyError,TypeError,ValueError,InvalidOperation,OverflowError,ZeroDivisionError):
         return False
@@ -139,7 +157,9 @@ def _identity_key(c):return VERSION+':identity:'+json.dumps([c.get(k) for k in F
 def issue(c):
     """Called only after native origin classification and frozen identity."""
     if not scope(c) or not valid(c,historical=True):return False
-    hf._SCOPE.get().add(_key(c[KEY]))
+    m=c[KEY]
+    if _seed_key(c,m['original_kind'],m['original_tp']) not in hf._SCOPE.get():return False
+    hf._SCOPE.get().add(_key(m))
     hf._SCOPE.get().add(_identity_key(c))
     return True
 
