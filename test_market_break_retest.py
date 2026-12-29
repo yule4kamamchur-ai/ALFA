@@ -520,12 +520,20 @@ class MarketBreakRetest(unittest.TestCase):
             row['relative_alpha']={'available':True,'label':'NEUTRAL'}
             return state,inputs,flow,book,series,now
         flag='ALFA_HF_NEXT_STRUCTURAL_TP_ENABLED'
-        def run(enabled):
+        catflag='ALFA_HF_ALLOW_CAT_A_NEUTRAL'
+        from contextlib import nullcontext
+        native_cat=p.cat_a.evaluate_entry_cat_a
+        def neutral_cat(payload,**kwargs):
+            ctx={**(payload.get('context') or {}),'htf_state':'TRANSITION',
+                 'alt_trend_v1':{'h1_side':0,'m15_side':0,'confirmation':'BREAK_ONLY'}}
+            return native_cat({**payload,'context':ctx},**kwargs)
+        def run(enabled,neutral=None):
             with patch.dict(os.environ,{'HIGH_FREQ_PAPER':'true','ALFA_CLEAN_ECONOMICS_V2':'true',
                     'ALFA_CLEAN_BREAK_RETEST_DEDUP_ENABLED':'true','ALFA_CLEAN_BREAK_RETEST_NONPREF_PAPER_ENABLED':'true',flag:enabled,
-                    'ALFA_CLEAN_PATH_DIAGNOSTICS_ENABLED':'true'}),hf.cycle(True), \
+                    'ALFA_CLEAN_PATH_DIAGNOSTICS_ENABLED':'true',catflag:'true' if neutral=='on' else 'false'}),hf.cycle(True), \
                     patch.object(native,'source_bars',side_effect=source), \
-                    patch.object(native,'state_fixture',side_effect=state_fixture):
+                    patch.object(native,'state_fixture',side_effect=state_fixture), \
+                    (patch.object(p.cat_a,'evaluate_entry_cat_a',side_effect=neutral_cat) if neutral is not None else nullcontext()):
                 return native.phase2_fixture(enabled=False)
         off,old,old_calls=run('false')
         on,book,calls=run('true')
@@ -558,3 +566,17 @@ class MarketBreakRetest(unittest.TestCase):
         self.assertFalse(p._valid_primary_leverage_record(bad,bad['sizing']))
         for k in ('v168_probes','v168_probe_history','v168_probe_unfilled'):
             self.assertEqual(book.get(k),old.get(k))
+        # Full ordinary Phase2 path with an injected, genuine Category A
+        # HTF-neutral/BREAK_ONLY evaluator input, not a bypassed evaluator.
+        blocked,blocked_book,blocked_calls=run('true',neutral='off')
+        released,released_book,released_calls=run('true',neutral='on')
+        self.assertFalse(blocked_calls);self.assertFalse(p.positions(blocked_book))
+        self.assertEqual(len(released_calls),2)
+        chosen,=p.positions(released_book)
+        self.assertEqual((chosen['entry'],chosen['initial_stop'],chosen['tp']),(100.25,99.17,102.6))
+        self.assertEqual(chosen['cat_a_status']['passive_guards'],
+                         ['CAT_A_HTF_NEUTRAL_BOTH_ZERO','CAT_A_BREAK_ONLY_IN_TRANSITION'])
+        self.assertEqual(chosen['cat_a_status']['remaining_guards'],[])
+        self.assertTrue(p._valid_primary_leverage_record(chosen,chosen['sizing']))
+        self.assertEqual(released['two_phase_scan']['stage2']['selected'],1)
+

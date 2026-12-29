@@ -14,6 +14,7 @@ import alfa_clean_profile as clean_profile
 import alfa_clean_path_diag as clean_diag
 import alfa_high_freq_paper as hf
 import alfa_hf_next_structural_tp as next_tp
+import alfa_hf_owner_gates as hf_gates
 import alfa_hf_funded_margin as hf_margin
 import alfa_evaluation_epoch as evaluation_epoch
 from mexc_risk_v172 import (MAX_LEVERAGE, MIN_LEVERAGE, MAX_RISK,
@@ -1005,6 +1006,12 @@ def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,ta
         gross_reason=clean_profile.gross_reason(c) if clean_v2 else _primary_final_gross_reason(e,stop,tp,s)
         if gross_reason:return fail(gross_reason)
     rr=s*(tp-e)/d
+    # Preserve the low-RR cost proof, and expose the real cause when the old
+    # reference check would otherwise mask it as legacy TARGET_R_RANGE.
+    owner_rr=(clean_v2 or (research and clean_reference is True)) and hf_gates.rr_scope(c)
+    if owner_rr and rr<1.8-1e-8:
+        why=clean_profile.gross_reason(c)
+        if why:return fail(why)
     if not math.isfinite(rr) or (rr<1.8-1e-8 and not ((clean_v2 or (research and clean_reference is True and clean_profile.structural_scope(c))) and not clean_profile.gross_reason(c))):return fail('V168_TARGET_R_RANGE')
     if rr>MAX_RR+1e-8 and not (
             (c.get('target_kind') in ('V1684_CONFIRMED_ZONE','V1688_MEASURED_MOVE') and c.get('model_schema') in SCHEMAS
@@ -1012,7 +1019,8 @@ def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,ta
             or ((clean_v2 or (research and clean_reference is True)) and _clean_hf_native_high_rr(c)
                 and c.get(PRIMARY_TARGET_ORIGIN)=='NATIVE_DETECTOR'
                 and c.get('_clean_v2_primary_target') is True
-                and not _primary_target_origin_reason(c,required=True))):
+                and not _primary_target_origin_reason(c,required=True))
+            or (owner_rr and hf_gates.high_rr_ok(c))):
         return fail('V168_TARGET_R_RANGE')
     if primary_final and not research and independent_shadow.current_policy() is None and not _primary_native_cost_known(c):
         return fail('ALFA_PRIMARY_NET_TP_UNKNOWN')
@@ -1364,7 +1372,7 @@ def potential_targets(c,series,now,smc_zones=(),*,clean_primary=False,high_freq=
     """Structural candidates for every route, with separate policy schemas.
     Retain the existing policy as control. All changed targets are new evidence.
     """
-    out=[];seen=set()
+    out=[];seen=set();owner_extended=set()
     levels=(potential.levels(c,series,now,smc_zones,capture_alt=alt_horizon.active(),clean_primary=True,**({'high_freq':True} if high_freq is True else {})) if clean_primary else
             potential.levels(c,series,now,smc_zones,capture_alt=True) if alt_horizon.active() else potential.levels(c,series,now,smc_zones))
     for x in levels:
@@ -1377,8 +1385,15 @@ def potential_targets(c,series,now,smc_zones=(),*,clean_primary=False,high_freq=
         if x['rr']>4.0+1e-8 and x.get('target_kind') not in ('V1684_CONFIRMED_ZONE','V1688_MEASURED_MOVE') and not (
                 clean_primary is True and high_freq is True and x.get('tp')==c.get('tp')
                 and x.get('target_kind')==c.get('target_kind') and _clean_hf_native_high_rr(x)):
-            clean_diag.note('EXT_TARGET_KIND_BLOCKED')
-            continue
+            # Defer ONLY this next-target detector kind check until its exact
+            # original native identity and PR206 source receipt are issued.
+            if (os.getenv(hf_gates.RR_FLAG)=='true' and clean_primary is True and high_freq is True
+                    and next_tp.KEY in x and next_tp.scope(c) and x.get('tp')==c.get('tp')
+                    and x.get('target_kind')==c.get('target_kind')):
+                owner_extended.add(id(x))
+            else:
+                clean_diag.note('EXT_TARGET_KIND_BLOCKED')
+                continue
         changed=x.get('target_kind') in ('V1684_CONFIRMED_ZONE','V1688_MEASURED_MOVE') or c.get('v1684_entry_optimizer') or c.get('v1684_reconstructed') or c.get('v1684_deferred_target')
         if changed:
             policy='MEASURED_MOVE' if x.get('target_kind')=='V1688_MEASURED_MOVE' else c.get('setup_timeframe','M15') if c.get('v1684_reconstructed') else 'SMC_'+x['v1686_target_zone'] if x.get('v1686_target_zone') else 'LIMIT' if c.get('v1684_entry_optimizer') and c.get('order_type')=='LIMIT' else 'STRUCTURE'
@@ -1417,6 +1432,8 @@ def potential_targets(c,series,now,smc_zones=(),*,clean_primary=False,high_freq=
             x['_clean_v2_primary_target']=True
             if next_tp.KEY in x and not next_tp.issue(x):
                 clean_diag.note('NEXT_STRUCTURAL_TARGET_PROOF_UNKNOWN');continue
+            if id(x) in owner_extended and not hf_gates.high_rr_ok(x):
+                clean_diag.note('EXT_TARGET_KIND_BLOCKED');continue
             proved.append(x)
         out=proved
     return out
@@ -1620,7 +1637,7 @@ def _cat_a_observation(book,pick,now,res):
     # A consumed duplicate never reached the ATR check: not the same as missing data.
     if res.get('atr_status') in ('KNOWN','UNKNOWN'):
         st['atr_known' if res['atr_status']=='KNOWN' else 'atr_unknown']+=1
-    for reason in set(res['triggered_guards']):
+    for reason in set(res.get('observed_triggered_guards',res['triggered_guards'])):
         st['by_reason'][reason]=st['by_reason'].get(reason,0)+1
     return True
 
@@ -1686,6 +1703,7 @@ def _cat_a_admit_check(book,pick,now,diag=None):
         if payload['quote_ts'] is None:payload['quote_ts']=facts.get('quote_ts')
         if not facts['atr_valid']:payload['context']={**payload['context'],'local_move_atr':None}
     res=cat_a.evaluate_entry_cat_a(payload,now_ts=now,cfg=cfg)
+    res=hf_gates.category(pick,res)
     fresh=_cat_a_observation(book,pick,now,res)
     if not res['allowed']:
         reason=res['primary_reason'] or 'CAT_A_BLOCKED'
@@ -1951,6 +1969,7 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
                     ok,_r=_cat_a_admit_check(trial,staged,decision_ms,diag=deepcopy({staged["symbol"]:diag.get(staged["symbol"],{})}))
                     if not ok or _primary_final_floor_reason(staged,z.get('v168_net_tp_usd')):
                         return None
+                    if 'cat_a_status' in staged:candidate['cat_a_status']=deepcopy(staged['cat_a_status'])
                     return z
             # Optional ATR child. Only the baseline remains in the rank queue;
             # the child must independently pass actual funded economics/CatA.
@@ -2480,6 +2499,8 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                             meta=dna.admission(c,z,evidence_history,now,htf_ctx,local,evidence_cache=dna_cache,
                                 btc_pressure=(state.get('btc_macro') or {}).get('pressure'),rel_alpha=base.get('relative_alpha'),
                                 btc_macro=state.get('btc_macro'),passive_probation=True);c['v167_expected']=meta
+                    if 'v171_quarantine_status' in meta:
+                        c['v171_quarantine_status']=deepcopy(meta['v171_quarantine_status']);option['v171_quarantine_status']=deepcopy(meta['v171_quarantine_status'])
                     if actual is None or not meta['eligible']:
                         reason=c.get('alpha_execution_reason') if actual is None else meta['status'];option['reason']=reason;rejections.append(reason)
                         if route_diag.get(name) not in ('ELIGIBLE','V180_CHALLENGER_ELIGIBLE'):route_diag[name]=reason
@@ -2731,7 +2752,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         if a.get('phase')!='PENDING_LIMIT':update_reversal_risk(a,state.get('btc_macro'),now,inst=next((x for x in (state.get('instruments') or []) if x.get('symbol')==a.get('symbol')),None))
         diag.setdefault(a['symbol'],{}).update(disposition='PENDING_LIMIT' if a['phase']=='PENDING_LIMIT' else 'IN_TRADE',route=a.get('v167_route'),expected=a.get('v167_expected'))
     from alfa_rank_modifiers import copy_receipt as rank_receipt
-    summary=dict(mode='PAPER_SEPARATE_ACCOUNT',started_ts=book['started_ts'],asof_ts=now,cycles=book['cycles'],initial_deposit=starting_balance(book),balance_usdt=bal,equity_usdt=eq,realised_usdt=net,policy_realised_usdt=net-float(book.get(CAPITAL_KEY,{}).get('pre_upgrade_realised_usdt',0.)),capital_migration=dict(book.get(CAPITAL_KEY,{})),trades=n,wins=wins,wr_pct=100*wins/n if n else None,pf=gp/gl if gl else None,scan_mdd_usdt=book['mdd'],reserved_usdt=used,risk_budget_usdt=cap['risk_usd'],risk_policy='V168_TWO_RISK_SLOTS',max_positions=MAX_POSITIONS,max_unprotected=MAX_UNPROTECTED,position_margin_usdt=position_margin_limit(),max_trade_risk_usdt=TRADE_RISK,portfolio_risk_usdt=PORTFOLIO_RISK,**slots,free_margin_usdt=max(0.,cap['deposit_usdt']-margin),reserved_notional_usdt=nom,margin_used_usdt=margin,notional_cap_usdt=cap['notional_usd'],over_cap=slots['unprotected_count']>MAX_UNPROTECTED or len(active)>MAX_POSITIONS or used>cap['risk_usd']+1e-6 or nom>cap['notional_usd']+1e-6 or margin>cap['deposit_usdt']+1e-6,open_count=len(active),open_positions=[{**rank_receipt(a),**passive_gates.copy_tag(a),**tape_absence.copy_tag(a),**{k:a.get(k) for k in ('symbol','side','entry','stop','tp','phase','pnl_usd','v167_route','v167_expected','v168_tp_band','v168_barrier_count','v171_runner','v171_asset_class','v171_entry','v171_locked','v177_two_step_limit','v177_limit_stage','v177_distal_entry','v177_prox_entry','v177_prox_risk','v177_repriced_ts','v177_reversal_risk','v177_reversal_risk_ts')},'planned_loss_usd':exposure(a,now)[0],'locked_profit_usd':locked_profit(a,now),'net_tp_usd':a['sizing']['v168_net_tp_usd']} for a in active],recent_closed=sorted(hist,key=lambda h:h['closed_ts'],reverse=True)[:3],weekly_closed_usdt=sum(h['net_usd'] for h in hist if h['closed_ts']>=cut) if covered else None,weekly_full=covered and book['started_ts']<=cut,v168=diag,shadow_open=len(book.get('v168_probes',{})),shadow_closed=len(book.get('v168_probe_history',[])),allow_new=allow_new and not entry_quiet,quiet_hours_active=quiet_hours,quiet_hours_window=f'{_q_start:02d}:00-{_q_end:02d}:00 Europe/Kyiv',admissions=book.get('admissions',0),extra_spread_bps=4)
+    summary=dict(mode='PAPER_SEPARATE_ACCOUNT',started_ts=book['started_ts'],asof_ts=now,cycles=book['cycles'],initial_deposit=starting_balance(book),balance_usdt=bal,equity_usdt=eq,realised_usdt=net,policy_realised_usdt=net-float(book.get(CAPITAL_KEY,{}).get('pre_upgrade_realised_usdt',0.)),capital_migration=dict(book.get(CAPITAL_KEY,{})),trades=n,wins=wins,wr_pct=100*wins/n if n else None,pf=gp/gl if gl else None,scan_mdd_usdt=book['mdd'],reserved_usdt=used,risk_budget_usdt=cap['risk_usd'],risk_policy='V168_TWO_RISK_SLOTS',max_positions=MAX_POSITIONS,max_unprotected=MAX_UNPROTECTED,position_margin_usdt=position_margin_limit(),max_trade_risk_usdt=TRADE_RISK,portfolio_risk_usdt=PORTFOLIO_RISK,**slots,free_margin_usdt=max(0.,cap['deposit_usdt']-margin),reserved_notional_usdt=nom,margin_used_usdt=margin,notional_cap_usdt=cap['notional_usd'],over_cap=slots['unprotected_count']>MAX_UNPROTECTED or len(active)>MAX_POSITIONS or used>cap['risk_usd']+1e-6 or nom>cap['notional_usd']+1e-6 or margin>cap['deposit_usdt']+1e-6,open_count=len(active),open_positions=[{**rank_receipt(a),**passive_gates.copy_tag(a),**tape_absence.copy_tag(a),**hf_gates.copy_tags(a),**{k:a.get(k) for k in ('symbol','side','entry','stop','tp','phase','pnl_usd','v167_route','v167_expected','v168_tp_band','v168_barrier_count','v171_runner','v171_asset_class','v171_entry','v171_locked','v177_two_step_limit','v177_limit_stage','v177_distal_entry','v177_prox_entry','v177_prox_risk','v177_repriced_ts','v177_reversal_risk','v177_reversal_risk_ts')},'planned_loss_usd':exposure(a,now)[0],'locked_profit_usd':locked_profit(a,now),'net_tp_usd':a['sizing']['v168_net_tp_usd']} for a in active],recent_closed=sorted(hist,key=lambda h:h['closed_ts'],reverse=True)[:3],weekly_closed_usdt=sum(h['net_usd'] for h in hist if h['closed_ts']>=cut) if covered else None,weekly_full=covered and book['started_ts']<=cut,v168=diag,shadow_open=len(book.get('v168_probes',{})),shadow_closed=len(book.get('v168_probe_history',[])),allow_new=allow_new and not entry_quiet,quiet_hours_active=quiet_hours,quiet_hours_window=f'{_q_start:02d}:00-{_q_end:02d}:00 Europe/Kyiv',admissions=book.get('admissions',0),extra_spread_bps=4)
     if _primary_budget_enabled():summary.update(max_leverage=PRIMARY_MAX_LEVERAGE,primary_leverage_policy=PRIMARY_LEVERAGE_POLICY)
     pilot_report['admitted']=len(selected) if pilot_active else 0
     try:

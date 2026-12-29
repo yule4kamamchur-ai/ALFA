@@ -633,9 +633,14 @@ def admission(c,z,history,now,htf=None,local=None,*,evidence_cache=None,btc_pres
     # An isolated M1 ignition is not enough: require a directional M5 leg.
     # Range sweeps retain independent entry logic, and new BOS can exit a flat.
     reason=None
-    if not validated_challenger and ((ev['exact_effective_n']>=12 and ev['exact_mean_r']<=-.25) or (ev['route_exact_effective_n']>=3 and ev['route_exact_mean_r']<=-.35) or (ev['route_exact_effective_n']>=2 and ev['route_exact_wins']==0 and ev['route_exact_sum_r']<=-1.6)):
+    import alfa_hf_owner_gates as hf_gates
+    negative_exact=not validated_challenger and ((ev['exact_effective_n']>=12 and ev['exact_mean_r']<=-.25) or (ev['route_exact_effective_n']>=3 and ev['route_exact_mean_r']<=-.35) or (ev['route_exact_effective_n']>=2 and ev['route_exact_wins']==0 and ev['route_exact_sum_r']<=-1.6))
+    quarantine_observed=not validated_challenger and not negative_exact and route_quarantined and not (route=='MEMORY_RETEST' and htf.get('side')==side and (regime=='TREND' or expansion))
+    quarantine_scope=not validated_challenger and hf_gates.enabled(c,hf_gates.QUARANTINE_FLAG)
+    quarantine_passive=quarantine_scope and quarantine_observed
+    if negative_exact:
         reason='V171_NEGATIVE_EXACT_POLICY'
-    elif not validated_challenger and route_quarantined and not (route=='MEMORY_RETEST' and htf.get('side')==side and (regime=='TREND' or expansion)):
+    elif quarantine_observed and not quarantine_passive:
         reason='V171_SHADOW_QUARANTINE'
     elif not validated_challenger and ev['n']>=8 and ev['observed_mean_r']<=-.35 and ev['prior_wr']<=.25 and not (ev['route_exact_effective_n']>=8 and ev['route_exact_mean_r']>0):
         reason='V1711_PRIOR_ROUTE_WEAK'
@@ -704,6 +709,8 @@ def admission(c,z,history,now,htf=None,local=None,*,evidence_cache=None,btc_pres
     eligible=reason is None
     result={'eligible':eligible,'status':reason or ('V180_OPTIMIZED_PROBATION' if validated_challenger else 'V176_MODERATE_ALPHA_MARKET' if (moderate_market_ok and not preferred and not nonpref_market_proven) else ('V171_REHABILITATED_PROBATION' if rehabilitated else ('V171_PROBATION_STRICT' if probation else 'V1711_ASSET_DNA_PAPER'))),'v171_route_health':health,'v1711_regime':regime,'v1711_local_expansion':expansion,'expected_r':0.,'expected_usd':0.,'p_fill':1.,'p_target':None,'v171_rank':score,'v171_evidence':ev,'v171_preferred':preferred,'net_tp_usd':z['v168_net_tp_usd'],'planned_loss_usd':z['portfolio_reserved_risk_usd'],'validated':False,'n':ev['exact_n'],'effective_n':ev['exact_effective_n']}
     if nonpref_retest_receipt is not None:result['v171_break_retest_nonpref_receipt']=nonpref_retest_receipt
+    if quarantine_scope:
+        result['v171_quarantine_status']={'policy':hf_gates.VERSION,'observed':health,'would_block':quarantine_observed,'bypassed':quarantine_passive}
     return result
 
 def trend_series(item,now):
