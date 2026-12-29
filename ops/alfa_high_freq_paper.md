@@ -4,7 +4,11 @@ Explicit owner-controlled GitHub Actions repository variable `HIGH_FREQ_PAPER=tr
 rollback `HIGH_FREQ_PAPER=false` (or omit). Only ordinary, protected, existing
 Clean PAPER runtime with Clean Economics V2 and no private/reset/cutover/drain
 or manual operation may enter this experiment. The isolated scope cannot be
-activated by an arbitrary input row or a research helper.
+activated by an arbitrary input row or a research helper. The complete guarded
+ordinary native combined Phase2 release (keep-alive, JIT, opposing zone, tape
+diagnostics and targeted deals) is required. Plan B OFF remains allowed; partial
+transport modes, custom fetchers and custom callbacks cannot inherit HF. The
+scope opens only after the existing reset/replay rejection checks.
 
 - New entries retain native detector order type; raw MARKET stays MARKET. Legacy
   passive alternatives and baseline structural variants remain observations only.

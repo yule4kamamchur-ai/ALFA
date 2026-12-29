@@ -355,8 +355,6 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
                 clean_drain=bool(has_epoch and (not permitted or profile_flag not in ('true','false')))
                 clean_on=bool(has_epoch and permitted and profile_flag=='true')
                 contexts.enter_context(clean.cycle(clean_on,clean_operation,drain=clean_drain))
-                import alfa_high_freq_paper as high_freq
-                contexts.enter_context(high_freq.cycle(clean_on and permitted and not experimental and not clean_drain and clean_operation is None and not raw_cutover and not manual_requests))
                 from mexc_paper_session_reset import (RESET_INSTANCE, RESET_ID_V2, KEY, flat_v2,
                     RESET_ID_V3, V3_PARENT_ENV, V3_INTERNAL, V3_ARCHIVE_ENV, flat_v3, archive_v2)
                 if os.getenv(V3_PARENT_ENV):
@@ -387,6 +385,18 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
                         'ALFA_STAGED_MARKET_RECEIPTS_CAPTURE','ALFA_STAGED_DEPTH_RECEIPTS_CAPTURE',
                         'ALFA_NATIVE_DNA_V2_REQUESTED','ALFA_NATIVE_DNA_V2_SUCCESSOR_REQUESTED')) or experimental and os.getenv('ALFA_SHADOW_PREPARE')=='success':
                     raise ValueError('ALFA experimental market mode incompatible with reset/replay')
+                # HIGH_FREQ is a native entry policy, not a separate replay.
+                # The approved combined CLI switches are deliberately called
+                # "experimental" for transport/reset exclusion above; they
+                # remain ordinary PAPER after both authority guards succeed.
+                # Require the whole native Phase2 release, with Plan B optional.
+                # Enter only AFTER all reset/replay checks; custom/partial
+                # transports and the manual/drain path never gain HF authority.
+                import alfa_high_freq_paper as high_freq
+                combined_native=(fetcher is fetch_public_market and all(v is True for v in
+                    (keep_alive,jit_depth,opposing_zone,trade_flow_diagnostics,jit_deals_refresh,two_phase)))
+                contexts.enter_context(high_freq.cycle(clean_on and permitted and combined_native
+                    and not clean_drain and clean_operation is None and not raw_cutover and not manual_requests))
                 from atlas_roster import cycle as roster_cycle
                 contexts.enter_context(roster_cycle(previous_state,jit_deals_refresh is True))
                 from mexc_multi_scanner import run_cycle as run
