@@ -306,6 +306,77 @@ def _body_target(candidate, series, now, body_hint, s, tick):
         return None
 
 
+def prior_block_range(series, side, tags, known, quote, now):
+    """Freeze the latest pre-pattern M15 dealing range, H1 fallback only
+    if unavailable. Reject if original bounds do not contain the pattern
+    and complete candle path through this decision. No risk/target inputs.
+    Intended for ICT_BREAKER_BLOCK / ICT_MITIGATION_BLOCK only.
+
+    Reuses this module's _rows, _pivots, _freeze_range, _d, STEPS.
+    """
+    try:
+        if type(side) is not int or side not in (-1,1) or type(now) is not int:
+            return None
+        f=tags["first"];m=tags["intermediate"];l=tags["second"]
+        centers=[x["center_ms"] for x in (f,m,l)]
+        step=STEPS["M15"]
+        if any(type(v) is not int or v<=0 or v%step for v in centers):
+            return None
+        if not centers[0]<centers[1]<centers[2] or type(known) is not int or not centers[2]+3*step<=known<=now:
+            return None
+        if any(type(x["known_ms"]) is not int or x["known_ms"]!=x["center_ms"]+3*step for x in (f,m,l)):
+            return None
+        rows=_rows(series,"M15",now,n=180)
+        if rows is None:return None
+        for p,polarity in ((f,-side),(m,side),(l,-side)):
+            exact=(p["center_ms"],_d(p["price"]),p["known_ms"])
+            if exact not in _pivots(rows,step,polarity):return None
+        cutoff=centers[0]   # first internal pivot's OPEN, no part of that bar
+        pre=_rows(series,"M15",cutoff)
+        prior_hi=_pivots(pre,step,1) if pre is not None else []
+        prior_lo=_pivots(pre,step,-1) if pre is not None else []
+        # An available M15 pair is authoritative even if invalid; never
+        # search H1 because its geometry happens to fit better.
+        if prior_hi and prior_lo and prior_hi[-1][1]<=prior_lo[-1][1]:return None
+        rng=_freeze_range(series,cutoff,None)
+        if rng is None or not rng["known"]<=cutoff==rng["frozen_at"]<known or (prior_hi and prior_lo and rng['tf']!='M15'):
+            return None
+        lo,hi=_d(rng["low"]),_d(rng["high"])
+        bid,ask=_d(quote["bid"]),_d(quote["ask"])
+        if not lo<=bid<=ask<=hi:return None
+        # Each boundary must survive from ITS OWN confirmation, not only
+        # from the later opposing pivot. Complete M15 path from earliest.
+        source_step=STEPS[rng['tf']]
+        high_known=rng['high_ts']+3*source_step;low_known=rng['low_ts']+3*source_step
+        if max(high_known,low_known)!=rng['known']:return None
+        from_ms=min(high_known,low_known)
+        post=[b for b in rows if b[0]>=from_ms]
+        if not post or post[0][0]!=from_ms:return None
+        high_path=[b for b in post if b[0]>=high_known]
+        low_path=[b for b in post if b[0]>=low_known]
+        if not high_path or not low_path or any(b[2]>hi for b in high_path) or any(b[3]<lo for b in low_path):return None
+        latest=rows[-1][0]+step;tail_end=now-now%STEPS["M1"]
+        suffix=[]
+        if tail_end>latest:
+            mins=_rows(series,"M1",now,n=96)
+            if mins is None:return None
+            suffix=[b for b in mins if b[0]>=latest]
+            if [b[0] for b in suffix]!=list(range(latest,tail_end,STEPS["M1"])):
+                return None
+            if any(b[3]<lo or b[2]>hi for b in suffix):
+                return None
+        # Retained compact causal path proof. No price series is persisted.
+        # The frozen range itself is re-created by select_target at cutoff.
+        rng["_block_path"]={"version":"ICT_PREPATTERN_RANGE_V1",
+            "first_center_ms":cutoff,"from_ms":from_ms,"high_known_ms":high_known,"low_known_ms":low_known,
+            "m15_through_ms":latest,"through_ms":tail_end,"m15_count":len(post),"m1_count":len(suffix),
+            "path_low":float(min(b[3] for b in low_path+suffix)),"path_high":float(max(b[2] for b in high_path+suffix)),
+            "bid":float(bid),"ask":float(ask)}
+        return rng
+    except (KeyError,TypeError,ValueError,InvalidOperation,ArithmeticError):
+        return None
+
+
 def select_target(candidate, series, now, *, zones=(), dealing_range=None, body_hint=None):
     """Nearest unconsumed structure >=0.4% with one native tick front-run.
 

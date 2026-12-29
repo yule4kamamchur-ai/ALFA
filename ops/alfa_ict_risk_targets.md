@@ -11,3 +11,7 @@ Input: candidate dict with exact native symbol/side/entry/stop/tick/bid/ask; ser
 - Maintain native Gross RR >=1.70 (costR <=0.12 if <2), NetTP >=10, NetRR <=5, target risk4.50, max7.50 with expense/rounding-only documented cap8.25, portfolio15, side heat, 2 slots, leverage<=10, LIMIT distance<=1% strict 1tick, TTL60, PR150/156/159/160, full native liquidation/Category A checks. This module does not size or authorize.
 
 Test: python -m unittest test_alfa_ict_risk_targets -v (pure in-memory synthetic source both sides; prefix invariance, false patterns, gaps, fake zone, no mutation, nearest TP and exact one-tick front-run). No backtest or live performance claimed.
+
+### Prior internal-block containing range
+
+`prior_block_range` is used only for Breaker/Mitigation, independent of price fitting. Freeze latest confirmed M15 pair at the first internal pivot open (H1 fallback only on unavailable M15 source); verify each boundary from its own confirmation using full M15 path and current M1 suffix. No older range, no target chosen after the original break, no target authority or gate changes. The compact path witness is carried separately from the unchanged `select_target` range/source proof.

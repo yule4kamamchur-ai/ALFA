@@ -17,6 +17,8 @@ ROUTE_FLAGS={
 }
 ENHANCER_FLAGS={x:'ALFA_ICT_'+x+'_ENABLED' for x in ('SMT','LIQUIDITY_VOID','PROPULSION','TRAPS')}
 ROUTES=tuple(ROUTE_FLAGS)
+BLOCK_ROUTES=ROUTES[:2]
+BLOCK_RANGE_VERSION='ICT_PREPATTERN_RANGE_V1'
 VERSION='HIGH_FREQ_ICT_PAPER_V1'
 TAG='ict_tags'
 TF={'M5':300000,'M15':900000}
@@ -99,6 +101,35 @@ def _target_ok(proof,c,now):
                 hf.target_ok(c,c['tp']))
     except (KeyError,TypeError,ValueError,InvalidOperation,OverflowError):return False
 
+def _block_range_ok(m,c):
+    """Validate the compact bound path at the frozen source clock and at
+    actual creation BBO. Historical prior-format receipts remain readable;
+    only newly issued block candidates carry the new active receipt.
+    """
+    try:
+        proof=m['target'];path=proof.get('block_range')
+        if path is None:return True  # retained prior receipt, not live issuance
+        if type(path) is not dict or set(path)!={'version','first_center_ms','from_ms','high_known_ms','low_known_ms','m15_through_ms','through_ms','m15_count','m1_count','path_low','path_high','bid','ask'}:return False
+        if path['version']!=BLOCK_RANGE_VERSION:return False
+        rng=proof['range'];f=m['evidence']['first'];now=m['decision_ms'];known=m['signal_known_ts']
+        if any(type(path[k]) is not int for k in ('first_center_ms','from_ms','high_known_ms','low_known_ms','m15_through_ms','through_ms','m15_count','m1_count')):return False
+        step={'M15':900000,'H1':3600000}.get(rng['tf'])
+        if step is None:return False
+        if not (path['high_known_ms']==rng['high_ts']+3*step and path['low_known_ms']==rng['low_ts']+3*step
+                and path['from_ms']==min(path['high_known_ms'],path['low_known_ms'])
+                and max(path['high_known_ms'],path['low_known_ms'])==rng['known']<=path['first_center_ms']==rng['frozen_at']==f['center_ms']<known<=now
+                and proof['known']<=known):return False
+        if not (path['m15_through_ms']==now//900000*900000 and path['through_ms']==now//60000*60000
+                and path['m15_count']>0 and path['m1_count']>=0
+                and path['m15_through_ms']-path['from_ms']==path['m15_count']*900000
+                and path['through_ms']-path['m15_through_ms']==path['m1_count']*60000):return False
+        lo,hi=_number(rng['low']),_number(rng['high'])
+        return (lo<=_number(path['path_low'])<=_number(path['path_high'])<=hi
+                and lo<=_number(path['bid'])<=_number(path['ask'])<=hi
+                and lo<=_number(c['bid'])<=_number(c['ask'])<=hi)
+    except (KeyError,TypeError,ValueError,InvalidOperation,OverflowError):return False
+
+
 def geometry_ok(c):
     import alfa_high_freq_paper as hf
     from mexc_geometry import directional_round
@@ -120,7 +151,8 @@ def geometry_ok(c):
         if s*(original-sl)+t*Decimal('0.000001')<b:return False
         if _json_safe(m['target'])!=m['target'] or _json_safe(m['evidence'])!=m['evidence']:return False
         if m['target'].get('source',{}).get('kind')=='PRIOR_CANDLE_BODY_LIQUIDITY' and m['target']['source'].get('model')!=m['route']:return False
-        return m['target'].get('target_authority')=='ICT_NATIVE_DETECTOR_SOURCE_V1' and _target_ok(m['target'],c,m['decision_ms'])
+        return (m['target'].get('target_authority')=='ICT_NATIVE_DETECTOR_SOURCE_V1' and _target_ok(m['target'],c,m['decision_ms'])
+                and (m['route'] not in BLOCK_ROUTES or _block_range_ok(m,c)))
     except (KeyError,TypeError,ValueError,InvalidOperation,OverflowError):return False
 
 def canonical(c):
@@ -131,7 +163,8 @@ def canonical(c):
 def registered(c):
     import alfa_high_freq_paper as hf
     route=canonical(c)
-    return bool(route and enabled(route) and hf.registered(c))
+    return bool(route and enabled(route) and hf.registered(c)
+                and (route not in BLOCK_ROUTES or (c[hf.KEY]['target'].get('block_range') or {}).get('version')==BLOCK_RANGE_VERSION))
 
 def annotate(c,series,now):
     flags=enhancer_flags()
@@ -189,7 +222,7 @@ def _build(base,series,now,zones,proposal):
     from mexc_direction import signal_event_key, scale, contiguous
     from mexc_potential_v1684 import complete, zones as native_zones
     from mexc_opportunity import rates, cost_r
-    from alfa_ict_risk_targets import select_target
+    from alfa_ict_risk_targets import select_target,prior_block_range
     route=proposal['route'];s=proposal['side'];order=proposal['order_type'];tf=proposal['anchor_tf']
     if not enabled(route) or type(s) is not int or s not in (-1,1) or order not in ('MARKET','LIMIT') or tf!='M15':return None
     sym=base['symbol'];tick=float(base['tick']);bid,ask=base['bid'],base['ask'];q=ask if s==1 else bid
@@ -231,7 +264,10 @@ def _build(base,series,now,zones,proposal):
        'limit_ttl_min':hf.TTL_MIN,'maker_pullback':order=='LIMIT','trail_atr_m5':scale(series[1]),
        'risk_multiplier':1.,'score':0.,'v1684_deferred_target':True}
     if order=='LIMIT' and not hf.resting(c):return None
-    t=select_target(c,frame_map(series),now,zones=zones,**({'body_hint':proposal_tags} if route in ('ICT_REJECTION_BLOCK','ICT_FALSE_FLAG') else {}))
+    frames=frame_map(series)
+    rng=prior_block_range(frames,s,proposal_tags,known,base,now) if route in BLOCK_ROUTES else None
+    if route in BLOCK_ROUTES and rng is None:return None
+    t=select_target(c,frames,now,zones=zones,**({'dealing_range':rng} if rng is not None else {'body_hint':proposal_tags}))
     if not isinstance(t,dict):return None
     # Model source proof shape normalized by the pure selector. Preserve
     # exact observed origin and one-tick offset, reject UNKNOWN.
@@ -242,6 +278,9 @@ def _build(base,series,now,zones,proposal):
     source=float(proof['unoffset_level'])
     nearest=native_zones(c,series,now,zones,high_freq=True,_observe=False)
     if any(s*(directional_round(e+s*z['distance'],tick,-s)-source)<-tick*.5 for z in nearest):return None
+    if rng is not None:
+        if proof['known']>known:return None
+        proof['block_range']=_json_safe(rng['_block_path'])
     proof['target_authority']='ICT_NATIVE_DETECTOR_SOURCE_V1'
     rr=s*(c['tp']-e)/d
     c.update(rr=rr,net_rr=rr-cost_r(c,c['tp'],partial=False),net_rr_estimate=rr-cost_r(c,c['tp'],partial=False))

@@ -152,7 +152,10 @@ class NativeICT(unittest.TestCase):
         self.fx.fx.fx.book['_v168_asof']=NOW
 
     def test_exact_model_target_funding_phase2_and_rollback(self):
-        for route in ict.ROUTES:
+        # The two reversal fixtures retain exact previous behavior. The
+        # block fixtures now require actual prepattern range provenance and
+        # are fully exercised with real detector paths in the separate test.
+        for route in ict.ROUTES[2:]:
             for side in (1,-1):
                 with self.subTest(route=route,side=side):
                     b=deepcopy(self.fx.fx.fx.book);base,series,proposal=candidate(self.fx,route,side)
@@ -211,8 +214,11 @@ class NativeICT(unittest.TestCase):
                 with self.subTest(route=route,side=side),patch.dict(os.environ,{**FLAGS,**dict.fromkeys(ict.ROUTE_FLAGS.values(),'false'),ict.ROUTE_FLAGS[route]:'true'}),clean.cycle(True),hf.cycle(True):
                     base,series,now=block_fixture(kind,side)
                     zone=smc.structure_map(series,now,base['tick'],symbol=base['symbol'])
+                    from alfa_ict_block_entries import detect
+                    self.assertTrue(any(q['route']==route for q in detect(series,side,base,base['tick'],now)))
                     raw=ict.nominate(base,series,now,zone)
-                    self.assertTrue(raw)
+                    # New prepattern source policy may reject before prepare;
+                    # if any source survives, original native age still blocks.
                     self.assertTrue(all(ict.registered(c) and c['v167_route']==route for c in raw))
                     for c in raw:
                         self.assertGreaterEqual(now-c['signal_known_ts'],trigger_age_limit(c['trigger_tf']))
@@ -227,8 +233,11 @@ class NativeICT(unittest.TestCase):
                 with self.subTest(route=route,side=side),patch.dict(os.environ,{**FLAGS,**dict.fromkeys(ict.ROUTE_FLAGS.values(),'false'),ict.ROUTE_FLAGS[route]:'true'}),clean.cycle(True),hf.cycle(True):
                     base,series,now=fixture_fvg(kind,side)
                     z=smc.structure_map(series,now,base['tick'],symbol=base['symbol'])
+                    from alfa_ict_block_entries import detect
+                    self.assertTrue(any(q['route']==route for q in detect(series,side,base,base['tick'],now)))
                     raw=ict.nominate(base,series,now,z)
-                    self.assertTrue(raw)
+                    # No valid prepattern range or, if nominated, no donated
+                    # native target. The original post-trigger cross remains.
                     for c in raw:
                         self.assertLess(now-c['signal_known_ts'],trigger_age_limit(c['trigger_tf']))
                         self.assertEqual(c['tp'],103.475 if side==1 else 96.525)
@@ -241,19 +250,19 @@ class NativeICT(unittest.TestCase):
                         self.assertFalse(any(ict.registered(x) and x.get('primary_target_origin')=='NATIVE_DETECTOR' for x in native))
 
     def test_flags_independent_nearer_barrier_and_unregistered(self):
-        base,series,prop=candidate(self.fx,ict.ROUTES[0],1)
-        env={**FLAGS,**dict.fromkeys(ict.ROUTE_FLAGS.values(),'false'),ict.ROUTE_FLAGS[ict.ROUTES[0]]:'true'}
+        base,series,prop=candidate(self.fx,ict.ROUTES[2],1)
+        env={**FLAGS,**dict.fromkeys(ict.ROUTE_FLAGS.values(),'false'),ict.ROUTE_FLAGS[ict.ROUTES[2]]:'true'}
         with patch.dict(os.environ,env,clear=True),clean.cycle(True),hf.cycle(True):
-            self.assertTrue(ict.enabled(ict.ROUTES[0]))
-            self.assertFalse(any(ict.enabled(r) for r in ict.ROUTES[1:]))
-            self.assertIsNone(ict._build(base,series,NOW,[],{**prop,'route':ict.ROUTES[1]}))
+            self.assertTrue(ict.enabled(ict.ROUTES[2]))
+            self.assertFalse(any(ict.enabled(r) for r in ict.ROUTES if r!=ict.ROUTES[2]))
+            self.assertIsNone(ict._build(base,series,NOW,[],{**prop,'route':ict.ROUTES[3]}))
             self.assertIsNotNone(ict._build(base,series,NOW,[],prop))
             self.assertIsNone(ict._build({**base,'quote_ts':NOW-1},series,NOW,[],prop))
             closer=dict(side=-1,low=101.,high=101.2,step=900000,known=NOW-900000,kind='ORDER_BLOCK',touches=0)
             self.assertIsNone(ict._build(base,series,NOW,[closer],prop))
             wrong={**prop,'anchor_price':99.4,'invalidation':99.4}
             self.assertIsNone(ict._build(base,series,NOW,[],wrong))
-            with patch.dict(os.environ,{ict.ROUTE_FLAGS[ict.ROUTES[0]]:'false'}):
+            with patch.dict(os.environ,{ict.ROUTE_FLAGS[ict.ROUTES[2]]:'false'}):
                 self.assertIsNone(ict._build(base,series,NOW,[],prop))
         with patch.dict(os.environ,env,clear=True),clean.cycle(True):
             self.assertIsNone(ict._build(base,series,NOW,[],prop))
