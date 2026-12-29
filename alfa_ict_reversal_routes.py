@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 from statistics import median
+import alfa_ict_reason_diag as _rd
 
 REJECTION = 'ICT_REJECTION_BLOCK'
 FALSE_FLAG = 'ICT_FALSE_FLAG'
@@ -176,6 +177,7 @@ def _proposal(route, side, tf, step, confirmed, origin, entry, anchor, tags):
 
 def _rejection(rows, side, q, tick, tf, step):
     if len(rows) < BODY_LOOKBACK + 1:
+        if tf=='M15':_rd.note(REJECTION,side,'detector','CLOSED_M15_HISTORY')
         return None
     b = rows[-1]
     prior = rows[-1-BODY_LOOKBACK:-1]
@@ -187,15 +189,16 @@ def _rejection(rows, side, q, tick, tf, step):
             wick < WICK_BODY_RATIO*max(body, tick)-eps or
             b.l > pool-tick+eps or b.body_lo < pool+tick-eps or
             b.c <= b.o):
-        return None
+        return _rd.failed(REJECTION,side,'detector','WICK_SWEEP_RECLAIM_PREDICATES')
     entry = b.body_lo
     target = _body_target(prior, rows, side, step, entry, q, tick)
     # A freshly reclaimed body edge and a not-yet-traversed opposite prior
     # body level. One tick is the documented natural TP pad, native host
     # may impose additional conservative rounding; do not stretch target.
-    if (not _rest_ok(entry,b.l,q,tick,side) or target is None or
-            side*target['target_level'] - q < 2*tick-eps):
-        return None
+    if not _rest_ok(entry,b.l,q,tick,side):
+        return _rd.failed(REJECTION,side,'detector','RESTING_GEOMETRY')
+    if target is None or side*target['target_level'] - q < 2*tick-eps:
+        return _rd.failed(REJECTION,side,'detector','PRIOR_BODY_TARGET_UNAVAILABLE')
     return _proposal(REJECTION,side,tf,step,b,b,entry,b,{
         'swept_body_level':side*pool, 'swept_body_known_ms':pool_bar.ts+step,
         'wick_share':wick/b.span, 'wick_to_body':wick/max(body,tick),
@@ -209,6 +212,7 @@ def _false_flag(rows, side, q, tick, tf, step):
     n = len(rows)
     for wait in range(1, BREAK_WAIT_BARS+1):
         if n < IMPULSE_BARS + FLAG_BARS + 1 + wait:
+            if tf=='M15':_rd.note(FALSE_FLAG,side,'detector','CLOSED_M15_HISTORY')
             continue
         k = n-1-wait
         sweep, br = rows[k], rows[-1]
@@ -223,37 +227,37 @@ def _false_flag(rows, side, q, tick, tf, step):
                 adversity < 2*tick-eps or sum(x.c<x.o for x in impulse)<2 or
                 flag_hi-flag_lo > FLAG_IMPULSE_RATIO*adversity+eps or
                 not flag_lo-tick <= impulse[-1].c <= flag_hi+tick):
-            continue
+            _rd.note(FALSE_FLAG,side,'detector','IMPULSE_FLAG_PREDICATES');continue
         # False exit behind resting candle BODY liquidity, then reclaim it.
         # The favourable structural break must be a different closed bar;
         # reject same-candle opposite-extremum ambiguity.
         if (sweep.l > body_pool-tick+eps or sweep.c < body_pool+tick-eps or
                 sweep.c >= flag_hi or sweep.h > flag_hi+tick+eps):
-            continue
+            _rd.note(FALSE_FLAG,side,'detector','FALSE_SWEEP_RECLAIM');continue
         if any(x.l < sweep.l-tick+eps or x.c >= flag_hi+tick-eps for x in inter):
-            continue
+            _rd.note(FALSE_FLAG,side,'detector','INTERIM_INVALIDATION_OR_PRIOR_BREAK');continue
         if (br.c < flag_hi+tick-eps or br.c <= br.o or br.o > flag_hi+tick+eps or
                 br.l < sweep.l-tick+eps):
-            continue
+            _rd.note(FALSE_FLAG,side,'detector','NO_FIRST_OPPOSITE_CLOSE_BREAK');continue
         # Last opposite-bodied candle before the FIRST closed favourable
         # break is the source OB. A bullish sweep need not form an OB;
         # reject instead of inventing a midpoint. Use body proximal edge.
         source = [x for x in [sweep,*inter] if x.c < x.o]
         if not source:
-            continue
+            _rd.note(FALSE_FLAG,side,'detector','NO_OPPOSITE_BODY_OB');continue
         ob = source[-1]
         entry = ob.body_hi
         # No earlier touch after OB exists before confirmation; if a later
         # interim candle has already visited its edge, the first-retest
         # thesis is ambiguous/stale and no proposal is emitted.
         if any(x.ts > ob.ts and x.l <= entry+eps for x in inter):
-            continue
+            _rd.note(FALSE_FLAG,side,'detector','PRIOR_OB_EDGE_TOUCH');continue
         anchor = min([sweep,ob],key=lambda x:(x.l,x.ts))
         if not _rest_ok(entry,anchor.l,q,tick,side):
-            continue
+            _rd.note(FALSE_FLAG,side,'detector','RESTING_GEOMETRY');continue
         target = _body_target(impulse,rows,side,step,entry,q,tick)
         if target is None:
-            continue
+            _rd.note(FALSE_FLAG,side,'detector','PRIOR_BODY_TARGET_UNAVAILABLE');continue
         return _proposal(FALSE_FLAG,side,tf,step,br,ob,entry,anchor,{
             'impulse_start_ms':impulse[0].ts, 'impulse_known_ms':impulse[-1].ts+step,
             'flag_start_ms':flag[0].ts, 'flag_known_ms':flag[-1].ts+step,
@@ -286,19 +290,20 @@ def detect(series, side, quote, tick, now):
     if (tick is None or bid is None or ask is None or bid>ask or
             quote.get('quote_valid') is not True or type(qt) is not int or
             not 0<=now-qt<=MAX_PREPHASE_QUOTE_AGE_MS):
-        return []
+        _rd.both((REJECTION,FALSE_FLAG),side,'detector','QUOTE_INVALID_OR_STALE');return []
     q = side*(ask if side==1 else bid)
     out = {}
     for tf,step in TIMEFRAMES:
         rows = _closed(series.get(tf,()),step,now,side)
         for fn in (_rejection,_false_flag):
             found=fn(rows,side,q,tick,tf,step)
-            if found is None or qt<found['known_ms']:
-                continue
+            if found is None:continue
+            if qt<found['known_ms']:
+                _rd.note(found['route'],side,'detector','QUOTE_BEFORE_CONFIRMATION');continue
             checked=_first_retest_still_pending(series.get('M1',()),
                 found['known_ms'],now,side,found['entry'],found['invalidation'],tick)
             if checked is None:
-                continue
+                _rd.note(found['route'],side,'detector','M1_SUFFIX_GAP_TOUCH_OR_INVALIDATION');continue
             found['ict_tags']['post_confirm_closed_m1_checked']=checked
             found['ict_tags']['post_confirm_m1_through_ms']=now//M1_STEP*M1_STEP
             old=out.get(found['route'])
@@ -313,4 +318,6 @@ def detect(series, side, quote, tick, now):
         if k in seen:continue
         seen.add(k)
         proposals.append(p)
+        _rd.note(route,side,'detector','PROPOSAL_RETURNED')
     return proposals
+

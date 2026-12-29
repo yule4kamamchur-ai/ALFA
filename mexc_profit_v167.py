@@ -118,20 +118,45 @@ def recover_ok(c,unfilled,now,m1,atr_fn,quote):
     closed=closed_prefix(m1,60000,now);a=max(tick,atr_fn(closed));tol=min(.35*h['risk'],max(2*tick,.35*a));after=[b for b in closed if b.ts>=h['ts']]
     return bool(after and abs(c['entry']-level)<=tol and abs(quote-level)<=tol and any(b.low-tick<=level<=b.high+tick for b in after) and s*(after[-1].close-after[-1].open)>0)
 
+def _passive_reason_note(reason):
+    # New optional observer only; old clean-path diagnostics retain their
+    # existing output exactly when the ICT reason flag is OFF.
+    try:
+        import alfa_ict_reason_diag as diag
+        if diag.enabled():clean_diag.note(reason)
+    except Exception:pass
+
 def passive(sc,c,base,spec,m1,m5,m15,h1,now,force_alt=False):
     """Only rescue price/geometry refusals through passive retest; never MARKET.
     Rebuild geometry at level and retain all unrelated invalidation guards.
     """
     reasons=set(c.get('rejection_codes') or []);safe={'GEOMETRY_OR_EXECUTION','CHASE_DISTANCE','NEAR_LIQUIDITY'}
-    if not reasons<=safe or (not force_alt and not reasons&{'CHASE_DISTANCE','NEAR_LIQUIDITY'}) or c.get('retest_level') is None:return None
-    if force_alt and c.get('order_type')!='MARKET':return None
+    if not reasons<=safe:
+        _passive_reason_note('PREPARE_PASSIVE_NONSAFE_RAW_REASONS');return None
+    if not force_alt and not reasons&{'CHASE_DISTANCE','NEAR_LIQUIDITY'}:
+        _passive_reason_note('PREPARE_PASSIVE_NO_RETEST_ELIGIBLE_REASON');return None
+    if c.get('retest_level') is None:
+        _passive_reason_note('PREPARE_PASSIVE_NO_RETEST_LEVEL');return None
+    if force_alt and c.get('order_type')!='MARKET':
+        _passive_reason_note('PREPARE_PASSIVE_NOT_MARKET');return None
     s=c['side'];tick=c['tick'];level=directional_round(c['retest_level'],tick,-s);q=base['ask' if s==1 else 'bid'];a5=sc.atr(m5);a15=sc.atr(m15)
-    if not (contiguous(m1,60000,3) and 0<=now-m1[-1].ts-60000<180000 and max(2*tick,.15*a5)<=s*(q-level)<=.8*a5 and s*(level-c['structural_stop'])>0 and s*(m1[-1].close-level)>0):return None
+    if not contiguous(m1,60000,3) or not 0<=now-m1[-1].ts-60000<180000:
+        _passive_reason_note('PREPARE_PASSIVE_M1_STALE_OR_GAP');return None
+    if not max(2*tick,.15*a5)<=s*(q-level)<=.8*a5:
+        _passive_reason_note('PREPARE_PASSIVE_RETEST_DISTANCE');return None
+    if not s*(level-c['structural_stop'])>0 or not s*(m1[-1].close-level)>0:
+        _passive_reason_note('PREPARE_PASSIVE_RETEST_INVALIDATED_OR_NOT_RECLAIMED');return None
     a1=max(tick,sc.atr(m1[:-1]));last=m1[-1]
-    if s*(last.close-last.open)<-.8*a1:return None
+    if s*(last.close-last.open)<-.8*a1:
+        _passive_reason_note('PREPARE_PASSIVE_ADVERSE_IMPULSE');return None
     costs=rates(c['symbol'],'LIMIT');fee=(costs['entry_fee_rate']+costs['exit_fee_rate'])/2;slip=(costs['entry_slip_rate']+costs['exit_slip_rate'])/2
     g=geometry(spec,c,level,s,tick,a5,a15,m15,h1,fee,slip,c.get('alignment_tier')=='ALIGNED')
-    if not g['valid'] or g['net_rr']<1.15 or base['ask']-base['bid']>.20*g['risk']:return None
+    if not g['valid']:
+        _passive_reason_note('PREPARE_PASSIVE_LEGACY_GEOMETRY_INVALID');return None
+    if g['net_rr']<1.15:
+        _passive_reason_note('PREPARE_PASSIVE_LEGACY_NET_RR');return None
+    if base['ask']-base['bid']>.20*g['risk']:
+        _passive_reason_note('PREPARE_PASSIVE_WIDE_SPREAD');return None
     return {**c,**g,**costs,'entry':level,'order_type':'LIMIT','fee_rate':fee,'slippage_rate':slip,'spread_cost_rate':max(0.,(base['ask']-base['bid'])/(2*level)),'maker_pullback':True,'limit_ttl_min':15,'status':'READY','rejection_codes':[],'v167_recovery':'PASSIVE_RETEST'}
 
 def prepare(sc,base,raw,history,unfilled,consumed,now,m1,m5,m15,h1,spec,correlations,*,supertrend_route=False,defer_target=False,clean_primary=False):
@@ -161,6 +186,11 @@ def prepare(sc,base,raw,history,unfilled,consumed,now,m1,m5,m15,h1,spec,correlat
         if reasons:
             c=passive(sc,c,base,spec,m1,m5,m15,h1,now)
             if c is None:
+                # Fixed vocabulary: record the original denial reasons left after
+                # native recovery; never serialize arbitrary detector input.
+                known_codes={'GEOMETRY_OR_EXECUTION','NEAR_LIQUIDITY','CHASE_DISTANCE','WIDE_SPREAD','OPPOSITE_IMPULSE','INVALIDATED_AFTER_TRIGGER','DELAYED_DATA_GAP','DELAYED_WAVE_SPENT','NO_LOCAL_SHIFT_EVIDENCE','CURRENT_WAVE_OPPOSES','M1_NO_M5_CONTEXT','M1_WEAK_REVERSAL','SIGNAL_CONSUMED','SIGNAL_BEFORE_LAST_EXIT','RESEARCH_ONLY','DISTANT_INVALIDATION','INVALID_STRUCTURE'}
+                for reason in dict.fromkeys(reasons):
+                    _passive_reason_note('PREPARE_PASSIVE_RAW_'+(reason if type(reason) is str and reason in known_codes else 'OTHER'))
                 clean_diag.note('PREPARE_PASSIVE_REVALIDATION_FAILED');return None
         if not c.get('valid'):
             clean_diag.note('PREPARE_NATIVE_GEOMETRY_INVALID');return None
@@ -281,3 +311,4 @@ def update(sc,book,state,inputs,allow_new=True):
     for a in active:diag.setdefault(a['symbol'],{}).update(disposition='IN_TRADE',expected=a.get('v167_expected'),route=a.get('v167_route'),exit=a.get('alpha_exit_policy'))
     result={'mode':'PAPER_SEPARATE_ACCOUNT','started_ts':book['started_ts'],'asof_ts':now,'cycles':book['cycles'],'initial_deposit':100.,'equity_usdt':eq,'realised_usdt':net,'trades':trades,'wins':wins,'wr_pct':100*wins/trades if trades else None,'pf':gp/gl if gl else None,'scan_mdd_usdt':book['mdd'],'reserved_usdt':r,'risk_budget_usdt':budget['risk_usd'],'risk_pct':3.,'risk_policy':'EQUITY_CAPPED','reserved_notional_usdt':n,'notional_cap_usdt':budget['notional_usd'],'over_cap':r>budget['risk_usd']+1e-6 or n>budget['notional_usd']+1e-6,'allocation':'V167_GLOBAL_CORRELATION','open_count':len(active),'open_positions':[{k:a.get(k) for k in ('symbol','side','entry','stop','tp','phase','pnl_usd','alpha_profile','alpha_exit_policy','v167_route','v167_expected')} for a in active],'recent_closed':sorted(hist,key=lambda h:h['closed_ts'],reverse=True)[:3],'weekly_closed_usdt':sum(h['net_usd'] for h in hist if h['closed_ts']>=cut) if covered else None,'weekly_full':covered and book['started_ts']<=cut,'v167':diag,'allow_new':allow_new,'admissions':book.get('admissions',0),'extra_spread_bps':4}
     book['last_summary']=result;return result
+
