@@ -345,3 +345,88 @@ class NextStructuralRRTests(unittest.TestCase):
         # Outside the protected ordinary HF scope the new flag cannot grant a target.
         with patch.dict(os.environ,{nt.FLAG:'true','HIGH_FREQ_PAPER':'true','ALFA_CLEAN_ECONOMICS_V2':'true'}),clean.cycle(False),hf.cycle(False):
             self.assertFalse(nt.scope(c))
+
+
+class OwnerScopedGateTests(unittest.TestCase):
+    NOW=1800000000000
+    ENV={'HIGH_FREQ_PAPER':'true','ALFA_CLEAN_ECONOMICS_V2':'true',
+         'ALFA_HF_NEXT_STRUCTURAL_TP_ENABLED':'true','ALFA_PAPER_CAT_A_GUARDS':'true',
+         'ALFA_CAT_A_MIN_NET_RR':'disabled','ALFA_CAT_A_RELATIVE_OPPOSED':'false',
+         'ALFA_PAPER_TARGET10':'false','ALFA_HF_RELAX_V168_TARGET_R_RANGE':'false',
+         'ALFA_HF_ALLOW_V171_QUARANTINE':'false','ALFA_HF_ALLOW_CAT_A_NEUTRAL':'false'}
+
+    def pick(self,side=1,rr=1.75,expensive=False,order='MARKET',route='SMC_ORDER_BLOCK'):
+        import alfa_high_freq_paper as hf
+        import mexc_profit_v168 as p
+        c=candidate(side)
+        if route=='SMC_ORDER_BLOCK':c.update(v167_route=route,setup=route)
+        c.update(signal_id='owner-signal',signal_event_key='owner-event',signal_known_ts=self.NOW-60000,
+                 v171_runner=True,alpha_exit_policy='V171_PROFIT_LOCK_RUNNER',order_type=order)
+        if order=='LIMIT':c.update(limit_ttl_min=60)
+        if expensive:c.update(spread_cost_rate=.005)
+        hf.issue(c,100.-side*1.9,self.NOW-1800000,.1,100.-side,self.NOW)
+        def z(gain):
+            x=round(100.+side*gain,2)
+            return dict(side=-side,low=x if side==1 else x-.1,high=x+.1 if side==1 else x,
+                        kind='FVG',step=900000,known=self.NOW-900000,touches=0)
+        pick,=p.potential_targets(c,([],[],[],[],[]),self.NOW,[z(1.),z(rr*2)],clean_primary=True,high_freq=True)
+        return pick
+
+    def test_real_low_rr_rejection_exposes_cost_not_legacy_range(self):
+        import alfa_high_freq_paper as hf
+        import mexc_profit_v168 as p
+        with patch.dict(os.environ,self.ENV),clean.cycle(True),hf.cycle(True):
+            c=self.pick(expensive=True)
+            self.assertEqual(c['tp_mode'],'NEXT_STRUCTURAL_RR')
+            self.assertEqual(clean.gross_reason(c),'ALFA_CLEAN_COST_R_GT_0_12')
+            book={'_v168_asof':self.NOW,'_v167_slots':[]}
+            self.assertIsNone(p._size_at_leverage(deepcopy(c),book,research=True,clean_reference=True))
+            with patch.dict(os.environ,{'ALFA_HF_RELAX_V168_TARGET_R_RANGE':'true'}):
+                self.assertIsNone(p._size_at_leverage(c,book,research=True,clean_reference=True))
+                self.assertEqual(c.get('alpha_execution_reason'),'ALFA_CLEAN_COST_R_GT_0_12')
+
+    def test_category_only_authorized_reasons_become_passive(self):
+        import alfa_high_freq_paper as hf
+        import mexc_profit_v168 as p
+        with patch.dict(os.environ,self.ENV),clean.cycle(True),hf.cycle(True):
+            c=self.pick()
+            c.update(v178_context={'htf_state':'TRANSITION','alt_trend_v1':{'h1_side':0,'m15_side':0,'confirmation':'BREAK_ONLY'},'local_move_atr':1.},
+                     sizing={'v168_net_tp_usd':10.,'portfolio_reserved_risk_usd':6.},quote_ts=self.NOW)
+            old,result=p._cat_a_admit_check({},deepcopy(c),self.NOW)
+            self.assertFalse(old);self.assertIn('CAT_A_HTF_NEUTRAL_BOTH_ZERO',result['triggered_guards'])
+            with patch.dict(os.environ,{'ALFA_HF_ALLOW_CAT_A_NEUTRAL':'true'}):
+                ok,res=p._cat_a_admit_check({},c,self.NOW)
+                self.assertTrue(ok,res)
+                self.assertFalse(res['triggered_guards'])
+                self.assertIn('cat_a_status',c)
+                mixed=deepcopy(c);mixed['v178_context']['local_move_atr']=3.
+                self.assertFalse(p._cat_a_admit_check({},mixed,self.NOW)[0])
+                forged={**c,'tp':c['tp']+1.}
+                self.assertFalse(p._cat_a_admit_check({},forged,self.NOW)[0])
+                self.assertFalse(p._cat_a_admit_check({'consumed_signals':{c['signal_id']:self.NOW}},c,self.NOW)[0])
+            self.assertFalse(p._cat_a_admit_check({},c,self.NOW)[0])
+
+    def test_quarantine_passive_rechecks_remaining_vetoes(self):
+        import alfa_high_freq_paper as hf
+        with patch.dict(os.environ,self.ENV),clean.cycle(True),hf.cycle(True):
+            c=self.pick()
+            z={'v168_net_tp_usd':10.,'portfolio_reserved_risk_usd':6.}
+            # Real route health from three losses in a different symbol, not
+            # fabricated candidate-exact losses. Preserve negative-exact veto.
+            history=[dict(symbol='LTC_USDT',side=1,v167_route=c['v167_route'],route='MARKET',
+                          model_schema=dna.schema(c,'BASE'),alpha_exit_policy=dna.POLICY,
+                          placed_ts=self.NOW-600000+i,closed_ts=self.NOW-300000+i,
+                          signal_event_key='other-'+str(i),net_r=-1.,
+                          quality='OBSERVED_M1',cost_status='FUNDING_SETTLED_RATE_MARK_PROXY') for i in range(3)]
+            ctx={'state':'TREND','side':1};local={'side':1,'er':.7,'move_atr':1.4}
+            self.assertEqual(dna.admission(c,z,history,self.NOW,ctx,local)['status'],'V171_SHADOW_QUARANTINE')
+            with patch.dict(os.environ,{'ALFA_HF_ALLOW_V171_QUARANTINE':'true'}):
+                meta=dna.admission(c,z,history,self.NOW,ctx,local)
+                self.assertTrue(meta['eligible'],meta)
+                self.assertIn('v171_quarantine_status',meta)
+                flat=dna.admission(c,z,history,self.NOW,{'state':'FLAT'},{})
+                self.assertFalse(flat['eligible'])
+                exact=[{**x,'symbol':c['symbol']} for x in history]
+                self.assertEqual(dna.admission(c,z,exact,self.NOW,ctx,local)['status'],'V171_NEGATIVE_EXACT_POLICY')
+                forged={**c,'tp':c['tp']+1.}
+                self.assertEqual(dna.admission(forged,z,history,self.NOW,ctx,local)['status'],'V171_SHADOW_QUARANTINE')
