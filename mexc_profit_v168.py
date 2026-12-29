@@ -21,6 +21,7 @@ import mexc_profit_v167 as prev
 import mexc_supertrend_v166 as st
 import mexc_entry_v1683 as entries
 import mexc_potential_v1684 as potential
+import alfa_ict_paper as ict
 import mexc_setups_v1684 as setups
 import mexc_shadow_quota_v1685 as quota
 import mexc_smc_v1686 as smc
@@ -264,6 +265,8 @@ def potential_schema(route,band,variant='STRUCTURE'):
 SCHEMAS+=tuple(potential_schema(r,b,v) for r in ALL_ROUTES for b in TP_BANDS+DYNAMIC_BANDS for v in ('STRUCTURE','LIMIT','M15','H1','H4','SMC_ORDER_BLOCK','SMC_FVG','SMC_ACCUMULATION','SMC_SWEEP_MSS','MEASURED_MOVE'))
 
 SCHEMAS+=tuple(prefix+cls+"_"+r+"_"+b for prefix in ("MEXC_V171_",dna.SCHEMA_PREFIX) for cls in ("OIL","METAL","ALT") for r in ROUTES for b in TP_BANDS+DYNAMIC_BANDS)
+# Retained native ICT positions keep their exact schema after flag rollback.
+SCHEMAS+=tuple(dna.SCHEMA_PREFIX+'ALT_'+r+'_'+b for r in ict.ROUTES for b in TP_BANDS+DYNAMIC_BANDS)
 
 DAY=86400000
 MIN_RISK=0.0
@@ -383,6 +386,7 @@ def positions(b):
     slots=universe.slots(b,[slot(sym) for sym in universe.ACTIVE_SYMBOLS])
     return [b[k+'_active'] for k in slots if b.get(k+'_active')]
 def route(c):
+    if c.get('setup') in ict.ROUTES:return ict.canonical(c)
     if c.get('setup') in entries.ROUTES+smc.ROUTES+early.ROUTES+setups.ROUTES+RESEARCH_ROUTES:return c['setup']
     if c.get('setup')=='SUPERTREND_M15_M1_PULLBACK':return ROUTES[0]
     if c.get('research_variant') in ROUTES[1:3] and c.get('family')=='BREAKOUT_RETEST':return c['research_variant']
@@ -791,6 +795,8 @@ def _primary_target_origin_reason(c,*,required=False):
     """
     if independent_shadow.current_policy() is not None:return None
     origin=c.get(PRIMARY_TARGET_ORIGIN)
+    if c.get('v167_route') in ict.ROUTES and (not ict.registered(c) or origin!='NATIVE_DETECTOR'):
+        return 'ICT_NATIVE_TARGET_PROOF_REQUIRED'
     if origin is None and c.get('v168_tp_band') is None and not required:
         # Legacy/synthetic direct fixtures lack generated target provenance.
         # All native produced target candidates are marked before eligibility.
@@ -1377,12 +1383,13 @@ def potential_targets(c,series,now,smc_zones=(),*,clean_primary=False,high_freq=
 def prepare(sc,base,raw,history,unfilled,consumed,now,m1,m5,m15,h1,spec,*,clean_primary=False):
     name=route(raw)
     if not name:return None
+    if name in ict.ROUTES and (not clean_primary or not ict.registered(raw)):return None
     if clean_primary and hf.active():raw=hf.bind_raw(raw,base)
     # Reuse existing safety, passive recovery, and causal detector geometry.
     clean_route={**raw,'v167_route':name}
     if early.is_break_retest_candidate(raw):clean_route['v178_context']={'entry_model':early.BREAK_RETEST}
     clean_args={'clean_primary':True} if clean_primary and _primary_budget_enabled() and clean_profile.structural_scope(clean_route) else {}
-    c=prev.prepare(sc,base,raw,history,[],consumed,now,m1,m5,m15,h1,spec,{},supertrend_route=name in entries.ROUTES+smc.ROUTES+early.ROUTES+setups.ROUTES+RESEARCH_ROUTES,defer_target=True,**clean_args)
+    c=prev.prepare(sc,base,raw,history,[],consumed,now,m1,m5,m15,h1,spec,{},supertrend_route=name in entries.ROUTES+smc.ROUTES+early.ROUTES+setups.ROUTES+RESEARCH_ROUTES+ict.ROUTES,defer_target=True,**clean_args)
     if c is None:
         clean_diag.note('PREPARE_NATIVE_REVALIDATION_NONE')
         return None
@@ -1763,7 +1770,8 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
         if (scope is not None and scope.get('book') is book and scope.get('nominal_ms')==now
                 and getattr(primary_depth_refresh,'_phase2_authority',None) is phase_two_authorized):
             rank_switches=rankmod.flags()
-        if any(rank_switches):
+        ict_rank=any(ict.bonus(c) for c in queue)
+        if any(rank_switches) or ict_rank:
             import atlas_alpha_rank
             by_symbol,flow_by_symbol=rank_context
             initial_cap=budget(book)
@@ -1813,7 +1821,12 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
                         rank_competing={id(queue[i]) for i in valid
                             if len(symbols)>free_now or sum(queue[j]['symbol']==queue[i]['symbol'] for j in valid)>1}
                         original=list(queue)
+                        if ict_rank:points=[p+ict.bonus(c) for p,c in zip(points,queue)]
                         queue=rankmod.order(queue,valid,free_now,rank_observations,points)
+                        if ict_rank:
+                            for chosen in queue:
+                                if isinstance(chosen.get(ict.TAG),dict):
+                                    chosen[ict.TAG]['rank']={'competing':id(chosen) in rank_competing,'bonus_points':ict.bonus(chosen) if id(chosen) in rank_competing else 0.}
                         alpha_context[1]['clean_rank_only']={'version':rankmod.VERSION,'eligible':len(valid),'free_slots':free_now,
                             'reordered':any(x is not y for x,y in zip(original,queue)),
                             'weights':{'sweep':.6,'delta':.6,'context':3.},'mode':'RANK_ONLY'}
@@ -2147,6 +2160,8 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         audit.symbol(sym,base,series,flow_snaps[sym])
         event_index=None
         d=diag[sym]=dict(disposition='WATCH',candidates=0,rejections=[],target_options=[],entry_routes={},detected=0)
+        advice=ict.position_advice(book.get(slot(sym)+'_active'),series,now)
+        if advice is not None:d['ict_propulsion_advice']=advice
         # Observe each symbol even while new entries are disabled; stale data
         # stays explicitly UNKNOWN. Exceptions cannot affect the trading path.
         alt_trend_frames[sym]={'status':'UNKNOWN'}
@@ -2192,13 +2207,17 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                 alternatives.append(a)
                 if hf.active():hf_converted.add(id(a))
         seen=set();seen_clean=set()
+        # New model receipts never enter legacy/Shadow or confluence pools.
+        ict_new=ict.nominate(base,series,now,smc_zones) if private_policy is None and phase2 and hf.active() else []
+        if hf.active() and private_policy is None:
+            d['entry_routes'].update({r:('READY' if any(x['setup']==r for x in ict_new) else 'NO_ICT_CAUSAL_GEOMETRY') for r in ict.ROUTES if ict.enabled(r)})
         htf_ctx = st.context(m15, h1, now) if confluence.enabled() or dna.enabled() or paired.enabled() else None
         if audit.base_context_cycle is not None:audit.base_context(sym,htf_ctx,local,series,state.get('btc_macro'))
         # New MARKET nomination must not act as legacy confluence evidence.
         # Its own native DNA admission does not consult the confluence map.
         raw_dir_pool = [{'side': r.get('side'), 'v167_route': route(r)} for r in candidates + alternatives + new + smc_new + early_new + rebuilt if r.get('_clean_v2_adaptive_primary') is not True and not early.is_break_retest_candidate(r) and route(r) and route(r) not in RESEARCH_ROUTES and r.get('side') in (1, -1) and r.get('status') in ('READY', 'WATCH')]
         agree_map, oppose_map = confluence.direction_map(raw_dir_pool) if confluence.enabled() else ({1: set(), -1: set()}, {1: set(), -1: set()})
-        for rawc in candidates+alternatives+new+smc_new+early_new+rebuilt:
+        for rawc in candidates+alternatives+new+smc_new+early_new+rebuilt+ict_new:
             name=route(rawc)
             if not name:continue
             route_diag=d['research24'] if name in RESEARCH_ROUTES else d['entry_routes']
@@ -2303,7 +2322,10 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                     primary_c['v178_origin']=deepcopy(c['v178_origin'])
                     primary_c['v178_context']=deepcopy(c['v178_context'])
                     clean_entries=[]
-                    if dna.asset_class(sym)=='ALT' and use_dna:
+                    if name in ict.ROUTES:
+                        if ict.registered(primary_c):clean_entries=[primary_c]
+                        clean_diag.mark(clean_path,clean_record,dna_path='ICT_MODEL_INVALIDATION',limit_entries=int(primary_c['order_type']=='LIMIT' and bool(clean_entries)),market_entries=int(primary_c['order_type']=='MARKET' and bool(clean_entries)))
+                    elif dna.asset_class(sym)=='ALT' and use_dna:
                         clean_diag.mark(clean_path,clean_record,dna_path='ACTIVE')
                         with clean_diag.scope(clean_path,clean_record,'limit'):
                             clean_entries,limit_why=dna.displaced(primary_c,series,smc_zones,now,clean_primary=True,**({'high_freq':True} if hf.active() and not hf.adaptive_allowed(primary_c) else {}))
@@ -2325,6 +2347,8 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                         with clean_diag.scope(clean_path,clean_record,'target'):
                             clean_target_rows=potential_targets(source_entry,series,now,smc_zones,clean_primary=True,**({'high_freq':True} if hf.active() and not hf.adaptive_allowed(source_entry) else {}))
                         for x in clean_target_rows:
+                            if name in ict.ROUTES and (not ict.registered(x) or x.get(PRIMARY_TARGET_ORIGIN)!='NATIVE_DETECTOR'):
+                                clean_diag.note('ICT_NATIVE_TARGET_PROOF_REQUIRED');continue
                             n_returned+=1
                             k=(x['signal_event_key'],x['signal_id'],x['order_type'],x['entry'],x['stop'],x['tp'])
                             if k in seen_clean:
@@ -2413,6 +2437,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                     c['sizing']=actual;meta.update(net_tp_usd=actual['v168_net_tp_usd'],planned_loss_usd=actual['portfolio_reserved_risk_usd']);c['rank_score']=meta['v171_rank'];option.update(eligible=True,admission=meta['status'],decision_rank=list(quality_rank(c)))
                     if jit_cycle is not None and option['money_ok'] is True:
                         jit_cycle.preview_pass(c)
+                    if private_policy is None and hf.active() and name not in ict.ROUTES:ict.annotate(c,series,now)
                     pool.append(c);route_diag[name]='ELIGIBLE';d['expected']=meta;continue
                 forecast=potential.analogues(c,series,now)
                 option['horizons']=forecast
@@ -2745,7 +2770,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
             summary[RECEIPT]=receipt
         if evaluation_epoch.KEY in book:evaluation_epoch.present(book,summary,totals,now)
         if clean_profile.enabled():
-            summary['clean_profile']={'version':clean_profile.PROFILE,'allowed_routes':sorted(clean_profile.ROUTES),'target_risk_usd':clean_profile.TARGET_RISK_USD,'max_risk_usd':clean_profile.MAX_RISK_USD}
+            summary['clean_profile']={'version':clean_profile.PROFILE,'allowed_routes':sorted(clean_profile.ROUTES|{r for r in ict.ROUTES if ict.enabled(r)}),'target_risk_usd':clean_profile.TARGET_RISK_USD,'max_risk_usd':clean_profile.MAX_RISK_USD}
             if clean_profile.economics_v2():
                 summary['clean_profile']['economics_policy']=CLEAN_ECONOMICS_V2_POLICY
                 summary['clean_profile']['gross_rr_floor_low_cost']=1.70

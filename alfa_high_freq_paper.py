@@ -24,9 +24,13 @@ _ADAPTIVE_REQUOTE=ContextVar('alfa_high_freq_adaptive_requote',default=None)
 
 @contextmanager
 def cycle(ordinary):
+    import alfa_ict_paper as ict
     token=_SCOPE.set(set() if ordinary is True and os.getenv(FLAG)=='true' else None)
+    btc_token=ict._BTC.set(None)
     try:yield
-    finally:_SCOPE.reset(token)
+    finally:
+        ict._BTC.reset(btc_token)
+        _SCOPE.reset(token)
 
 def active():
     import alfa_clean_profile as clean
@@ -94,6 +98,8 @@ def issue(c,anchor,known,buffer,original,now):
 def geometry_ok(c):
     try:
         m=c[KEY]
+        import alfa_ict_paper as ict
+        if isinstance(m,dict) and m.get('version')==ict.VERSION:return ict.geometry_ok(c)
         if type(m) is not dict or set(m)!={'version','anchor_tf','anchor','anchor_known','buffer','original_invalidation','decision_ms','symbol','side','entry','stop','order_type','signal_id','signal_event_key'}:return False
         if m['version']!=VERSION or m['anchor_tf']!='M15':return False
         if any(m[k]!=c.get(k) for k in ('symbol','side','entry','stop','order_type','signal_id','signal_event_key')):return False
@@ -107,7 +113,10 @@ def geometry_ok(c):
     except (KeyError,TypeError,ValueError,InvalidOperation,OverflowError):return False
 
 def registered(c):
-    try:return active() and geometry_ok(c) and _key(c[KEY]) in _SCOPE.get()
+    try:
+        import alfa_ict_paper as ict
+        return (active() and geometry_ok(c) and _key(c[KEY]) in _SCOPE.get()
+                and (c[KEY].get('version')!=ict.VERSION or ict.enabled(c[KEY]['route'])))
     except (KeyError,TypeError,ValueError):return False
 
 def reason(c,*,historical=False):

@@ -124,6 +124,10 @@ def looks_adaptive(c):
 def legacy_allowed(c):
     from mexc_profit_v168 import ALL_ROUTES
     route=c.get('v167_route')
+    import alfa_ict_paper as ict
+    if route in ict.ROUTES:
+        return (not looks_adaptive(c) and ict.registered(c)
+                and c.get('primary_target_origin')=='NATIVE_DETECTOR')
     return (not looks_adaptive(c) and isinstance(route,str) and route in ALL_ROUTES
             and route != 'MEMORY_RETEST' and c.get('primary_target_origin') != 'ALTERNATIVE_EXT')
 

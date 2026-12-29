@@ -193,6 +193,14 @@ jobs:
           # Explicit OFF-by-default isolated admission policy; no lifecycle migration.
           ALFA_CLEAN_ECONOMICS_V2: ${{ vars.ALFA_CLEAN_ECONOMICS_V2 == 'true' }}
           HIGH_FREQ_PAPER: ${{ vars.HIGH_FREQ_PAPER == 'true' }}
+          ALFA_ICT_BREAKER_ENABLED: ${{ vars.ALFA_ICT_BREAKER_ENABLED == 'true' }}
+          ALFA_ICT_MITIGATION_ENABLED: ${{ vars.ALFA_ICT_MITIGATION_ENABLED == 'true' }}
+          ALFA_ICT_REJECTION_ENABLED: ${{ vars.ALFA_ICT_REJECTION_ENABLED == 'true' }}
+          ALFA_ICT_FALSE_FLAG_ENABLED: ${{ vars.ALFA_ICT_FALSE_FLAG_ENABLED == 'true' }}
+          ALFA_ICT_SMT_ENABLED: ${{ vars.ALFA_ICT_SMT_ENABLED == 'true' }}
+          ALFA_ICT_LIQUIDITY_VOID_ENABLED: ${{ vars.ALFA_ICT_LIQUIDITY_VOID_ENABLED == 'true' }}
+          ALFA_ICT_PROPULSION_ENABLED: ${{ vars.ALFA_ICT_PROPULSION_ENABLED == 'true' }}
+          ALFA_ICT_TRAPS_ENABLED: ${{ vars.ALFA_ICT_TRAPS_ENABLED == 'true' }}
           # Owner authorized passive diagnostics for the ordinary clean PAPER only; one variable rollback.
           ALFA_CLEAN_PATH_DIAGNOSTICS_ENABLED: ${{ vars.ALFA_CLEAN_PATH_DIAGNOSTICS_ENABLED != 'false' }}
           ALFA_SWEEP_RECLAIM_SCORE_ENABLED: ${{ vars.ALFA_SWEEP_RECLAIM_SCORE_ENABLED == 'true' }}

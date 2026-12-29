@@ -89,6 +89,8 @@ def canonical_route(c):
     if not isinstance(c,dict) or type(c.get('symbol')) is not str or c.get('symbol') not in SYMBOLS or c.get('research_variant') or c.get('v167_variant'):
         return None
     route=c.get('v167_route');setup=c.get('setup')
+    import alfa_ict_paper as ict
+    if route in ict.ROUTES:return ict.canonical(c)
     if route in ('SMC_SWEEP_MSS','SMC_FVG','SMC_ORDER_BLOCK') and setup==route:
         return route
     if route=='LIQUIDITY_SWEEP' and setup=='M5_LIQUIDITY_SWEEP_RECLAIM' and c.get('family')=='LIQUIDITY_SWEEP':
