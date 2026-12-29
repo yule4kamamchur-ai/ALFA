@@ -252,3 +252,96 @@ class HighFreqPlanB(unittest.TestCase):
                         self.assertTrue(hf.retained_limit(a))
 
 if __name__=='__main__':unittest.main()
+
+
+class NextStructuralRRTests(unittest.TestCase):
+    def test_next_structural_rr_source_scope_and_first_selection(self):
+        import alfa_high_freq_paper as hf
+        import alfa_hf_next_structural_tp as nt
+        import mexc_profit_v168 as p
+        now=1800000000000
+        for side in (1,-1):
+            with self.subTest(side=side),patch.dict(os.environ,{'HIGH_FREQ_PAPER':'true','ALFA_CLEAN_ECONOMICS_V2':'true',nt.FLAG:'true'}),clean.cycle(True),hf.cycle(True):
+                c=candidate(side)
+                c.update(signal_id='native-test',signal_event_key='native-event',signal_known_ts=now-60000)
+                hf.issue(c,100.-side*1.9,now-1800000,.1,100.-side,now)
+                self.assertTrue(hf.registered(c))
+                def z(distance,known=now-900000):
+                    x=round(100.+side*distance,2)
+                    return dict(side=-side,low=x if side==1 else x-.1,high=x+.1 if side==1 else x,
+                                kind='FVG',step=900000,known=known,touches=0)
+                series=([],[],[],[],[])
+                zones=[z(1.),z(2.),z(3.4),z(4.),z(5.),z(3.0,now+900000)]
+                orig=deepcopy((c,zones))
+                with patch.dict(os.environ,{nt.FLAG:'false'}):
+                    self.assertEqual(p.potential_targets(c,series,now,zones,clean_primary=True,high_freq=True),[])
+                picked,=p.potential_targets(c,series,now,zones,clean_primary=True,high_freq=True)
+                self.assertEqual(picked['tp'],100.+side*3.4)
+                self.assertEqual(picked['primary_target_origin'],'NATIVE_BASE')
+                self.assertEqual(picked['tp_mode'],nt.MODE)
+                self.assertEqual([x['tp'] for x in picked[nt.KEY]['skipped']],[100.+side,100.+side*2])
+                self.assertEqual(picked[nt.KEY]['chosen']['source']['price'],picked['tp'])
+                self.assertEqual(picked['v1684_barriers'],2)
+                self.assertTrue(nt.valid(picked))
+                self.assertIsNone(p._primary_target_origin_reason(picked,required=True))
+                for key,value in [('tp',100.+side*4),('entry',100.+side*.01),('primary_target_origin','ALTERNATIVE_EXT')]:
+                    bad=deepcopy(picked);bad[key]=value
+                    self.assertIsNotNone(p._primary_target_origin_reason(bad,required=True))
+                bad=deepcopy(picked);bad[nt.KEY]['chosen']['source']['known']+=900000
+                self.assertFalse(nt.valid(bad))
+                stripped=deepcopy(picked);stripped.pop(nt.KEY);stripped.pop('tp_mode')
+                self.assertIsNotNone(p._primary_target_origin_reason(stripped,required=True))
+                with patch.dict(os.environ,{nt.FLAG:'false'}):
+                    self.assertFalse(nt.valid(picked));self.assertTrue(nt.valid(picked,historical=True))
+                # Cost denial at first RR-qualified price never selects later TP.
+                costly=dict(c,spread_cost_rate=.005)
+                low,=p.potential_targets(costly,series,now,zones,clean_primary=True,high_freq=True)
+                self.assertEqual(low['tp'],picked['tp'])
+                self.assertEqual(clean.gross_reason(low),'ALFA_CLEAN_COST_R_GT_0_12')
+                # If the closest level is already sufficient, behavior is unchanged.
+                # Use a distinct event, since this cycle has already issued the
+                # prior exact next-target identity above.
+                other=deepcopy(c);other.update(signal_id='nearest-test',signal_event_key='nearest-event')
+                hf.issue(other,100.-side*1.9,now-1800000,.1,100.-side,now)
+                nearest,=p.potential_targets(other,series,now,[z(3.4),z(4.)],clean_primary=True,high_freq=True)
+                self.assertEqual(nearest['tp'],picked['tp']);self.assertNotIn(nt.KEY,nearest)
+                self.assertEqual((c,zones),orig)
+
+    def test_next_structural_rr_never_makes_alternative_native_or_ext(self):
+        import alfa_high_freq_paper as hf
+        import alfa_hf_next_structural_tp as nt
+        import mexc_profit_v168 as p
+        now=1800000000000
+        for side in (1,-1):
+            with self.subTest(side=side),patch.dict(os.environ,{'HIGH_FREQ_PAPER':'true','ALFA_CLEAN_ECONOMICS_V2':'true',nt.FLAG:'true'}),clean.cycle(True),hf.cycle(True):
+                c=candidate(side)
+                c.update(signal_id='native-test',signal_event_key='native-event',signal_known_ts=now-60000)
+                hf.issue(c,100.-side*1.9,now-1800000,.1,100.-side,now)
+                def z(distance):
+                    x=round(100.+side*distance,2)
+                    return dict(side=-side,low=x if side==1 else x-.1,high=x+.1 if side==1 else x,
+                                kind='FVG',step=900000,known=now-900000,touches=0)
+                series=([],[],[],[],[])
+                # First successor is > BASE: neither it nor an even farther
+                # structural source is given new origin authority.
+                self.assertEqual(p.potential_targets(c,series,now,[z(1.),z(5.2),z(6.)],clean_primary=True,high_freq=True),[])
+                # A detector-owned original price is not silently converted
+                # into new NATIVE_BASE authority after choosing another level.
+                detector=dict(c,tp=100.+side,target_kind='CONFIRMED_LIQUIDITY')
+                with patch.object(p.alt_horizon,'active',return_value=False):
+                    self.assertEqual(p.potential_targets(detector,series,now,[z(4.)],clean_primary=True,high_freq=True),[])
+                    hf.issue(detector,100.-side*1.9,now-1800000,.1,100.-side,now)
+                    alt,=p.potential_targets(detector,series,now,[z(4.)],clean_primary=True,high_freq=True)
+                self.assertEqual(alt['primary_target_origin'],'ALTERNATIVE_BASE')
+                self.assertTrue(nt.valid(alt))
+                self.assertEqual(p._primary_target_origin_reason(alt,required=True),'ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN')
+                # A post-issuance target-kind mutation must not grant the
+                # placeholder's new native BASE authority.
+                only=deepcopy(detector);only.update(signal_id='det-only',signal_event_key='det-only-event')
+                hf.issue(only,100.-side*1.9,now-1800000,.1,100.-side,now)
+                forged=dict(only,tp=100.+side*2,target_kind='SMC_PLACEHOLDER')
+                self.assertTrue(hf.registered(forged));self.assertFalse(nt.selection_scope(forged))
+                self.assertEqual(p.potential_targets(forged,series,now,[z(1.),z(4.)],clean_primary=True,high_freq=True),[])
+        # Outside the protected ordinary HF scope the new flag cannot grant a target.
+        with patch.dict(os.environ,{nt.FLAG:'true','HIGH_FREQ_PAPER':'true','ALFA_CLEAN_ECONOMICS_V2':'true'}),clean.cycle(False),hf.cycle(False):
+            self.assertFalse(nt.scope(c))
