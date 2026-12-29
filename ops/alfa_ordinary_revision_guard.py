@@ -37,7 +37,7 @@ def protected_main(body):
     if not isinstance(commit, dict):
         return None
     sha = commit.get("sha")
-    links = body.get("links")
+    links = body.get("_links")
     if (not valid_sha(sha) or commit.get("url") != COMMIT_URL + sha
             or not isinstance(links, dict) or links.get("self") != BRANCH_URL):
         return None

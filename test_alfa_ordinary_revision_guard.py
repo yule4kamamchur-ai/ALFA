@@ -13,7 +13,7 @@ OLD = "b" * 40
 
 def branch(sha=SHA, **change):
     return dict(name="main", protected=True, commit=dict(sha=sha, url=guard.COMMIT_URL+sha),
-                links={"self":guard.BRANCH_URL}, **change)
+                _links={"self":guard.BRANCH_URL}, **change)
 
 class TestOrdinaryRevisionGuard(unittest.TestCase):
     def test_current_and_stale(self):
@@ -24,7 +24,8 @@ class TestOrdinaryRevisionGuard(unittest.TestCase):
         for payload in (None, [], {"name":"main"}, {**branch(),"name":"other"},
                         {**branch(),"protected":False},{**branch(),"protected":"true"},
                         {**branch(),"commit":{"sha":"short","url":guard.COMMIT_URL+"short"}},
-                        {**branch(),"links":{"self":"https://not.example/"}},
+                        {**branch(),"_links":{"self":"https://not.example/"}},
+                        {"name":"main","protected":True,"commit":branch()["commit"],"links":{"self":guard.BRANCH_URL}},
                         {**branch(),"commit":{"sha":SHA,"url":"https://not.example/"}}):
             self.assertEqual(guard.check(SHA,SHA,"secret",lambda _:payload),(guard.UNVERIFIED,None))
 
@@ -33,6 +34,11 @@ class TestOrdinaryRevisionGuard(unittest.TestCase):
         for event, checkout, token in [(None,SHA,"secret"),(SHA,OLD,"secret"),(SHA,SHA,"")]:
             self.assertEqual(guard.check(event,checkout,token,fetch),(guard.UNVERIFIED,None))
         fetch.assert_not_called()
+
+    def test_exact_observed_get_branch_schema(self):
+        # Projection of the immutable 29 Dec observed REST response; no private payload.
+        body = {"name":"main","protected":True,"commit":{"sha":"de5178b0619f4335126ddd49e7f6aac15ff81435","url":"https://api.github.com/repos/yule4kamamchur-ai/ALFA/commits/de5178b0619f4335126ddd49e7f6aac15ff81435"},"_links":{"self":"https://api.github.com/repos/yule4kamamchur-ai/ALFA/branches/main","html":"https://github.com/yule4kamamchur-ai/ALFA/tree/main"}}
+        self.assertEqual(guard.protected_main(body),body["commit"]["sha"])
 
     def test_api_unavailable(self):
         fetch = MagicMock(side_effect=TimeoutError("private token"))
