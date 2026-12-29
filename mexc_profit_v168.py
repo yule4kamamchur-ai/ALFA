@@ -2193,7 +2193,13 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         d['smc_zones']=[{k:z[k] for k in ('kind','side','low','high','known','step','touches')} for z in sorted(smc_zones,key=lambda z:abs((z['low']+z['high'])/2-float(base['price'])))[:16]] if base.get('price') else []
         rebuilt,research_diag=setups.select(sc,base,series,specs[sym],now,book['consumed_signals'])
         d['research24']=research_diag
-        candidates=[r for r in raw if route(r) and route(r) not in entries.ROUTES]+[stc]; alternatives=[];hf_converted=set()
+        # A WATCH returned by ST is diagnostics only. Its base copy may
+        # carry a Legacy family and event from the scanner's display thesis;
+        # route() must never count that inherited identity as another raw setup.
+        candidates=[r for r in raw if route(r) and route(r) not in entries.ROUTES]
+        if stc.get('status')=='READY' and stc.get('setup')=='SUPERTREND_M15_M1_PULLBACK':
+            candidates.append(stc)
+        alternatives=[];hf_converted=set()
         d['entry_routes']={**dict.fromkeys(ROUTES[1:4],'NO_PATTERN'),ROUTES[0]:d['st_reason'] or 'NO_PATTERN',**route_reasons,**smc_reasons,**early_reasons,**research_diag}
         for r in candidates:
             name=route(r)
