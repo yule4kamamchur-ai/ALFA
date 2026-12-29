@@ -59,6 +59,7 @@ class HighFreqRuntime(unittest.TestCase):
         env.update(ALFA_CLEAN_PROFILE_CUTOVER='',ALFA_CLEAN_PROFILE_OWNER_APPROVED='false',
             ALFA_CLEAN_PROFILE_EXPORT_APPROVED='false',ALFA_ATLAS_NATIVE_ALLOWED='true',
             ALFA_NATIVE_DNA_AB_SOURCE_CAPTURE='false',ALFA_PRIMARY_DEPTH_LAST='true',
+            ALFA_PAPER_CAT_A_GUARDS='true',ALFA_CAT_A_MIN_NET_RR='disabled',ALFA_CAT_A_RELATIVE_OPPOSED='false',
             ALFA_ATLAS_PERSISTENT_COEXISTENCE_ENABLED='true',ALFA_ATLAS_24H_ENTRY_ENABLED='true')
         return root,env,max(now+120000,ts(28,12))
 
@@ -114,6 +115,7 @@ class HighFreqRuntime(unittest.TestCase):
                                    ({},dict(keep_alive=True,jit_depth=True)),
                                    ({'ALFA_CLEAN_PROFILE_NATIVE_ALLOWED':'false'},combined),
                                    ({'ALFA_CLEAN_PROFILE_ENABLED':'false'},combined),
+                                   ({'ALFA_PAPER_CAT_A_GUARDS':'false'},combined),
                                    ({'ALFA_NATIVE_DNA_AB_SOURCE_CAPTURE':'true'},dict(fetcher=stock.fixture))):
                 with self.subTest(change=change,options=repr(options)),patch.dict(os.environ,{**env,**change},clear=True),patch.object(scanner,'run_cycle',new=observe):
                     with self.assertRaises(ReachedScanner):runtime.run_one(root,**options)
