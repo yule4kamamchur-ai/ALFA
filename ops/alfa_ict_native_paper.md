@@ -1,0 +1,43 @@
+# ICT native PAPER pilot (default OFF)
+
+Only the owner-authorized, ordinary protected HIGH_FREQ_PAPER native
+Two-Phase runtime can issue a new ICT entry receipt. These are explicit
+OHLC-based adaptations, not proprietary indicator copies or a calibrated
+claim of profitability.
+
+New route switches (repository Actions variables; all absent/false = OFF):
+* ALFA_ICT_BREAKER_ENABLED: ICT_BREAKER_BLOCK
+* ALFA_ICT_MITIGATION_ENABLED: ICT_MITIGATION_BLOCK
+* ALFA_ICT_REJECTION_ENABLED: ICT_REJECTION_BLOCK
+* ALFA_ICT_FALSE_FLAG_ENABLED: ICT_FALSE_FLAG
+* ALFA_ICT_SMT_ENABLED: aligned BTC/asset divergence score and log
+* ALFA_ICT_LIQUIDITY_VOID_ENABLED: prior-ATR displacement score and log
+* ALFA_ICT_PROPULSION_ENABLED: advisory working-OB body midpoint evidence
+* ALFA_ICT_TRAPS_ENABLED: causal trendline/neckline trap tags
+
+Set any flag false for immediate rollback of new nominees/annotations. Existing
+orders retain immutable original model/SL/TP/TTL, the current funded receipt and
+normal lifecycle; OFF does not force close/cancel. Turning HIGH_FREQ_PAPER OFF
+also denies new ICT issuance. No migration, ledger reset or live orders.
+
+The four model detectors return causal first resting LIMIT proposals; no
+MARKET conversion is manufactured. Entry and technical invalidation are
+frozen before sizing. The model-specific receipt carries exact adverse
+M5/M15 candle or pivot and source time, native ATR/tick buffer, original
+invalidation, witnessed opposite PD target source and exactly one front-run
+tick. The current ordinary native nearest-target check still runs; if a
+closer meaningful level, stale source, incompatible target identity or
+uncertainty exists, fail closed rather than stretching TP. No ALT proof is
+copied. Existing monetary, funding/liquidation, Category A, depth/flow,
+1-tick, retry/consumed history, 1% BBO, max risk/leverage, 2-slot, TTL60 and
+cooldown1h checks remain binding; PR160 sparse-tape exception stays unchanged
+and is NOT broadened to HF60. Adaptive stays native baseline.
+
+SMT and Void each contribute at most +/-0.025 existing Alpha Rank points ONLY
+among existing eligible contenders; UNKNOWN/OFF exactly neutral. No new
+gate on Legacy/Adaptive. Propulsion reports advisory status only, including
+a currently open position where the actual working OB can be verified; no
+automatic exit. Trap tags never request trades or override risk.
+No new request or endpoint: M1/M5/M15/H1/H4 and BTC M15 already captured in
+native cycle. BTC reference is a scoped in-memory pointer, not a new
+persisted raw data stream. Only compact witnesses/tags are persisted. 
