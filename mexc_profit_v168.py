@@ -13,6 +13,7 @@ import mexc_paper_session_reset as paper_session
 import alfa_clean_profile as clean_profile
 import alfa_clean_path_diag as clean_diag
 import alfa_high_freq_paper as hf
+import alfa_hf_funded_margin as hf_margin
 import alfa_evaluation_epoch as evaluation_epoch
 from mexc_risk_v172 import (MAX_LEVERAGE, MIN_LEVERAGE, MAX_RISK,
     REFERENCE_MAX_RISK, REFERENCE_BALANCE, RISK_SCALE, TRADE_ALLOCATION)
@@ -489,7 +490,7 @@ def _leverage_witness_digest(witness):
     return hashlib.sha256(json.dumps(witness,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 
 
-def _leverage_witness(c,z,lev,now,f,admission,*,min_funded_risk=None,clean=False,clean_v2=False,exception=None):
+def _leverage_witness(c,z,lev,now,f,admission,*,min_funded_risk=None,clean=False,clean_v2=False,exception=None,funded_margin_policy=None):
     # Public contemporaneous venue/quote and original economic inputs only.
     # Preserve all data needed to replay the actual admitted tier, not just a
     # mutable "passed" assertion. Deep-copy to isolate the stored decision.
@@ -522,6 +523,10 @@ def _leverage_witness(c,z,lev,now,f,admission,*,min_funded_risk=None,clean=False
             candidate[hf.KEY]=deepcopy(c[hf.KEY]);candidate['limit_ttl_min']=c.get('limit_ttl_min')
         witness.update(funded_economics_policy=CLEAN_ECONOMICS_V2_POLICY,min_gross_rr=1.70,
                        cost_proof=clean_profile.cost_proof(c),risk_exception=deepcopy(exception))
+    if funded_margin_policy is not None:
+        if not clean_v2 or funded_margin_policy!=hf_margin.VERSION or not hf_margin.authorized(c,clean=True,primary_adaptive=True,research=False):
+            raise ValueError('invalid HF funded margin authority')
+        witness[hf_margin.KEY]=funded_margin_policy
     return witness
 
 
@@ -545,8 +550,10 @@ def _valid_primary_leverage_record(a,z):
         if type(lev) is not int or not 1<=lev<=PRIMARY_MAX_LEVERAGE or type(w) is not dict or type(proof) is not dict:return False
         legacy_keys={'policy','selected_leverage','verified_ts','candidate','quantity','funding_reserve_rate','admission'}
         cap_keys=legacy_keys|{'max_net_rr','min_gross_rr'}
-        v2_receipt=(set(w)==cap_keys|{'funded_economics_policy','min_funded_risk','cost_proof','risk_exception'} and
+        v2_keys=cap_keys|{'funded_economics_policy','min_funded_risk','cost_proof','risk_exception'}
+        v2_receipt=(set(w) in (v2_keys,v2_keys|{hf_margin.KEY}) and
                     w.get('funded_economics_policy')==CLEAN_ECONOMICS_V2_POLICY)
+        if hf_margin.KEY in w and not v2_receipt:return False
         funded_policy=set(w)==cap_keys|{'funded_economics_policy','min_funded_risk'} or v2_receipt
         if set(w)==legacy_keys:legacy_rr=True
         elif (set(w)==cap_keys or funded_policy) and type(w['max_net_rr']) in (int,float) and w['max_net_rr'] in (PRIMARY_LEGACY_MAX_NET_RR,PRIMARY_MAX_NET_RR) and type(w['min_gross_rr']) in (int,float) and w['min_gross_rr']==(1.70 if v2_receipt else PRIMARY_MIN_GROSS_RR):legacy_rr=False
@@ -611,7 +618,8 @@ def _valid_primary_leverage_record(a,z):
             if any(c.get(k)!=a.get(k) for k in ('setup','family','v167_route','target_kind','alpha_exit_policy')):return False
             if exception is not None and (raw_risk>TRADE_RISK or not TRADE_RISK<planned<=clean_profile.EXCEPTION_CAP_USD):return False
         receipt_cap=clean_profile.EXCEPTION_CAP_USD if exception is not None else TRADE_RISK
-        if not (0<planned<=receipt_cap+1e-8 and net_tp>=PRIMARY_MIN_NET_TP and 0<reserved_margin<=PRIMARY_ADAPTIVE_MARGIN+1e-8):return False
+        original_margin_ceiling=hf_margin.retained_ceiling(w,c,ad,v2_receipt=v2_receipt)
+        if not (0<planned<=receipt_cap+1e-8 and net_tp>=PRIMARY_MIN_NET_TP and 0<reserved_margin<=original_margin_ceiling+1e-8):return False
         if funded_policy and planned<w['min_funded_risk']-1e-8:return False
         if legacy_rr:
             if net_tp/planned<cat_a.APPROVED_MIN_NET_RR:return False
@@ -629,7 +637,7 @@ def _valid_primary_leverage_record(a,z):
         if type(ad) is not dict or set(ad)!= {'funded','risk_cap','notional_cap','used_risk','used_notional','used_margin','available','risk_limit','allocation','reference_contracts','reference_leverage','scale_target','side_heat_mult'}:return False
         if any(isinstance(v,bool) or not isinstance(v,(int,float)) or not math.isfinite(v) or v<0 for v in ad.values()):return False
         if not (equal(ad['available'],max(0.,ad['funded']-ad['used_margin'])) and
-            equal(ad['allocation'],min(PRIMARY_ADAPTIVE_MARGIN,ad['available'])) and
+            equal(ad['allocation'],min(original_margin_ceiling,ad['available'])) and
             (equal(ad['risk_limit'],min(receipt_cap,max(0.,ad['risk_cap']-ad['used_risk']))) or
              (clean_receipt and equal(ad['risk_limit'],min(clean_profile.TARGET_RISK_USD,TRADE_RISK,max(0.,ad['risk_cap']-ad['used_risk']))))) and
             ad['risk_cap']<=PORTFOLIO_RISK+1e-8 and ad['notional_cap']<=PRIMARY_MAX_LEVERAGE*ad['funded']+1e-8 and
@@ -665,7 +673,7 @@ def _valid_primary_leverage_record(a,z):
             if _exception_proof(c,qz,strict,loss_unit,gain_unit)!=exception:return False
         qcap=ceiling['contracts']
         if ad['side_heat_mult']<1.-1e-12:qcap=math.floor(qcap*ad['side_heat_mult']/step+1e-9)*step
-        if q>qcap+1e-8 or not equal(z['max_leverage'],PRIMARY_MAX_LEVERAGE) or not equal(z['primary_margin_ceiling_usdt'],PRIMARY_ADAPTIVE_MARGIN):return False
+        if q>qcap+1e-8 or not equal(z['max_leverage'],PRIMARY_MAX_LEVERAGE) or not equal(z['primary_margin_ceiling_usdt'],original_margin_ceiling):return False
         # Re-run the real public-venue verifier from immutable historical
         # source data at the same placement timestamp. This checks tier caps,
         # country limit, quantity, IMR/MMR/fee, opening bid/ask, mark freshness,
@@ -1020,13 +1028,14 @@ def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,ta
     if primary_final and not research and independent_shadow.current_policy() is None:
         if target10:return fail('ALFA_PRIMARY_EXPERIMENTAL_MARGIN_CONFLICT')
     if target10 and rehab.marker(c):return fail('ALFA_TARGET10_V180_SEPARATE')
+    funded_margin_policy=None
     if primary_adaptive:
         # Funded cash/equity already conservatively limited by budget(); do not
         # manufacture a second collateral allocation merely because slots remain.
         if not all(isinstance(x,(int,float)) and not isinstance(x,bool) and math.isfinite(x) and x>=0
                    for x in (cap['deposit_usdt'],cap['risk_usd'],cap['notional_usd'],used,nom,margin)):
             return fail('ALFA_PRIMARY_FUNDED_COLLATERAL_UNKNOWN')
-        margin_limit=PRIMARY_ADAPTIVE_MARGIN
+        margin_limit,funded_margin_policy=hf_margin.ceiling(c,clean=clean,primary_adaptive=primary_adaptive,research=research,available=room)
         allocation=min(margin_limit,room)
         risk_limit=min(clean_profile.EXCEPTION_CAP_USD if exception_tier else TRADE_RISK,max(0.,cap['risk_usd']-used))
         if clean and clean_tier=='TARGET':risk_limit=min(risk_limit,clean_profile.TARGET_RISK_USD)
@@ -1173,7 +1182,7 @@ def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,ta
             try:
                 witness=_leverage_witness(c,z,lev,now,f,dict(funded=cap['deposit_usdt'],risk_cap=cap['risk_usd'],notional_cap=cap['notional_usd'],
                     used_risk=used,used_notional=nom,used_margin=margin,available=room,risk_limit=risk_limit,allocation=allocation,
-                    reference_contracts=ref['contracts'],reference_leverage=ref_lev,scale_target=scale_target,side_heat_mult=heat_m),min_funded_risk=min_funded_risk,clean=clean,clean_v2=clean_v2,exception=exception)
+                    reference_contracts=ref['contracts'],reference_leverage=ref_lev,scale_target=scale_target,side_heat_mult=heat_m),min_funded_risk=min_funded_risk,clean=clean,clean_v2=clean_v2,exception=exception,funded_margin_policy=funded_margin_policy)
                 witness_hash=_leverage_witness_digest(witness)
                 liq_proof=_bind_leverage_proof(liq_proof,c,z,lev,now)
             except (KeyError,TypeError,ValueError,OverflowError):
@@ -2801,4 +2810,6 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                 summary['clean_profile']['gross_rr_floor_low_cost']=1.70
                 summary['clean_profile']['max_native_cost_r']=.12
                 summary['clean_profile']['exception_max_all_in_usd']=clean_profile.EXCEPTION_CAP_USD
+                if hf.active() and os.getenv(hf_margin.FLAG)=='true':
+                    summary['clean_profile']['hf_funded_collateral_policy']={'version':hf_margin.VERSION,'scope':'REGISTERED_HF_ONLY','legacy_margin_ceiling_usdt':PRIMARY_ADAPTIVE_MARGIN,'current_funded_room_usdt':max(0.,cap['deposit_usdt']-margin)}
     book['last_summary']=summary;return summary
