@@ -1478,9 +1478,9 @@ def _advance_single_slot(
                                 if _hf.registered(pick):
                                     active[_hf.KEY]=dict(pick[_hf.KEY]);active['entry_profile']=pick[_hf.KEY]['version']
                                     active['structural_anchor']=pick[_hf.KEY]['anchor']
-                                    if pick.get('ict_tags') is not None:active['route_name']=pick.get('v167_route')
                                 elif _hf.adaptive_allowed(pick):active['entry_profile']='ADAPTIVE_BASELINE'
-                                if isinstance(pick.get('ict_tags'),dict):active['ict_tags']=deepcopy(pick['ict_tags'])
+                                if isinstance(pick.get('ict_tags'),dict):
+                                    active['ict_tags']=deepcopy(pick['ict_tags']);active['route_name']=pick.get('v167_route')
                         if active is not None and _eval_epoch.KEY in memory:
                             active["alfa_rr_plan"]=_eval_epoch.rr_plan(active)
                 return active,coexist_checked_wall

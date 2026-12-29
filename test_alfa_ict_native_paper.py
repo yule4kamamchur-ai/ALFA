@@ -35,7 +35,7 @@ def rows(side,step,n,now):
         return sc.Bar(end-(n-i)*step,*[round(x,8) for x in (o,h,l,c)],1000.)
     r=[bar(i) for i in range(n)]
     if step==900000:
-        r[12]=bar(12,h=104.0);r[17]=bar(17,l=98.);r[21]=bar(21,l=99.3)
+        r[12]=bar(12,h=104.0);r[17]=bar(17,l=98.);r[19]=bar(19,o=102.5,h=102.5,l=100.,c=102.3);r[21]=bar(21,l=99.3)
     if step==300000:
         r[30]=bar(30,h=102.5);r[40]=bar(40,o=102.5,h=102.5,l=100.,c=102.3)
     return r
@@ -45,14 +45,14 @@ def candidate(fx,route,side):
     base['contract_spec'].update(contractSize=1.,maxLeverage=10)
     bid,ask=base['bid'],base['ask'];fx.fx.fx.liquidation_fixture(base)
     base['liquidation_metadata']['fields']['riskLimitCustom'][0]['maxLeverage']=10
-    base.update(bid=bid,ask=ask,liquidation_mark=liq.capture_mark(dict(symbol=base['symbol'],timestamp=NOW-100,bid1=bid,ask1=ask,fairPrice=(bid+ask)/2),NOW-100))
+    base.update(bid=bid,ask=ask,quote_ts=NOW,liquidation_mark=liq.capture_mark(dict(symbol=base['symbol'],timestamp=NOW-100,bid1=bid,ask1=ask,fairPrice=(bid+ask)/2),NOW-100))
     five,m15=rows(side,300000,72,NOW),rows(side,900000,24,NOW)
     series=([],five,m15,[],[])
     anchor=100.-side*.7
     center=m15[21].ts;known=m15[-1].ts+900000
     tags={'second':dict(center_ms=center,price=anchor,known_ms=center+2700000)}
     if route in ('ICT_REJECTION_BLOCK','ICT_FALSE_FLAG'):
-        tags=dict(setup_tf='M5',target_level=100.+side*2.5,target_known_ms=five[40].ts+300000,
+        tags=dict(setup_tf='M15',target_level=100.+side*2.5,target_known_ms=m15[19].ts+900000,
                   target_type='PRIOR_CANDLE_BODY_LIQUIDITY',target_pad_ticks=1)
     prop=dict(route=route,side=side,order_type='LIMIT',entry=100.,invalidation=anchor,
         anchor_price=anchor,anchor_tf='M15',anchor_known_ms=center+(2700000 if route=='ICT_BREAKER_BLOCK' else 900000),
@@ -122,6 +122,7 @@ class NativeICT(unittest.TestCase):
             self.assertFalse(any(ict.enabled(r) for r in ict.ROUTES[1:]))
             self.assertIsNone(ict._build(base,series,NOW,[],{**prop,'route':ict.ROUTES[1]}))
             self.assertIsNotNone(ict._build(base,series,NOW,[],prop))
+            self.assertIsNone(ict._build({**base,'quote_ts':NOW-1},series,NOW,[],prop))
             closer=dict(side=-1,low=101.,high=101.2,step=900000,known=NOW-900000,kind='ORDER_BLOCK',touches=0)
             self.assertIsNone(ict._build(base,series,NOW,[closer],prop))
             wrong={**prop,'anchor_price':99.4,'invalidation':99.4}
@@ -137,6 +138,11 @@ class NativeICT(unittest.TestCase):
         with clean.cycle(True),patch.dict(os.environ,{**FLAGS,'ALFA_ICT_SMT_ENABLED':'true','ALFA_ICT_LIQUIDITY_VOID_ENABLED':'false'}),hf.cycle(True):
             self.assertEqual(ict.bonus(c),.025)
             self.assertEqual(ict.bonus({'ict_tags':{'smt':{'status':'UNKNOWN','rank_delta':1.}}}),0.)
+            for broken in ('bad',[],{'smt':'bad'},{'smt':{'status':'OBSERVED','rank_delta':float('nan')}}):
+                self.assertEqual(ict.bonus({'ict_tags':broken}),0.)
+            x={'ict_tags':'malformed','side':1,'tick':.01}
+            ict.annotate(x,([],[],[],[],[]),NOW)
+            self.assertEqual(x['ict_tags']['smt']['status'],'UNKNOWN')
             with patch.dict(os.environ,{'ALFA_ICT_SMT_ENABLED':'false'}):self.assertEqual(ict.bonus(c),0.)
         self.assertEqual(ict.bonus(c),0.)
 

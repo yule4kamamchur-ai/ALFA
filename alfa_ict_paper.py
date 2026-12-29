@@ -33,7 +33,8 @@ def enhancer_flags():
 
 def remember_btc(bars,now):
     if 'SMT' in enhancer_flags():
-        _BTC.set((now,tuple(bars)))
+        try:_BTC.set((now,tuple(bars)))
+        except Exception:_BTC.set(None)
 
 def frame_map(series):
     return dict(zip(FRAMES,series)) if isinstance(series,(tuple,list)) else series
@@ -103,11 +104,11 @@ def geometry_ok(c):
     from mexc_geometry import directional_round
     try:
         m=c[hf.KEY]
-        if type(m) is not dict or set(m)!={'version','route','anchor_tf','anchor','anchor_known','anchor_source','buffer','original_invalidation','decision_ms','symbol','side','entry','stop','order_type','signal_id','signal_event_key','signal_known_ts','tp','target_kind','target','evidence'}:return False
-        if m['version']!=VERSION or m['route'] not in ROUTES or m['anchor_tf'] not in TF:return False
+        if type(m) is not dict or set(m)!={'version','route','anchor_tf','anchor','anchor_known','anchor_source','buffer','original_invalidation','decision_ms','quote_known_ms','symbol','side','entry','stop','order_type','signal_id','signal_event_key','signal_known_ts','tp','target_kind','target','evidence'}:return False
+        if m['version']!=VERSION or m['route'] not in ROUTES or m['anchor_tf']!='M15':return False
         if any(m[k]!=c.get(k) for k in ('symbol','side','entry','stop','order_type','signal_id','signal_event_key','signal_known_ts','tp','target_kind')):return False
         if c.get('setup')!=m['route'] or c.get('v167_route')!=m['route']:return False
-        if not all(type(m[k]) is int and m[k]>0 for k in ('anchor_known','signal_known_ts','decision_ms')) or not m['anchor_known']<=m['signal_known_ts']<=m['decision_ms']:return False
+        if not all(type(m[k]) is int and m[k]>0 for k in ('anchor_known','signal_known_ts','decision_ms','quote_known_ms')) or not m['anchor_known']<=m['signal_known_ts']<=m['quote_known_ms']<=m['decision_ms'] or m['decision_ms']-m['quote_known_ms']>60000:return False
         s=c['side'];e,sl,t,anchor,b,original=map(_number,(c['entry'],c['stop'],c['tick'],m['anchor'],m['buffer'],m['original_invalidation']))
         if type(s) is not int or s not in (-1,1) or c['order_type'] not in ('MARKET','LIMIT'):return False
         if not (Decimal('.006')*e<=s*(e-sl)<=Decimal('.03')*e and b>=2*t):return False
@@ -118,6 +119,7 @@ def geometry_ok(c):
         if directional_round(float(anchor)-s*float(b),float(t),-s)!=c['stop']:return False
         if s*(original-sl)+t*Decimal('0.000001')<b:return False
         if _json_safe(m['target'])!=m['target'] or _json_safe(m['evidence'])!=m['evidence']:return False
+        if m['target'].get('source',{}).get('kind')=='PRIOR_CANDLE_BODY_LIQUIDITY' and m['target']['source'].get('model')!=m['route']:return False
         return m['target'].get('target_authority')=='ICT_NATIVE_DETECTOR_SOURCE_V1' and _target_ok(m['target'],c,m['decision_ms'])
     except (KeyError,TypeError,ValueError,InvalidOperation,OverflowError):return False
 
@@ -133,7 +135,7 @@ def registered(c):
 
 def annotate(c,series,now):
     flags=enhancer_flags()
-    if not flags:return
+    if not flags or not isinstance(c,dict):return
     tags={}
     try:
         from alfa_ict_market_context import evaluate
@@ -152,8 +154,8 @@ def annotate(c,series,now):
         pass
     for k,f in (('smt','SMT'),('liquidity_void','LIQUIDITY_VOID'),('propulsion','PROPULSION'),('traps','TRAPS')):
         if f in flags and k not in tags:tags[k]={'status':'UNKNOWN'}
-    old=c.get(TAG,{})
-    c[TAG]={**old,**tags}
+    old=c.get(TAG)
+    c[TAG]={**(old if isinstance(old,dict) else {}),**tags}
 
 def position_advice(active,series,now):
     # Advisory only. Do not mutate the original position, entry receipt,
@@ -171,10 +173,14 @@ def bonus(c):
     out=0.
     for k,f in (('smt','SMT'),('liquidity_void','LIQUIDITY_VOID')):
         if f not in flags:continue
-        tag=(c.get(TAG) or {}).get(k,{})
-        value=tag.get('rank_delta')
-        if tag.get('status')=='OBSERVED' and type(value) in (int,float) and math.isfinite(value):
-            out+=max(-.025,min(.025,value))
+        try:
+            tags=c.get(TAG)
+            tag=tags.get(k,{}) if isinstance(tags,dict) else {}
+            if not isinstance(tag,dict):continue
+            value=tag.get('rank_delta')
+            if tag.get('status')=='OBSERVED' and type(value) in (int,float) and math.isfinite(value):
+                out+=max(-.025,min(.025,value))
+        except (AttributeError,TypeError,ValueError,OverflowError):continue
     return out
 
 def _build(base,series,now,zones,proposal):
@@ -185,12 +191,14 @@ def _build(base,series,now,zones,proposal):
     from mexc_opportunity import rates, cost_r
     from alfa_ict_risk_targets import select_target
     route=proposal['route'];s=proposal['side'];order=proposal['order_type'];tf=proposal['anchor_tf']
-    if not enabled(route) or type(s) is not int or s not in (-1,1) or order not in ('MARKET','LIMIT') or tf not in TF:return None
+    if not enabled(route) or type(s) is not int or s not in (-1,1) or order not in ('MARKET','LIMIT') or tf!='M15':return None
     sym=base['symbol'];tick=float(base['tick']);bid,ask=base['bid'],base['ask'];q=ask if s==1 else bid
     e=directional_round(float(proposal['entry']),tick,s if order=='MARKET' else -s)
     if order=='MARKET' and e!=directional_round(q,tick,s):return None
     known=proposal['known_ms'];anchor_known=proposal['anchor_known_ms']
-    if not all(type(v) is int and v>0 for v in (known,anchor_known)) or not anchor_known<=known<=now:return None
+    qt=base.get('quote_ts')
+    if (base.get('quote_valid') is not True or not all(type(v) is int and v>0 for v in (known,anchor_known,qt))
+            or not anchor_known<=known<=qt<=now or now-qt>60000):return None
     # User-authorized model invalidation, not the generic M15 fractal path.
     anchor=float(proposal['anchor_price']);original=float(proposal['invalidation'])
     f=complete(series[FRAMES.index(tf)],TF[tf],now)
@@ -215,11 +223,13 @@ def _build(base,series,now,zones,proposal):
        'spread_cost_rate':.0004+(ask-bid)/(2*e),'status':'READY','side_ua':'LONG' if s==1 else 'SHORT',
        'status_ua':route,'reason_ua':route,'setup_ua':route,'setup':route,'v167_route':route,'ict_model':route,
        'family':'LIQUIDITY_SWEEP' if route in ('ICT_REJECTION_BLOCK','ICT_FALSE_FLAG') else 'BREAKOUT_RETEST',
-       'regime':'TRANSITION','research_variant':None,'signal_id':ident,'signal_event_key':event,'signal_known_ts':known,
+       'regime':base.get('regime') if isinstance(base.get('regime'),str) else 'UNKNOWN','research_variant':None,
+       'v167_variant':None,'v171_entry':None,'v1686_zone':None,'v178_context':None,'_clean_v2_adaptive_primary':False,'_clean_v2_adaptive_baseline':False,
+       'signal_id':ident,'signal_event_key':event,'signal_known_ts':known,
        'trigger_tf':proposal.get('trigger_tf',tf),'trigger_ts':known-TF.get(proposal.get('trigger_tf',tf),TF[tf]),
        'valid':True,'rejection_codes':[],'structural_stop':original,'reference':q,'retest_level':e,'alpha_limit_strict':True,
        'limit_ttl_min':hf.TTL_MIN,'maker_pullback':order=='LIMIT','trail_atr_m5':scale(series[1]),
-       'risk_multiplier':1.,'score':82,'v1684_deferred_target':True}
+       'risk_multiplier':1.,'score':0.,'v1684_deferred_target':True}
     if order=='LIMIT' and not hf.resting(c):return None
     t=select_target(c,frame_map(series),now,zones=zones,**({'body_hint':proposal_tags} if route in ('ICT_REJECTION_BLOCK','ICT_FALSE_FLAG') else {}))
     if not isinstance(t,dict):return None
@@ -236,7 +246,7 @@ def _build(base,series,now,zones,proposal):
     rr=s*(c['tp']-e)/d
     c.update(rr=rr,net_rr=rr-cost_r(c,c['tp'],partial=False),net_rr_estimate=rr-cost_r(c,c['tp'],partial=False))
     c[hf.KEY]=dict(version=VERSION,route=route,anchor_tf=tf,anchor=anchor,anchor_known=anchor_known,anchor_source=anchor_source,buffer=b,
-        original_invalidation=original,decision_ms=now,symbol=sym,side=s,entry=e,stop=stop,order_type=order,
+        original_invalidation=original,decision_ms=now,quote_known_ms=qt,symbol=sym,side=s,entry=e,stop=stop,order_type=order,
         signal_id=ident,signal_event_key=event,signal_known_ts=known,tp=c['tp'],target_kind=c['target_kind'],
         target=proof,evidence=proposal_tags)
     c[TAG]={'entry':proposal_tags,'target':proof}
@@ -248,19 +258,25 @@ def _build(base,series,now,zones,proposal):
 def nominate(base,series,now,zones):
     if not any(enabled(r) for r in ROUTES):return []
     out=[];seen=set()
-    from alfa_ict_block_entries import detect as blocks
-    from alfa_ict_reversal_routes import detect as reversals
-    for detector,rs in ((blocks,ROUTES[:2]),(reversals,ROUTES[2:])):
+    for module,rs in (('alfa_ict_block_entries',ROUTES[:2]),('alfa_ict_reversal_routes',ROUTES[2:])):
         if not any(enabled(r) for r in rs):continue
+        try:
+            from importlib import import_module
+            detector=import_module(module).detect
+        except Exception:continue
+        frames=frame_map(series)
+        # M15 causal pattern/anchor only. M5-only reversal research is not
+        # a M15-derived retest and cannot become an active model proposal.
+        if module=='alfa_ict_reversal_routes':frames={'M1':frames.get('M1',()),'M15':frames.get('M15',())}
         for side in (1,-1):
-            try:
-                candidates=detector(frame_map(series),side,base,float(base['tick']),now)
-                for proposal in candidates[:8]:
+            try:candidates=detector(frames,side,base,float(base['tick']),now)
+            except Exception:continue
+            if not isinstance(candidates,(tuple,list)):continue
+            for proposal in candidates[:8]:
+                try:
                     if proposal.get('route') not in rs or proposal.get('side')!=side:continue
                     c=_build(base,series,now,zones,proposal)
                     if c is not None and c['signal_id'] not in seen:
                         seen.add(c['signal_id']);out.append(c)
-            except Exception:
-                # Module or source error may suppress only its own novel route.
-                continue
+                except Exception:continue
     return out

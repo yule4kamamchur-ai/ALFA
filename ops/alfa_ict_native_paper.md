@@ -23,7 +23,7 @@ also denies new ICT issuance. No migration, ledger reset or live orders.
 The four model detectors return causal first resting LIMIT proposals; no
 MARKET conversion is manufactured. Entry and technical invalidation are
 frozen before sizing. The model-specific receipt carries exact adverse
-M5/M15 candle or pivot and source time, native ATR/tick buffer, original
+M15 candle or pivot and source time (M5-only setup research remains excluded; an M15-derived M5 retest is not separately implemented in this build), native ATR/tick buffer, original
 invalidation, witnessed opposite PD target source and exactly one front-run
 tick. The current ordinary native nearest-target check still runs; if a
 closer meaningful level, stale source, incompatible target identity or
@@ -41,3 +41,5 @@ automatic exit. Trap tags never request trades or override risk.
 No new request or endpoint: M1/M5/M15/H1/H4 and BTC M15 already captured in
 native cycle. BTC reference is a scoped in-memory pointer, not a new
 persisted raw data stream. Only compact witnesses/tags are persisted. 
+
+ICT does not invent an entry score or market regime: native causal regime if available, UNKNOWN otherwise, zero uncalibrated detector score. Source confirmation must precede the captured quote. ICT telemetry remains fail-isolated and does not confer admission authority; all admission tags use the real route including Adaptive.

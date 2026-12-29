@@ -31,7 +31,7 @@ def fixture(side=1, distance=.1):
     return b,(m,f,[],[],[])
 
 class HighFreqAdaptive(unittest.TestCase):
-    def snapshot(self,mode,moved=False):
+    def snapshot(self,mode,moved=False,ict_tagged=False):
         targeted=False;phase2=True;fallback=moved;rows=[]
         import os
         import alfa_runtime as runtime
@@ -158,6 +158,10 @@ class HighFreqAdaptive(unittest.TestCase):
                 self.assertLessEqual(a['sizing']['v168_leverage'],10)
                 self.assertNotIn(hf.KEY,a)
                 self.assertEqual(a.get('entry_profile'),'ADAPTIVE_BASELINE' if mode else None)
+                if ict_tagged:
+                    self.assertEqual(a.get('route_name'),'SMC_SWEEP_MSS')
+                    self.assertIn('traps',a['ict_tags'])
+                    self.assertNotIn(hf.KEY,a)
                 if order=='LIMIT':self.assertEqual(a['expires_ts']-a['placed_ts'],900000)
                 keys=('symbol','side','order_type','entry','initial_stop','stop','tp','risk','sizing','signal_id','signal_event_key','v171_entry','placed_ts','expires_ts','phase','atlas_admission_model','alpha_exit_policy','primary_target_origin','primary_target_frozen')
                 rows.append((deepcopy({k:a.get(k) for k in keys}),list(calls),deepcopy(book.get('consumed_signals'))))
@@ -172,6 +176,11 @@ class HighFreqAdaptive(unittest.TestCase):
                 with patch.dict(os.environ,{'HIGH_FREQ_PAPER':'true' if mode else 'false','ALFA_CLEAN_ECONOMICS_V2':'true'}),clean.cycle(True),hf.cycle(True):
                     arms.append(self.snapshot(mode,moved))
             self.assertEqual(arms[0],arms[1])
+
+    def test_ict_advisory_adaptive_route_attribution(self):
+        import os
+        with patch.dict(os.environ,{'HIGH_FREQ_PAPER':'true','ALFA_CLEAN_ECONOMICS_V2':'true','ALFA_ICT_TRAPS_ENABLED':'true'}),clean.cycle(True),hf.cycle(True):
+            self.assertEqual(len(self.snapshot(True,ict_tagged=True)),2)
 
     def test_raw_adaptive_marker_cannot_bypass_registered_clean_lane(self):
         import os
