@@ -115,6 +115,9 @@ def apply_ttl(c, cfg=None):
 
     Only LIMIT orders are touched. The input dict is never mutated.
     """
+    import alfa_high_freq_paper as hf
+    if c.get('order_type')=='LIMIT' and hf.registered(c):
+        return {**c,'limit_ttl_min':hf.TTL_MIN}
     if not ttl_enabled() or c.get('order_type') != 'LIMIT':
         return c
     cfg = cfg or settings()
@@ -146,6 +149,8 @@ def cap_pending_expiry(actives, now, cfg=None):
         placed, expires = a.get('placed_ts'), a.get('expires_ts')
         if not isinstance(placed, int) or not isinstance(expires, int):
             continue
+        import alfa_high_freq_paper as hf
+        if hf.retained_limit(a):continue
         limit = placed + int(cfg['limit_ttl_max'] * MIN)
         if expires > limit:
             a['v176_expiry_capped_from'] = expires

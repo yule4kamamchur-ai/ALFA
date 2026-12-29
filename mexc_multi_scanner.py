@@ -1474,6 +1474,9 @@ def _advance_single_slot(
                                 active=None
                             else:
                                 active["clean_profile"]=_clean.PROFILE
+                                import alfa_high_freq_paper as _hf
+                                if _hf.active():
+                                    active[_hf.KEY]=dict(pick[_hf.KEY]);active['entry_profile']=_hf.VERSION
                         if active is not None and _eval_epoch.KEY in memory:
                             active["alfa_rr_plan"]=_eval_epoch.rr_plan(active)
                 return active,coexist_checked_wall

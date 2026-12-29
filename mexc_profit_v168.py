@@ -12,6 +12,7 @@ import mexc_manual_v17165 as manual
 import mexc_paper_session_reset as paper_session
 import alfa_clean_profile as clean_profile
 import alfa_clean_path_diag as clean_diag
+import alfa_high_freq_paper as hf
 import alfa_evaluation_epoch as evaluation_epoch
 from mexc_risk_v172 import (MAX_LEVERAGE, MIN_LEVERAGE, MAX_RISK,
     REFERENCE_MAX_RISK, REFERENCE_BALANCE, RISK_SCALE, TRADE_ALLOCATION)
@@ -513,6 +514,8 @@ def _leverage_witness(c,z,lev,now,f,admission,*,min_funded_risk=None,clean=False
         # Exact breakout proof fields are part of the historical candidate.
         for k in ('entry_model','v168_market_break_retest','trigger_tf','trigger_ts','signal_known_ts','tick'):
             if k in c:candidate[k]=deepcopy(c[k])
+        if hf.KEY in c:
+            candidate[hf.KEY]=deepcopy(c[hf.KEY]);candidate['limit_ttl_min']=c.get('limit_ttl_min')
         witness.update(funded_economics_policy=CLEAN_ECONOMICS_V2_POLICY,min_gross_rr=1.70,
                        cost_proof=clean_profile.cost_proof(c),risk_exception=deepcopy(exception))
     return witness
@@ -599,7 +602,8 @@ def _valid_primary_leverage_record(a,z):
         margin=notional/lev;reserved_margin=max(margin+loss_cost,margin+(notional/e)*loss_unit)
         exception=w.get('risk_exception') if v2_receipt else None
         if v2_receipt:
-            if clean_profile.final_reason(c) or clean_profile.cost_proof(c)!=w['cost_proof'] or clean_profile.gross_reason(c):return False
+            if c.get(hf.KEY)!=a.get(hf.KEY):return False
+            if clean_profile.final_reason(c,historical=True) or clean_profile.cost_proof(c)!=w['cost_proof'] or clean_profile.gross_reason(c):return False
             if any(c.get(k)!=a.get(k) for k in ('setup','family','v167_route','target_kind','alpha_exit_policy')):return False
             if exception is not None and (raw_risk>TRADE_RISK or not TRADE_RISK<planned<=clean_profile.EXCEPTION_CAP_USD):return False
         receipt_cap=clean_profile.EXCEPTION_CAP_USD if exception is not None else TRADE_RISK
@@ -1316,12 +1320,12 @@ def structural_tp(c,m15,h1,now):
         out.append(tag_target({**c,'tp':tp,'target_kind':'V168_CONFIRMED_SWING'},barriers(tp)))
     return out
 
-def potential_targets(c,series,now,smc_zones=(),*,clean_primary=False):
+def potential_targets(c,series,now,smc_zones=(),*,clean_primary=False,high_freq=False):
     """Structural candidates for every route, with separate policy schemas.
     Retain the existing policy as control. All changed targets are new evidence.
     """
     out=[];seen=set()
-    levels=(potential.levels(c,series,now,smc_zones,capture_alt=alt_horizon.active(),clean_primary=True) if clean_primary else
+    levels=(potential.levels(c,series,now,smc_zones,capture_alt=alt_horizon.active(),clean_primary=True,**({'high_freq':True} if high_freq is True else {})) if clean_primary else
             potential.levels(c,series,now,smc_zones,capture_alt=True) if alt_horizon.active() else potential.levels(c,series,now,smc_zones))
     for x in levels:
         x=tag_target(x,x.get('v1684_barriers',0),clean_primary=clean_primary);band=x['v168_tp_band']
@@ -1373,6 +1377,7 @@ def potential_targets(c,series,now,smc_zones=(),*,clean_primary=False):
 def prepare(sc,base,raw,history,unfilled,consumed,now,m1,m5,m15,h1,spec,*,clean_primary=False):
     name=route(raw)
     if not name:return None
+    if clean_primary and hf.active():raw=hf.bind_raw(raw,base)
     # Reuse existing safety, passive recovery, and causal detector geometry.
     clean_route={**raw,'v167_route':name}
     if early.is_break_retest_candidate(raw):clean_route['v178_context']={'entry_model':early.BREAK_RETEST}
@@ -1381,6 +1386,8 @@ def prepare(sc,base,raw,history,unfilled,consumed,now,m1,m5,m15,h1,spec,*,clean_
     if c is None:
         clean_diag.note('PREPARE_NATIVE_REVALIDATION_NONE')
         return None
+    if clean_primary and hf.active() and c.get('order_type')!=raw.get('order_type'):
+        clean_diag.note('HIGH_FREQ_RAW_ORDER_CONVERSION_BLOCKED');return None
     c.update(v168=True,v167=False,model_schema=schema_for(name,'BASE'),v168_min_stop_pct=float(spec['min_stop_pct']),alpha_profile=PROFILE,v167_route=name,alpha_exit_policy='V168_STRUCTURAL',risk_multiplier=1.,geometry_policy=POLICY,trail_start_r=1.5,tp1_enabled=False,tp1=None,time_stop_enabled=False,idea_review_enabled=False,be_trigger=None)
     c=tag_target(c)
     # A TP change must not bypass LIMIT retry protections: include old and other
@@ -2171,7 +2178,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         d['smc_zones']=[{k:z[k] for k in ('kind','side','low','high','known','step','touches')} for z in sorted(smc_zones,key=lambda z:abs((z['low']+z['high'])/2-float(base['price'])))[:16]] if base.get('price') else []
         rebuilt,research_diag=setups.select(sc,base,series,specs[sym],now,book['consumed_signals'])
         d['research24']=research_diag
-        candidates=[r for r in raw if route(r) and route(r) not in entries.ROUTES]+[stc]; alternatives=[]
+        candidates=[r for r in raw if route(r) and route(r) not in entries.ROUTES]+[stc]; alternatives=[];hf_converted=set()
         d['entry_routes']={**dict.fromkeys(ROUTES[1:4],'NO_PATTERN'),ROUTES[0]:d['st_reason'] or 'NO_PATTERN',**route_reasons,**smc_reasons,**early_reasons,**research_diag}
         for r in candidates:
             name=route(r)
@@ -2181,7 +2188,9 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
             if not route(r) or r.get('order_type')!='MARKET' or route(r)==ROUTES[0]:continue
             x={**base,**r};x['rejection_codes']=[v for v in x.get('rejection_codes',[]) if v!='RESEARCH_ONLY']
             a=prev.passive(sc,x,base,specs[sym],m1,m5,m15,h1,now,force_alt=True)
-            if a is not None:alternatives.append(a)
+            if a is not None:
+                alternatives.append(a)
+                if hf.active():hf_converted.add(id(a))
         seen=set();seen_clean=set()
         htf_ctx = st.context(m15, h1, now) if confluence.enabled() or dna.enabled() or paired.enabled() else None
         if audit.base_context_cycle is not None:audit.base_context(sym,htf_ctx,local,series,state.get('btc_macro'))
@@ -2204,13 +2213,13 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                 audit.raw_result(audit_id,'DUPLICATE');continue
             seen.add(key);d['detected']+=1
             baseline_c=prepare(sc,base,rawc,history,unfilled,book['consumed_signals'],now,m1,m5,m15,h1,specs[sym])
-            clean_route={**rawc,'v167_route':name}
+            clean_route={**(hf.bind_raw(rawc,base) if hf.active() else rawc),'v167_route':name}
             if early.is_break_retest_candidate(rawc):clean_route['v178_context']={'entry_model':early.BREAK_RETEST}
             clean_geom=private_policy is None and _primary_budget_enabled() and clean_profile.structural_scope(clean_route)
             clean_diag.route_scope(clean_path,clean_record,clean_route,clean_geom)
             with clean_diag.scope(clean_path,clean_record,'prepare'):
                 primary_c=(prepare(sc,base,rawc,history,unfilled,book['consumed_signals'],now,m1,m5,m15,h1,specs[sym],clean_primary=True)
-                    if clean_geom and rawc.get('_clean_v2_adaptive_baseline') is not True else None)
+                    if clean_geom and rawc.get('_clean_v2_adaptive_baseline') is not True and id(rawc) not in hf_converted else None)
             clean_diag.mark(clean_path,clean_record,prepare=('READY' if primary_c is not None else
                 'ADAPTIVE_BASELINE_OBSERVATION_ONLY' if rawc.get('_clean_v2_adaptive_baseline') is True else
                 'CLEAN_PREPARE_FAILED' if clean_geom else 'NOT_EVALUATED'))
@@ -2297,9 +2306,9 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                     if dna.asset_class(sym)=='ALT' and use_dna:
                         clean_diag.mark(clean_path,clean_record,dna_path='ACTIVE')
                         with clean_diag.scope(clean_path,clean_record,'limit'):
-                            clean_entries,limit_why=dna.displaced(primary_c,series,smc_zones,now,clean_primary=True)
+                            clean_entries,limit_why=dna.displaced(primary_c,series,smc_zones,now,clean_primary=True,**({'high_freq':True} if hf.active() else {}))
                         with clean_diag.scope(clean_path,clean_record,'market'):
-                            clean_market,market_why=dna.market_variant_reason(primary_c,series,now,clean_primary=True)
+                            clean_market,market_why=dna.market_variant_reason(primary_c,series,now,clean_primary=True,**({'high_freq':True} if hf.active() else {}))
                         clean_diag.mark(clean_path,clean_record,limit_reason=limit_why,market_reason=market_why,
                             limit_entries=len(clean_entries),market_entries=int(clean_market is not None))
                         if name==early.BOS and early.is_break_retest_candidate(primary_c):
@@ -2314,7 +2323,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                     n_returned=n_duplicate=n_clean=0
                     for source_entry in clean_entries:
                         with clean_diag.scope(clean_path,clean_record,'target'):
-                            clean_target_rows=potential_targets(source_entry,series,now,smc_zones,clean_primary=True)
+                            clean_target_rows=potential_targets(source_entry,series,now,smc_zones,clean_primary=True,**({'high_freq':True} if hf.active() else {}))
                         for x in clean_target_rows:
                             n_returned+=1
                             k=(x['signal_event_key'],x['signal_id'],x['order_type'],x['entry'],x['stop'],x['tp'])
@@ -2322,7 +2331,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                                 n_duplicate+=1
                                 continue
                             seen_clean.add(k);targets.append(x);n_clean+=1
-                            if atr_native:atr_sources[id(x)]=(source_entry,primary_c,series,smc_zones,base,htf_ctx,local)
+                            if atr_native and not hf.active():atr_sources[id(x)]=(source_entry,primary_c,series,smc_zones,base,htf_ctx,local)
                     clean_diag.mark(clean_path,clean_record,targets_returned=n_returned,duplicate_targets=n_duplicate,clean_targets=n_clean)
             clean_diag.classify(clean_path,clean_record)
             if not targets:

@@ -97,8 +97,12 @@ def canonical_route(c):
         return 'BREAKOUT_RETEST'
     return None
 
-def reason(c):
+def reason(c,*,historical=False):
     if canonical_route(c) is None:return ROUTE_BLOCKED
+    import alfa_high_freq_paper as hf
+    if historical and hf.KEY in c:return hf.reason(c,historical=True)
+    if not historical and hf.active():return hf.reason(c)
+    if hf.KEY in c:return 'HIGH_FREQ_PAPER_SCOPE_REQUIRED'
     try:
         if type(c['side']) is not int or c['side'] not in (-1,1):return STOP_RANGE
         if any(type(c[k]) not in (int,float) or not math.isfinite(c[k]) for k in ('entry','stop')):return STOP_RANGE
@@ -107,8 +111,8 @@ def reason(c):
     except (KeyError,TypeError,ValueError,InvalidOperation):return STOP_RANGE
     return None
 
-def final_reason(c):
-    r=reason(c)
+def final_reason(c,*,historical=False):
+    r=reason(c,historical=True) if historical else reason(c)
     if not r and not (c.get('v171_runner') is True and c.get('alpha_exit_policy')=='V171_PROFIT_LOCK_RUNNER'):
         return 'ALFA_CLEAN_PROFILE_RUNNER_REQUIRED'
     return r
