@@ -4,6 +4,7 @@ OHLC zones are proxies, not observations of resting client stops.
 """
 from __future__ import annotations
 import alfa_clean_path_diag as clean_diag
+import alfa_high_freq_paper as hf
 import math, os
 from statistics import mean
 from contextvars import ContextVar
@@ -217,12 +218,15 @@ def detector_continuation_retest_proposal(sc,c,series,zones,now,*,base,consumed,
     return out
 
 
-def displaced(c,series,zones,now,*,reachability_research=None,_confirmed_continuation_retest_token=None,clean_primary=False):
+def displaced(c,series,zones,now,*,reachability_research=None,_confirmed_continuation_retest_token=None,clean_primary=False,high_freq=False):
     """Rest behind confirmed M5 liquidity or a live OB distal edge. H1 stop
     must be beyond a confirmed, unbroken swing in the requested 1.2--3.0% band.
     No invented H1 anchor or widening just to meet a dollar risk target.
     """
     import atlas_intraday as pilot
+    high_freq=high_freq is True and clean_primary is True
+    if high_freq and pilot.marked(c):return [],'HIGH_FREQ_ADAPTIVE_IDENTITY_UNSUPPORTED'
+    if high_freq and (c.get('order_type')!='LIMIT' or c.get('v167_recovery')=='PASSIVE_RETEST'):return [],'HIGH_FREQ_MARKET_NO_LIMIT_CONVERSION'
     if pilot.marked(c):
         if (c['order_type']=='LIMIT' and pilot.verified(c,now)
                 and reachability_research is None and _confirmed_continuation_retest_token is None):
@@ -234,8 +238,11 @@ def displaced(c,series,zones,now,*,reachability_research=None,_confirmed_continu
         if not isinstance(reachability_research,dict):raise TypeError('research receipt required')
         reachability_research.update(status='NOT_EVALUATED',budget=None,windows=0,window_seconds=None,screened=0,native_valid_examined=0)
     s=int(c['side']);tick=float(c['tick']);bid=float(c['bid']);ask=float(c['ask'])
-    five=complete(series[1],300000,now);hour=complete(series[3],3600000,now)
-    if not contiguous(five,300000,16) or len(hour)<12 or not contiguous(hour,3600000,12) or now-hour[-1].ts-3600000>=3600000:return [],'V171_H1_STRUCTURE_UNAVAILABLE'
+    step=900000 if high_freq else 3600000
+    five=complete(series[1],300000,now);hour=complete(series[2 if high_freq else 3],step,now)
+    floor=hf.MIN_STOP if high_freq else H1_STOP_MIN
+    if not contiguous(five,300000,16) or len(hour)<12 or not contiguous(hour,step,12) or now-hour[-1].ts-step>=step:return [],'HIGH_FREQ_M15_STRUCTURE_UNAVAILABLE' if high_freq else 'V171_H1_STRUCTURE_UNAVAILABLE'
+    if high_freq and not contiguous(hour,step,min(96,len(hour))):return [],'HIGH_FREQ_M15_HISTORY_GAP'
     a=scale(five);ah=scale(hour)
     if not a or not ah:return [],'V171_H1_STRUCTURE_UNAVAILABLE'
     quote=bid if s==1 else ask;levels=[]
@@ -278,35 +285,44 @@ def displaced(c,series,zones,now,*,reachability_research=None,_confirmed_continu
     original_anchor=c.get('structural_stop')
     if clean and (type(original_anchor) not in (float,int) or not math.isfinite(original_anchor) or original_anchor<=0):
         return [],'V171_ORIGINAL_INVALIDATION_UNKNOWN'
-    anchors=list(_pivots(hour[-96:],s,3600000));out=[];seen=set()
-    if clean and not anchors:clean_diag.note('H1_NO_CONFIRMED_ANCHORS')
+    anchors=list(_pivots(hour[-96:],s,step));out=[];seen=set()
+    if clean and not anchors:clean_diag.note('HIGH_FREQ_M15_NO_CONFIRMED_ANCHORS' if high_freq else 'H1_NO_CONFIRMED_ANCHORS')
     if clean and not levels:clean_diag.note('LIMIT_NO_ENTRY_LEVELS')
     for price,level,known,kind in sorted(levels,key=lambda x:abs(quote-x[0])):
         e=directional_round(price,tick,-s)
         if e in seen or e<=0 or not tick<=s*(quote-e)<=4*a:
             clean_diag.note('LIMIT_ENTRY_DUPLICATE_OR_OUTSIDE_RESTING_DISTANCE');continue
+        if high_freq and not hf.resting({**c,'entry':e,'order_type':'LIMIT'}):
+            clean_diag.note('HIGH_FREQ_LIMIT_DISTANCE_GT_1_PCT_OR_NOT_RESTING');continue
         if source and not lo-tick*1e-6<=e<=hi+tick*1e-6:
             clean_diag.note('LIMIT_ENTRY_OUTSIDE_ORIGIN_ZONE');continue
         stops=[]
         for anchor,anchor_known in anchors:
             stop=directional_round(anchor-s*max(2*tick,.1*ah),tick,-s);d=s*(e-stop)
-            clean_diag.note('H1_ANCHOR_EXAMINED')
+            clean_diag.note('HIGH_FREQ_M15_ANCHOR_EXAMINED' if high_freq else 'H1_ANCHOR_EXAMINED')
             if clean and s*(original_anchor-stop)+tick*1e-6<max(2*tick,.1*ah):
-                clean_diag.note('H1_ORIGINAL_INVALIDATION_BUFFER_BLOCKED');continue
+                clean_diag.note('HIGH_FREQ_M15_ORIGINAL_INVALIDATION_BUFFER_BLOCKED' if high_freq else 'H1_ORIGINAL_INVALIDATION_BUFFER_BLOCKED');continue
             if source and (s*(distal-stop)<tick*.5 or s*(float(c.get('structural_stop') or c['stop'])-stop)<-tick*1e-6):
-                clean_diag.note('H1_SOURCE_DISTAL_OR_INVALIDATION_BLOCKED');continue
+                clean_diag.note('HIGH_FREQ_M15_SOURCE_DISTAL_OR_INVALIDATION_BLOCKED' if high_freq else 'H1_SOURCE_DISTAL_OR_INVALIDATION_BLOCKED');continue
             if kind=='ORIGIN_RETEST' and s*(float(c.get('structural_stop') or c['stop'])-stop)<-tick*1e-6:
-                clean_diag.note('H1_RETEST_INVALIDATION_BLOCKED');continue
-            if stop>0 and H1_STOP_MIN-1e-10<=d/e<=H1_STOP_MAX+1e-10 and s*(quote-stop)>0:
-                stops.append((d,stop,anchor,anchor_known));clean_diag.note('H1_ANCHOR_ACCEPTED')
+                clean_diag.note('HIGH_FREQ_M15_RETEST_INVALIDATION_BLOCKED' if high_freq else 'H1_RETEST_INVALIDATION_BLOCKED');continue
+            if stop>0 and floor-1e-10<=d/e<=H1_STOP_MAX+1e-10 and s*(quote-stop)>0:
+                stops.append((d,stop,anchor,anchor_known));clean_diag.note('HIGH_FREQ_M15_ANCHOR_ACCEPTED' if high_freq else 'H1_ANCHOR_ACCEPTED')
+            elif high_freq:clean_diag.note('HIGH_FREQ_M15_STOP_OUTSIDE_BAND_OR_QUOTE')
             elif clean:clean_diag.h1_refusal(stop,d,e,s*(quote-stop),H1_STOP_MIN,H1_STOP_MAX)
         if not stops:
-            clean_diag.note('LIMIT_NO_VALID_H1_STOP');continue
+            clean_diag.note('HIGH_FREQ_M15_LIMIT_NO_VALID_STOP' if high_freq else 'LIMIT_NO_VALID_H1_STOP');continue
         d,stop,anchor,anchor_known=min(stops)
         if ask-bid>.20*d:
             clean_diag.note('LIMIT_SPREAD_GT_20_PERCENT_RISK');continue
         # The old target is not evidence for the new geometry. Search anew.
         r=rates(c['symbol'],'LIMIT');x={**c,**r,'entry':e,'stop':stop,'risk':d,'tp':e+s*d,'target_kind':'SMC_PLACEHOLDER','order_type':'LIMIT','maker_pullback':True,'alpha_limit_strict':True,'limit_ttl_min':45,'fee_rate':(r['entry_fee_rate']+r['exit_fee_rate'])/2,'slippage_rate':(r['entry_slip_rate']+r['exit_slip_rate'])/2,'spread_cost_rate':.0004+(ask-bid)/(2*e),'signal_id':str(c['signal_id'])+':DNA:'+str(e),'v171_entry':{'kind':kind,'level':level,'known':known,'h1_anchor':anchor,'h1_known':anchor_known,'offset_atr':.65 if kind=='M5_SWEEP_PROXY' else None},'v1684_entry_optimizer':True,'structural_anchor':anchor}
+        if high_freq:
+            x['limit_ttl_min']=hf.TTL_MIN
+            x['v171_entry'].pop('h1_anchor');x['v171_entry'].pop('h1_known')
+            x['v171_entry'].update(anchor_tf='M15',anchor_price=anchor,anchor_known=anchor_known)
+            hf.issue(x,anchor,anchor_known,max(2*tick,.1*ah),original_anchor,now)
+            if not hf.geometry_ok(x):continue
         if screen is not None:
             reachability_research['native_valid_examined']+=1
             executable_quote=ask if s==1 else bid
@@ -321,11 +337,13 @@ def displaced(c,series,zones,now,*,reachability_research=None,_confirmed_continu
         return [],'V171_REACHABILITY_RESEARCH_SCREENED'
     return out,'V171_NO_DISPLACED_STRUCTURE' if not out else 'V171_DISPLACED_LIMIT'
 
-def market_variant_reason(c,series,now,*,clean_primary=False):
+def market_variant_reason(c,series,now,*,clean_primary=False,high_freq=False):
     """Return (variant_or_None, reason_code) for passive MARKET diagnostics.
     Identical decision logic to market_variant(); never alters eligibility.
     """
     import atlas_intraday as pilot
+    high_freq=high_freq is True and clean_primary is True
+    if high_freq and pilot.marked(c):return None,'HIGH_FREQ_ADAPTIVE_IDENTITY_UNSUPPORTED'
     if pilot.marked(c):
         if c['order_type']=='MARKET' and pilot.verified(c,now):
             return dict(c,v1684_entry_optimizer=True),'OK'
@@ -341,9 +359,12 @@ def market_variant_reason(c,series,now,*,clean_primary=False):
             return None,'V171_MKT_ENTRY_SLIPPED_FROM_QUOTE'
     except (KeyError,ValueError,TypeError,OverflowError):
         return None,'V171_MKT_INVALID_QUOTE'
-    five=complete(series[1],300000,now);hour=complete(series[3],3600000,now)
-    if not contiguous(five,300000,16) or not contiguous(hour,3600000,12) or now-five[-1].ts-300000>=300000 or now-hour[-1].ts-3600000>=3600000:
+    step=900000 if high_freq else 3600000
+    five=complete(series[1],300000,now);hour=complete(series[2 if high_freq else 3],step,now)
+    floor=hf.MIN_STOP if high_freq else H1_STOP_MIN
+    if not contiguous(five,300000,16) or not contiguous(hour,step,12) or now-five[-1].ts-300000>=300000 or now-hour[-1].ts-step>=step:
         return None,'V171_MKT_STRUCTURE_STALE'
+    if high_freq and not contiguous(hour,step,min(96,len(hour))):return None,'HIGH_FREQ_M15_HISTORY_GAP'
     ah=scale(hour)
     if not ah:return None,'V171_MKT_NO_ATR'
     clean=clean_primary is True
@@ -351,20 +372,21 @@ def market_variant_reason(c,series,now,*,clean_primary=False):
     if clean and (type(original_anchor) not in (float,int) or not math.isfinite(original_anchor) or original_anchor<=0):
         return None,'V171_ORIGINAL_INVALIDATION_UNKNOWN'
     stops=[];found_anchor=False
-    for anchor,known in _pivots(hour[-96:],s,3600000):
+    for anchor,known in _pivots(hour[-96:],s,step):
         stop=directional_round(anchor-s*max(2*tick,.1*ah),tick,-s);d=s*(e-stop)
         found_anchor=True
-        clean_diag.note('H1_ANCHOR_EXAMINED')
+        clean_diag.note('HIGH_FREQ_M15_ANCHOR_EXAMINED' if high_freq else 'H1_ANCHOR_EXAMINED')
         if clean and s*(original_anchor-stop)+tick*1e-6<max(2*tick,.1*ah):
-            clean_diag.note('H1_ORIGINAL_INVALIDATION_BUFFER_BLOCKED');continue
-        if stop>0 and H1_STOP_MIN-1e-10<=d/e<=H1_STOP_MAX+1e-10 and s*(old_stop-stop)>=-tick*1e-6 and s*((bid if s==1 else ask)-stop)>0 and ask-bid<=.20*d:
-            stops.append((d,stop,anchor,known));clean_diag.note('H1_ANCHOR_ACCEPTED')
+            clean_diag.note('HIGH_FREQ_M15_ORIGINAL_INVALIDATION_BUFFER_BLOCKED' if high_freq else 'H1_ORIGINAL_INVALIDATION_BUFFER_BLOCKED');continue
+        if stop>0 and floor-1e-10<=d/e<=H1_STOP_MAX+1e-10 and s*(old_stop-stop)>=-tick*1e-6 and s*((bid if s==1 else ask)-stop)>0 and ask-bid<=.20*d:
+            stops.append((d,stop,anchor,known));clean_diag.note('HIGH_FREQ_M15_ANCHOR_ACCEPTED' if high_freq else 'H1_ANCHOR_ACCEPTED')
+        elif high_freq:clean_diag.note('HIGH_FREQ_M15_STOP_OUTSIDE_BAND_OR_QUOTE')
         elif clean:
             clean_diag.h1_refusal(stop,d,e,s*((bid if s==1 else ask)-stop),H1_STOP_MIN,H1_STOP_MAX,
                 old_stop_ok=s*(old_stop-stop)>=-tick*1e-6,spread_ok=ask-bid<=.20*d)
     if not stops:
-        if clean and not found_anchor:clean_diag.note('H1_NO_CONFIRMED_ANCHORS')
-        return None,'V171_MKT_NO_H1_ANCHOR_IN_BAND'
+        if clean and not found_anchor:clean_diag.note('HIGH_FREQ_M15_NO_CONFIRMED_ANCHORS' if high_freq else 'H1_NO_CONFIRMED_ANCHORS')
+        return None,'HIGH_FREQ_M15_NO_ANCHOR_IN_BAND' if high_freq else 'V171_MKT_NO_H1_ANCHOR_IN_BAND'
     d,stop,anchor,known=min(stops);cost=rates(c['symbol'],'MARKET')
     # Original detector TP is preserved only if its structural level remains
     # valid with the new stop. Otherwise potential_targets searches fresh zones.
@@ -379,10 +401,15 @@ def market_variant_reason(c,series,now,*,clean_primary=False):
             return None,'V171_MKT_ORIGINAL_TARGET_INVALID'
     elif kind=='SMC_PLACEHOLDER' or not math.isfinite(tp) or s*(tp-e)<1.8*d:
         tp=e+s*d;kind='SMC_PLACEHOLDER'
-    return ({**c,**cost,'entry':e,'stop':stop,'risk':d,'tp':tp,'target_kind':kind,'order_type':'MARKET','maker_pullback':False,
+    x={**c,**cost,'entry':e,'stop':stop,'risk':d,'tp':tp,'target_kind':kind,'order_type':'MARKET','maker_pullback':False,
             'fee_rate':(cost['entry_fee_rate']+cost['exit_fee_rate'])/2,'slippage_rate':(cost['entry_slip_rate']+cost['exit_slip_rate'])/2,
             'spread_cost_rate':st.EXTRA_SPREAD+(ask-bid)/(2*e),'v1684_entry_optimizer':True,'structural_anchor':anchor,
-            'v171_entry':{'kind':'MARKET_H1_CONFIRMED','level':e,'known':now,'h1_anchor':anchor,'h1_known':known}},'OK')
+            'v171_entry':{'kind':'MARKET_H1_CONFIRMED','level':e,'known':now,'h1_anchor':anchor,'h1_known':known}}
+    if high_freq:
+        x['v171_entry']={'kind':'MARKET_M15_CONFIRMED','level':e,'known':now,'anchor_tf':'M15','anchor_price':anchor,'anchor_known':known}
+        hf.issue(x,anchor,known,max(2*tick,.1*ah),original_anchor,now)
+        if not hf.geometry_ok(x):return None,'HIGH_FREQ_M15_PROOF_UNKNOWN'
+    return x,'OK'
 
 def market_variant(c,series,now,*,clean_primary=False):
     """Keep an independently READY MARKET signal, not a converted pending LIMIT.

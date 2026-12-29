@@ -4,6 +4,7 @@ Targets are observed price zones; historical analogues do not grant admission.
 from __future__ import annotations
 import math
 import alfa_clean_path_diag as clean_diag
+import alfa_high_freq_paper as hf
 import alfa_alt_target_receipt_provenance as alt_receipts
 import alfa_primary_alt_horizon as horizon_diag
 from statistics import median
@@ -17,7 +18,7 @@ HORIZONS=(15,60,240,1080)
 def complete(rows,step,now):
     return [b for b in closed_prefix(rows or [],step,now) if all(math.isfinite(x) for x in (b.open,b.high,b.low,b.close)) and 0<b.low<=min(b.open,b.close)<=max(b.open,b.close)<=b.high]
 
-def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None):
+def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None,high_freq=False,_observe=True):
     """Confirmed multi-scale pivots. Use nearest edge, merge redundant levels.
     Prior penetrations weaken a level; the confirmed pivot remains a possible barrier.
     Reject targets passed after the current signal, not all earlier crossings.
@@ -36,22 +37,26 @@ def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None):
             if step==300000 and a and s*(p-(b.low if s==1 else b.high))<.25*a:continue
             # Historical crossings do not erase a price level after price returns behind it.
             crossed=any(s*((x.high if s==1 else x.low)-p)>tick for x in r[i+depth+1:])
+            if high_freq and not hf.target_ok(c,directional_round(p,tick,-s)):
+                clean_diag.note('HIGH_FREQ_MICRO_TP_EXCLUDED');continue
             raw=(s*(p-e),step,not crossed);levels.append(raw)
-            clean_diag.target_source_pivot(raw,step,p,b.ts,b.ts+step*(depth+1),crossed)
-            horizon_diag.source_raw(_source_trace,raw,'SWING',step)
+            if _observe:clean_diag.target_source_pivot(raw,step,p,b.ts,b.ts+step*(depth+1),crossed)
+            if _observe:horizon_diag.source_raw(_source_trace,raw,'SWING',step)
             if capture_alt and step in horizon_diag.SWING_SOURCE_STEPS:sources[id(raw)]=dict(step=step,center_ts=b.ts,native_level=p,distance=raw[0],confirmed_ms=b.ts+step*(depth+1))
-            alt_receipts.pivot(c,raw,step,p,b.ts+step*(depth+1),around+r[i+depth+1:]+(r[-15:] if step==300000 else []))
+            if _observe:alt_receipts.pivot(c,raw,step,p,b.ts+step*(depth+1),around+r[i+depth+1:]+(r[-15:] if step==300000 else []))
     for zone in smc_zones:
         # Target the proximal edge of an opposing live supply/demand zone.
         if zone["side"]!=-s:continue
         p=zone["low"] if s==1 else zone["high"]
         if s*(p-e)>tick:
+            if high_freq and not hf.target_ok(c,directional_round(p,tick,-s)):
+                clean_diag.note('HIGH_FREQ_MICRO_TP_EXCLUDED');continue
             raw=(s*(p-e),zone["step"],not zone["touches"]);levels.append(raw)
-            clean_diag.target_source_zone(raw,zone,p)
+            if _observe:clean_diag.target_source_zone(raw,zone,p)
             allow_zone=(capture_alt and c.get('v167_route')!='MEMORY_RETEST' and
                     horizon_diag.opposing_zone_enabled() and zone['step'] in horizon_diag.SWING_SOURCE_STEPS)
-            horizon_diag.source_raw(_source_trace,raw,"OPPOSING_ZONE",zone["step"],opposing_zone=allow_zone)
-            alt_receipts.zone_level(c,raw,zone)
+            if _observe:horizon_diag.source_raw(_source_trace,raw,"OPPOSING_ZONE",zone["step"],opposing_zone=allow_zone)
+            if _observe:alt_receipts.zone_level(c,raw,zone)
             if allow_zone:
                 zone_sources[id(raw)]=dict(source_type=horizon_diag.ZONE_SOURCE,zone=dict(zone))
     tol=max(2*tick,.12*d);out=[]
@@ -67,19 +72,19 @@ def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None):
                 # Same native price only; never donate an adjacent zone.
                 # Existing exact swing retains priority, including SWING_H4.
                 out[-1]['_primary_alt_source']=zone_sources[id(raw)]
-            if distance==out[-1]['distance']:clean_diag.target_source_exact_merge(out[-1],raw)
-            horizon_diag.source_merge(_source_trace,out[-1],raw,new=False,exact=distance==out[-1]['distance'])
+            if _observe and distance==out[-1]['distance']:clean_diag.target_source_exact_merge(out[-1],raw)
+            if _observe:horizon_diag.source_merge(_source_trace,out[-1],raw,new=False,exact=distance==out[-1]['distance'])
         else:
             out.append(dict(distance=distance,strength=step,touches=1,untouched=untouched))
-            clean_diag.target_source_representative(out[-1],raw)
-            alt_receipts.representative(out[-1],raw)
+            if _observe:clean_diag.target_source_representative(out[-1],raw)
+            if _observe:alt_receipts.representative(out[-1],raw)
             if capture_alt and id(raw) in sources:out[-1]['_primary_alt_source']=sources[id(raw)]
             elif id(raw) in zone_sources:out[-1]['_primary_alt_source']=zone_sources[id(raw)]
-            horizon_diag.source_merge(_source_trace,out[-1],raw,new=True,exact=True)
+            if _observe:horizon_diag.source_merge(_source_trace,out[-1],raw,new=True,exact=True)
     return out
 
 
-def levels(c,series,now,smc_zones=(),*,capture_alt=False,clean_primary=False):
+def levels(c,series,now,smc_zones=(),*,capture_alt=False,clean_primary=False,high_freq=False):
     """Preserve the detector target; add real structural targets without an R cap.
     One closest zone per R band is selected by caller to bound shadow memory.
     """
@@ -87,14 +92,23 @@ def levels(c,series,now,smc_zones=(),*,capture_alt=False,clean_primary=False):
     s,e,tick,d=int(c['side']),float(c['entry']),float(c['tick']),float(c['risk'])
     trace=horizon_diag.source_trace(now) if capture_alt else None
     clean=clean_primary is True
+    high_freq=high_freq is True and clean
     if clean:
         # The caller's native structure map is causal. Do not let malformed
         # or future zones create a structural target even in a direct fixture.
         smc_zones=tuple(q for q in smc_zones if isinstance(q,dict)
             and type(q.get('known')) is int and 0<q['known']<=now)
-    z=zones(c,series,now,smc_zones,capture_alt=True,_source_trace=trace) if capture_alt else zones(c,series,now,smc_zones);tol=max(2*tick,.12*d)
+    if high_freq:
+        # Preserve native barriers for safety/score; omit micro prices only
+        # from the target-selection set, BEFORE redundant-level grouping.
+        info_z=zones(c,series,now,smc_zones,_observe=False)
+        z=zones(c,series,now,smc_zones,capture_alt=capture_alt,_source_trace=trace,high_freq=True)
+    else:
+        z=zones(c,series,now,smc_zones,capture_alt=True,_source_trace=trace) if capture_alt else zones(c,series,now,smc_zones)
+        info_z=z
+    tol=max(2*tick,.12*d)
     def info(tp):
-        dist=s*(tp-e);between=[x for x in z if x['distance']+tol<dist]
+        dist=s*(tp-e);between=[x for x in info_z if x['distance']+tol<dist]
         return dict(barriers=len(between),barrier_levels=[e+s*x['distance'] for x in between],barrier_strength=sum((1 if x['strength']<=900000 else 2 if x['strength']<=3600000 else 3)*(1 if x['untouched'] else .5) for x in between))
     # A passive entry must not target a level already beyond its live quote.
     known=int(c.get('signal_known_ts') or 0);quote=float(c.get('ask' if s==1 else 'bid') or e)
@@ -109,11 +123,14 @@ def levels(c,series,now,smc_zones=(),*,capture_alt=False,clean_primary=False):
         if native and (not math.isfinite(float(c['tp'])) or float(c['tp'])<=0 or s*(float(c['tp'])-e)<=0):
             clean_diag.note('DETECTOR_TARGET_GEOMETRY_INVALID')
             return []
+    if high_freq and native and not hf.target_ok(c,c['tp']):
+        native=False;clean_diag.note('HIGH_FREQ_MICRO_DETECTOR_TP_EXCLUDED')
     out=[{**c,**{'v1684_'+k:v for k,v in info(float(c['tp'])).items()}}] if native and reachable(float(c['tp'])) else []
     detector_target=out[0] if out else None
     for x in z:
         tp=directional_round(e+s*x['distance'],tick,-s)
         if clean:
+            if high_freq and not hf.target_ok(c,tp):continue
             if tp<=0 or s*(tp-e)<=0 or (native and abs(tp-c['tp'])<tick*.5) or not reachable(tp):
                 clean_diag.note('STRUCTURAL_TARGET_INVALID_DUPLICATE_OR_UNREACHABLE');continue
         elif tp<=0 or s*(tp-e)<1.8*d-1e-9 or (c.get('target_kind')!='SMC_PLACEHOLDER' and abs(tp-c['tp'])<tick*.5) or not reachable(tp):continue

@@ -355,6 +355,8 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
                 clean_drain=bool(has_epoch and (not permitted or profile_flag not in ('true','false')))
                 clean_on=bool(has_epoch and permitted and profile_flag=='true')
                 contexts.enter_context(clean.cycle(clean_on,clean_operation,drain=clean_drain))
+                import alfa_high_freq_paper as high_freq
+                contexts.enter_context(high_freq.cycle(clean_on and permitted and not experimental and not clean_drain and clean_operation is None and not raw_cutover and not manual_requests))
                 from mexc_paper_session_reset import (RESET_INSTANCE, RESET_ID_V2, KEY, flat_v2,
                     RESET_ID_V3, V3_PARENT_ENV, V3_INTERNAL, V3_ARCHIVE_ENV, flat_v3, archive_v2)
                 if os.getenv(V3_PARENT_ENV):
