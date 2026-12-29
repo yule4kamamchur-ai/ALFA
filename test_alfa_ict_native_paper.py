@@ -40,19 +40,27 @@ def rows(side,step,n,now):
         r[30]=bar(30,h=102.5);r[40]=bar(40,o=102.5,h=102.5,l=100.,c=102.3)
     return r
 
-def candidate(fx,route,side):
+def candidate(fx,route,side,*,target=2.5):
     base=fx.fx.candidate('LIMIT',side=side)
     base['contract_spec'].update(contractSize=1.,maxLeverage=10)
     bid,ask=base['bid'],base['ask'];fx.fx.fx.liquidation_fixture(base)
     base['liquidation_metadata']['fields']['riskLimitCustom'][0]['maxLeverage']=10
     base.update(bid=bid,ask=ask,quote_ts=NOW,liquidation_mark=liq.capture_mark(dict(symbol=base['symbol'],timestamp=NOW-100,bid1=bid,ask1=ask,fairPrice=(bid+ask)/2),NOW-100))
     five,m15=rows(side,300000,72,NOW),rows(side,900000,24,NOW)
+    if target!=2.5:
+        from dataclasses import replace
+        def body(b,o,h,l,c):
+            if side==-1:o,h,l,c=200-o,200-l,200-h,200-c
+            return replace(b,open=o,high=h,low=l,close=c)
+        m15[19]=body(m15[19],100+target,100+target,100.,100+target-.2)
+        five[30]=body(five[30],100.1,100+target,99.8,100.1)
+        five[40]=body(five[40],100+target,100+target,100.,100+target-.2)
     series=([],five,m15,[],[])
     anchor=100.-side*.7
     center=m15[21].ts;known=m15[-1].ts+900000
     tags={'second':dict(center_ms=center,price=anchor,known_ms=center+2700000)}
     if route in ('ICT_REJECTION_BLOCK','ICT_FALSE_FLAG'):
-        tags=dict(setup_tf='M15',target_level=100.+side*2.5,target_known_ms=m15[19].ts+900000,
+        tags=dict(setup_tf='M15',target_level=100.+side*target,target_known_ms=m15[19].ts+900000,
                   target_type='PRIOR_CANDLE_BODY_LIQUIDITY',target_pad_ticks=1)
     prop=dict(route=route,side=side,order_type='LIMIT',entry=100.,invalidation=anchor,
         anchor_price=anchor,anchor_tf='M15',anchor_known_ms=center+(2700000 if route=='ICT_BREAKER_BLOCK' else 900000),
@@ -155,10 +163,10 @@ class NativeICT(unittest.TestCase):
         # The two reversal fixtures retain exact previous behavior. The
         # block fixtures now require actual prepattern range provenance and
         # are fully exercised with real detector paths in the separate test.
-        for route in ict.ROUTES[2:]:
+        for route,target in ((r,t) for r in ict.ROUTES[2:] for t in (2.5,3.5)):
             for side in (1,-1):
-                with self.subTest(route=route,side=side):
-                    b=deepcopy(self.fx.fx.fx.book);base,series,proposal=candidate(self.fx,route,side)
+                with self.subTest(route=route,side=side,target=target):
+                    b=deepcopy(self.fx.fx.fx.book);base,series,proposal=candidate(self.fx,route,side,target=target)
                     scope={'book':b,'issued':{},'coexistence':True,'exclusive':False,'nominal_ms':NOW,'two_phase':True,'jit_deals_refresh':True}
                     tok=pilot._SCOPE.set(scope)
                     try:
@@ -166,14 +174,18 @@ class NativeICT(unittest.TestCase):
                             raw=ict._build(base,series,NOW,[],proposal)
                             self.assertIsNotNone(raw,(route,side))
                             self.assertTrue(ict.registered(raw));self.assertEqual(raw[hf.KEY]['route'],route)
-                            self.assertEqual(raw['tp'],float(Decimal('100')+side*Decimal('2.49')))
+                            self.assertEqual(raw['tp'],float(Decimal('100')+side*(Decimal(str(target))-Decimal('.01'))))
                             self.assertEqual(raw['order_type'],'LIMIT')
-                            self.assertEqual(raw[hf.KEY]['target']['unoffset_level'],100+side*2.5)
+                            self.assertEqual(raw[hf.KEY]['target']['unoffset_level'],100+side*target)
                             self.assertTrue(.006<=raw['risk']/raw['entry']<=.03)
                             self.assertIsNone(p.prepare(sc,base,raw,[],[],{},NOW,*series[:4],sc.instrument_spec(base['symbol'])))
                             pre=p.prepare(sc,base,raw,[],[],{},NOW,*series[:4],sc.instrument_spec(base['symbol']),clean_primary=True)
                             self.assertIsNotNone(pre)
                             self.assertTrue(ict.registered(pre))
+                            if target>2.5:
+                                self.assertGreater(raw['rr'],4.)
+                                # Legacy/Shadow target search does not acquire the new permission.
+                                self.assertFalse(any(x['tp']==pre['tp'] and x.get('target_kind')==pre['target_kind'] for x in p.potential_targets(pre,series,NOW)))
                             tg=p.potential_targets(pre,series,NOW,clean_primary=True,high_freq=True)
                             self.assertEqual(len(tg),1,tg);self.assertEqual(tg[0]['primary_target_origin'],'NATIVE_DETECTOR')
                             c=dna.tag(tg[0])
@@ -181,6 +193,11 @@ class NativeICT(unittest.TestCase):
                             ctx=trend_candidate(sym=c['symbol'],side=side,f=f,z60=side,z240=side)['v178_context'];ctx['residual']['asof']=f['asof']
                             ctx['alt_trend_v1']=trend_verdict(f,side,ctx,NOW);c['v178_context']=ctx
                             trend.annotate_pass(c,NOW)
+                            if target>2.5:
+                                ref=p._size_at_leverage(c,{'_v168_asof':NOW,'_v167_slots':[]},p.budget(b),research=True,clean_reference=True)
+                                self.assertIsNotNone(ref,c.get('alpha_execution_reason'))
+                                legacy=dict(c);self.assertIsNone(p._size_at_leverage(legacy,{'_v168_asof':NOW,'_v167_slots':[]},p.budget(b),research=True))
+                                self.assertEqual(legacy.get('alpha_execution_reason'),'V168_TARGET_R_RANGE')
                             self.assertIsNone(clean.gross_reason(c));self.assertTrue(pilot.phase_two_authorized(c,NOW,NOW+300))
                             bad=deepcopy(c);bad[hf.KEY]['target']['unoffset_level']+=side*.01
                             self.assertFalse(ict.registered(bad));self.assertIsNotNone(clean.final_reason(bad))
@@ -195,6 +212,7 @@ class NativeICT(unittest.TestCase):
                             self.assertTrue(p._valid_primary_leverage_record(a,a['sizing']))
                             self.assertGreaterEqual(a['sizing']['v168_net_tp_usd'],10)
                             self.assertLessEqual(a['sizing']['portfolio_reserved_risk_usd'],8.25)
+                            self.assertLessEqual(a['sizing']['v168_net_rr_usd'],5.)
                         self.assertFalse(ict.registered(c))
                         self.assertTrue(p._valid_primary_leverage_record(a,a['sizing']))
                         self.assertTrue(hf.retained_limit(a))
@@ -202,6 +220,49 @@ class NativeICT(unittest.TestCase):
                         record=cancel.cancel_record(a,NOW+120000,'LIMIT_EXPIRED')
                         self.assertEqual(record['route_name'],route);self.assertEqual(record['ict_tags'],a['ict_tags'])
                     finally:pilot._SCOPE.reset(tok)
+
+    def test_high_rr_native_geometry_does_not_bypass_net_rr_ceiling(self):
+        from dataclasses import replace
+        route=ict.ROUTES[2]
+        for side in (1,-1):
+            with self.subTest(side=side),patch.dict(os.environ,{**FLAGS,ict.ROUTE_FLAGS[route]:'true'}),clean.cycle(True),hf.cycle(True):
+                base,series,prop=candidate(self.fx,route,side,target=5.8)
+                b=series[2][12]
+                series[2][12]=replace(b,high=106.5 if side==1 else b.high,low=93.5 if side==-1 else b.low)
+                raw=ict._build(base,series,NOW,[],prop)
+                self.assertIsNotNone(raw)
+                self.assertGreater(raw['rr'],6.)
+                pre=p.prepare(sc,base,raw,[],[],{},NOW,*series[:4],sc.instrument_spec(base['symbol']),clean_primary=True)
+                rows=p.potential_targets(pre,series,NOW,clean_primary=True,high_freq=True)
+                self.assertEqual(len(rows),1)
+                self.assertEqual(rows[0]['primary_target_origin'],'NATIVE_DETECTOR')
+                c=dna.tag(rows[0]);book=deepcopy(self.fx.fx.fx.book)
+                self.assertTrue(ict.registered(c))
+                self.assertIsNone(p.size(c,book,p.budget(book),primary_final=True))
+                self.assertEqual(c.get('alpha_execution_reason'),'ALFA_PRIMARY_NET_RR_GT_5_00')
+
+    def test_generic_hf_marker_does_not_authorize_the_ict_high_rr_exception(self):
+        from test_alfa_clean_structural import candidate as generic
+        from test_dna_limit_reachability import bar
+        now=1800000000000
+        for kind in ('CONFIRMED_LIQUIDITY','V168_CONFIRMED_SWING'):
+            for side in (1,-1):
+                with self.subTest(kind=kind,side=side),patch.dict(os.environ,FLAGS),clean.cycle(True),hf.cycle(True):
+                    raw=generic(side,kind)
+                    raw.update(status='READY',rejection_codes=[],entry=100.,stop=100.-side*.5,
+                        structural_stop=100.-side*.5,ask=100. if side==1 else 100.01,
+                        bid=99.99 if side==1 else 100.,signal_id='hf-generic',
+                        signal_event_key='hf-generic-event',tp=100.+side*3.5,risk=.5)
+                    five=[bar(now-(20-i)*300000,100.,100.1,99.9,100.) for i in range(20)]
+                    m15=[bar(now-(20-i)*900000,100.,100.7 if side==-1 and i==10 else 100.1,
+                        99.3 if side==1 and i==10 else 99.9,100.) for i in range(20)]
+                    series=([],five,m15,[],[])
+                    c,why=dna.market_variant_reason(raw,series,now,clean_primary=True,high_freq=True)
+                    self.assertEqual(why,'OK')
+                    self.assertGreater(side*(c['tp']-c['entry'])/c['risk'],4.)
+                    self.assertTrue(hf.registered(c))
+                    self.assertFalse(ict.registered(c))
+                    self.assertEqual(p.potential_targets(c,series,now,clean_primary=True,high_freq=True),[])
 
     def test_real_block_detector_native_nomination_but_age_rejected(self):
         # Actual pure detector + source map + host, not a hand-authored
