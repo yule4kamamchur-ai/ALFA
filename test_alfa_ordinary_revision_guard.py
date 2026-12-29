@@ -98,11 +98,14 @@ class TestOrdinaryRevisionGuard(unittest.TestCase):
         for required in ("!inputs.reset_session_v2","inputs.reset_session_v3_parent == ''",
                          "inputs.clean_profile_cutover == ''","!inputs.candidate_only_v2",
                          "inputs.dna_v2_prospective_permit == ''","inputs.dna_v2_successor_permit == ''",
-                         "inputs.shared_off_permit == ''","ALFA_ECONOMIC_APPROVED_BUILD == github.sha",
-                         "ALFA_CANDIDATE_AUTO_APPROVED_BUILD == github.sha",
-                         "ALFA_STAGED_APPROVED_BUILD == github.sha",
-                         "ALFA_CANDIDATE_AUTO_RUN_NUMBERS","ALFA_STAGED_RUN_NUMBERS"):
+                         "inputs.shared_off_permit == ''"):
             self.assertIn(required,block)
+        # Implicit capture configuration can never exempt a default ordinary run.
+        self.assertNotIn("vars.",block)
+        for existing in ("ALFA_ECONOMIC_APPROVED_BUILD == github.sha",
+                         "ALFA_CANDIDATE_AUTO_APPROVED_BUILD == github.sha",
+                         "ALFA_STAGED_APPROVED_BUILD == github.sha"):
+            self.assertIn(existing,s[end:])
         self.assertIn("ALFA_ORDINARY_RUN_SHA: ${{ github.sha }}",block)
         self.assertIn("GH_TOKEN: ${{ github.token }}",block)
         self.assertNotIn("secrets.",block)
