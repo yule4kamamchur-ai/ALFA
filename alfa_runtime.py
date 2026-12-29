@@ -393,7 +393,8 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
                 # Enter only AFTER all reset/replay checks; custom/partial
                 # transports and the manual/drain path never gain HF authority.
                 import alfa_high_freq_paper as high_freq
-                combined_native=(fetcher is fetch_public_market and all(v is True for v in
+                combined_native=(fetcher is fetch_public_market and os.getenv('ALFA_PAPER_CAT_A_GUARDS')=='true'
+                    and all(v is True for v in
                     (keep_alive,jit_depth,opposing_zone,trade_flow_diagnostics,jit_deals_refresh,two_phase)))
                 contexts.enter_context(high_freq.cycle(clean_on and permitted and combined_native
                     and not clean_drain and clean_operation is None and not raw_cutover and not manual_requests))
