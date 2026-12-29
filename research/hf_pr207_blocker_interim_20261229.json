@@ -793,8 +793,9 @@
   "method": {
     "terminal": "Sum per allowed clean target_outcomes.clean. Same signal/reason can recur; raw observations not unique. Count unique signal+reason and first-cycle reason sets separately, latter overlap across reasons.",
     "exact": "Bind best potential PR206 receipt exact identity (symbol/order/side/entry/sl/tp), SHA256 event and signal (strip only exact native LIMIT :DNA:<entry>, source mexc_asset_dna_v171.py:319), same canonical route, exact RR tolerance 1e-8, one matching raw diagnostic row, terminal reason recorded. Keep earliest by rawSignalSHA,symbol,side,entry,sl,tp,type; sensitivity earliest eventSHA+route+reason. Cross-reason event overlap possible. Native BBO/funding unavailable for counterfactual; no executable fill claim.",
-    "replay": "Only closed native OHLC M1 <= scan_started, dedup per symbol+timestamp; conflict excludes. 60-minute LIMIT TTL, strict 1 tick trade-through chart only; partial placement or expiry and target-on-fill-bar ambiguous. SL-first same bar. Market hypothetical exact entry; first partial minute touch unknown, never use future for eligibility. 240m post-entry fixed mark for TIMEOUT model sensitivity only. Missing bars/right censor separately, no fills excluded. NetR 12/16bp of entry notional approximate roundtrip stress, not native costs/funding. Preview USD only where planned loss/TP values already recorded and TP/SL hit; not actual P&L. Constraints capacity SideHeat/slots/SYMBOL_BUSY not hypothetical free capital.",
-    "morning": "Re-fetch immutable commits from start 11:41Z through 05:00Z 30.12; page all (100/page), dedup SHA then reject duplicate updated_ts. Extend manifest after last commit 18:11:59Z. Run offline script on entire merged cohort (not addition of dedup counts, because raw/geometry keys repeat); recompute future candles and censoring with full overnight coverage. Do not merge or activate."
+    "replay": "Only closed native OHLC M1 <= scan_started, dedup per symbol+timestamp; conflict excludes. 60-minute LIMIT TTL, strict 1 tick trade-through chart only; partial placement or expiry and target-on-fill-bar ambiguous. SL-first same bar. Market hypothetical exact entry; first partial minute touch unknown, never use future for eligibility. 240m post-entry fixed mark for TIMEOUT model sensitivity only. Missing bars/right censor separately, no fills excluded. NetR 12/16bp of entry notional approximate roundtrip stress, not native costs/funding. Preview USD only where planned loss/TP values already recorded and TP/SL hit; not actual P&L. Constraints capacity SideHeat/slots/SYMBOL_BUSY not hypothetical free capital. Adverse post-fill market open beyond SL uses actual adverse OHLC open; LIMIT fill bar open already at/beyond stop is UNKNOWN; planned USD only for exact planned target/stop (not gaps).",
+    "morning": "Re-fetch immutable commits from start 11:41Z through 05:00Z 30.12; page all (100/page), dedup SHA then reject duplicate updated_ts. Extend manifest after last commit 18:11:59Z. Run offline script on entire merged cohort (not addition of dedup counts, because raw/geometry keys repeat); recompute future candles and censoring with full overnight coverage. Do not merge or activate.",
+    "jit": "JIT event hash uses ordinary._hash(event_key) = SHA256(JSON-serialized key), distinct from clean_path raw string SHA. For specific reason, require same exact event/symbol/side/order, one matching JIT reason, unique raw row with one clean geometry. Multiple siblings (e.g. SOL V176_DEPTH_COUNT_AGAINST) remain UNKNOWN exact impact."
   },
   "aggregate": {
     "cycles": 195,
@@ -939,6 +940,9 @@
         "TP": 1,
         "SL": 1
       },
+      "plannedUSD_n": 2,
+      "plannedUSD_TP_SL": 2.665000007877051,
+      "adverse_stop_gap_n": 0,
       "pf12": 0.8532498922702557,
       "ev12": -0.05297778965400494
     },
@@ -954,6 +958,9 @@
       "outcomes": {
         "TIMEOUT_240M": 3
       },
+      "plannedUSD_n": 0,
+      "plannedUSD_TP_SL": 0,
+      "adverse_stop_gap_n": 0,
       "pf12": null,
       "ev12": 0.2870245105265357
     },
@@ -973,6 +980,9 @@
         "TP": 2,
         "CENSORED_POST_FILL": 6
       },
+      "plannedUSD_n": 3,
+      "plannedUSD_TP_SL": 12.88845910720411,
+      "adverse_stop_gap_n": 0,
       "pf12": 1.3027981210128818,
       "ev12": 0.08733556391076262
     },
@@ -988,6 +998,9 @@
       "outcomes": {
         "LIMIT_TTL_NO_CHART_FILL": 1
       },
+      "plannedUSD_n": 0,
+      "plannedUSD_TP_SL": 0,
+      "adverse_stop_gap_n": 0,
       "pf12": null,
       "ev12": null
     },
@@ -1008,6 +1021,9 @@
         "TP": 1,
         "CENSORED_TTL": 1
       },
+      "plannedUSD_n": 16,
+      "plannedUSD_TP_SL": -70.80788417381565,
+      "adverse_stop_gap_n": 0,
       "pf12": 0.09044446419104679,
       "ev12": -0.8824547605314816
     },
@@ -1026,6 +1042,9 @@
         "TIMEOUT_240M": 9,
         "CENSORED_POST_FILL": 2
       },
+      "plannedUSD_n": 2,
+      "plannedUSD_TP_SL": -12.219211015280758,
+      "adverse_stop_gap_n": 0,
       "pf12": 0.1977133392173977,
       "ev12": -0.24928670226477215
     },
@@ -1047,6 +1066,9 @@
         "CENSORED_TTL": 1,
         "CENSORED_START": 1
       },
+      "plannedUSD_n": 5,
+      "plannedUSD_TP_SL": -31.53069336094075,
+      "adverse_stop_gap_n": 0,
       "pf12": 1.0935365419666148,
       "ev12": 0.019717863513679466
     },
@@ -1065,6 +1087,9 @@
         "CENSORED_POST_FILL": 15,
         "SL": 3
       },
+      "plannedUSD_n": 3,
+      "plannedUSD_TP_SL": -17.26856945371436,
+      "adverse_stop_gap_n": 0,
       "pf12": 0.4958456596107198,
       "ev12": -0.28472611397407765
     },
@@ -1082,6 +1107,9 @@
         "TIMEOUT_240M": 2,
         "SL": 1
       },
+      "plannedUSD_n": 1,
+      "plannedUSD_TP_SL": -7.04666631416269,
+      "adverse_stop_gap_n": 0,
       "pf12": 0.5424280789133183,
       "ev12": -0.2274565532879859
     },
@@ -1097,6 +1125,9 @@
       "outcomes": {
         "LIMIT_TTL_NO_CHART_FILL": 1
       },
+      "plannedUSD_n": 0,
+      "plannedUSD_TP_SL": 0,
+      "adverse_stop_gap_n": 0,
       "pf12": null,
       "ev12": null
     },
@@ -1114,6 +1145,9 @@
         "SL": 5,
         "CENSORED_POST_FILL": 1
       },
+      "plannedUSD_n": 5,
+      "plannedUSD_TP_SL": -27.80607852383646,
+      "adverse_stop_gap_n": 0,
       "pf12": 0.04334643231752261,
       "ev12": -0.8957466570551263
     },
@@ -1129,6 +1163,9 @@
       "outcomes": {
         "TP": 1
       },
+      "plannedUSD_n": 1,
+      "plannedUSD_TP_SL": 10.022830071949487,
+      "adverse_stop_gap_n": 0,
       "pf12": null,
       "ev12": 2.145924999999993
     },
@@ -1147,6 +1184,9 @@
         "CENSORED_POST_FILL": 41,
         "SL": 1
       },
+      "plannedUSD_n": 4,
+      "plannedUSD_TP_SL": 36.32323253818595,
+      "adverse_stop_gap_n": 0,
       "pf12": 4.642021224420472,
       "ev12": 1.0052124260249482
     }
@@ -1167,6 +1207,9 @@
         "TP": 1,
         "SL": 1
       },
+      "plannedUSD_n": 2,
+      "plannedUSD_TP_SL": 2.665000007877051,
+      "adverse_stop_gap_n": 0,
       "pf12": 0.8532498922702557,
       "ev12": -0.05297778965400494
     },
@@ -1182,6 +1225,9 @@
       "outcomes": {
         "TIMEOUT_240M": 3
       },
+      "plannedUSD_n": 0,
+      "plannedUSD_TP_SL": 0,
+      "adverse_stop_gap_n": 0,
       "pf12": null,
       "ev12": 0.2870245105265357
     },
@@ -1201,6 +1247,9 @@
         "TP": 2,
         "CENSORED_POST_FILL": 4
       },
+      "plannedUSD_n": 3,
+      "plannedUSD_TP_SL": 12.88845910720411,
+      "adverse_stop_gap_n": 0,
       "pf12": 1.3883973700246015,
       "ev12": 0.1138659125236814
     },
@@ -1216,6 +1265,9 @@
       "outcomes": {
         "LIMIT_TTL_NO_CHART_FILL": 1
       },
+      "plannedUSD_n": 0,
+      "plannedUSD_TP_SL": 0,
+      "adverse_stop_gap_n": 0,
       "pf12": null,
       "ev12": null
     },
@@ -1236,6 +1288,9 @@
         "TP": 1,
         "CENSORED_TTL": 1
       },
+      "plannedUSD_n": 15,
+      "plannedUSD_TP_SL": -65.46803677991454,
+      "adverse_stop_gap_n": 0,
       "pf12": 0.09650885913272468,
       "ev12": -0.8671276440530717
     },
@@ -1254,6 +1309,9 @@
         "TIMEOUT_240M": 5,
         "CENSORED_POST_FILL": 2
       },
+      "plannedUSD_n": 2,
+      "plannedUSD_TP_SL": -12.219211015280758,
+      "adverse_stop_gap_n": 0,
       "pf12": 0.19848743558958953,
       "ev12": -0.32005509248803204
     },
@@ -1275,6 +1333,9 @@
         "CENSORED_TTL": 1,
         "CENSORED_START": 1
       },
+      "plannedUSD_n": 4,
+      "plannedUSD_TP_SL": -25.163288135234122,
+      "adverse_stop_gap_n": 0,
       "pf12": 1.2826553624836319,
       "ev12": 0.05653100321062748
     },
@@ -1293,6 +1354,9 @@
         "CENSORED_POST_FILL": 9,
         "SL": 3
       },
+      "plannedUSD_n": 3,
+      "plannedUSD_TP_SL": -17.26856945371436,
+      "adverse_stop_gap_n": 0,
       "pf12": 0.4958456596107198,
       "ev12": -0.28472611397407765
     },
@@ -1310,6 +1374,9 @@
         "TIMEOUT_240M": 2,
         "SL": 1
       },
+      "plannedUSD_n": 1,
+      "plannedUSD_TP_SL": -7.04666631416269,
+      "adverse_stop_gap_n": 0,
       "pf12": 0.5424280789133183,
       "ev12": -0.2274565532879859
     },
@@ -1325,6 +1392,9 @@
       "outcomes": {
         "LIMIT_TTL_NO_CHART_FILL": 1
       },
+      "plannedUSD_n": 0,
+      "plannedUSD_TP_SL": 0,
+      "adverse_stop_gap_n": 0,
       "pf12": null,
       "ev12": null
     },
@@ -1342,6 +1412,9 @@
         "SL": 3,
         "CENSORED_POST_FILL": 1
       },
+      "plannedUSD_n": 3,
+      "plannedUSD_TP_SL": -16.822780534552344,
+      "adverse_stop_gap_n": 0,
       "pf12": 0.06691675611698962,
       "ev12": -0.792314137304562
     },
@@ -1357,6 +1430,9 @@
       "outcomes": {
         "TP": 1
       },
+      "plannedUSD_n": 1,
+      "plannedUSD_TP_SL": 10.022830071949487,
+      "adverse_stop_gap_n": 0,
       "pf12": null,
       "ev12": 2.145924999999993
     },
@@ -1375,173 +1451,51 @@
         "CENSORED_POST_FILL": 33,
         "SL": 1
       },
+      "plannedUSD_n": 4,
+      "plannedUSD_TP_SL": 36.32323253818595,
+      "adverse_stop_gap_n": 0,
       "pf12": 4.642021224420472,
       "ev12": 1.0052124260249482
     }
   ],
-  "preview_only_TP_SL_by_unique_geometry": [
+  "edge_fixtures": "Exact Node --selftest 6/6 PASS after independent auditor requested adverse gap-open and LIMIT gap-through-stop fixtures. Package analyze rerun on reconstructed compact whole cohort: all 1001 terminal counts and 226 distinct geometry bonds unchanged; no adverse-gap stops in this cohort, hence first-event metrics unchanged; added exact JIT scoped sensitivity via serialized-event hash.",
+  "recommendation": "NO-GO for changing any gate; cost and net-TP protective in this proxy; FLAT small conditional positive but only 13 mature event-route cases; capacity and fresh-data protections remain requirements. One exactly bound HIGH_FREQ_FRESH_GEOMETRY chart TIMEOUT at 240m +0.074/+0.037 R (12/16bp), no confirmed execution/P&L; V176_DEPTH_COUNT_AGAINST remains exact impact UNKNOWN due sibling variants. Combined LIMIT too far/not resting not distinguishable.",
+  "by_jit_exact_bound": [
     {
-      "reason": "V168_ACTIVE_RISK_BUSY",
-      "n": 48,
-      "signal_n": 19,
-      "status": {
-        "TP": 3,
-        "LIMIT_TTL_NO_CHART_FILL": 3,
-        "CENSORED_POST_FILL": 41,
-        "SL": 1
-      },
-      "preview_pnl_known": 4,
-      "preview_pnl_usd": 36.32323253818595
-    },
-    {
-      "reason": "V173_SIDE_HEAT_CAP",
-      "n": 46,
-      "signal_n": 26,
-      "status": {
-        "TIMEOUT_240M": 23,
-        "SL": 5,
-        "LIMIT_TTL_NO_CHART_FILL": 4,
-        "CENSORED_POST_FILL": 11,
-        "UNKNOWN_PLACEMENT_PARTIAL_MINUTE": 1,
-        "CENSORED_TTL": 1,
-        "CENSORED_START": 1
-      },
-      "preview_pnl_known": 5,
-      "preview_pnl_usd": -31.53069336094075
-    },
-    {
-      "reason": "ALFA_CLEAN_COST_R_GT_0_12",
-      "n": 31,
-      "signal_n": 24,
-      "status": {
-        "SL": 15,
-        "LIMIT_TTL_NO_CHART_FILL": 5,
-        "TIMEOUT_240M": 3,
-        "CENSORED_POST_FILL": 6,
-        "TP": 1,
-        "CENSORED_TTL": 1
-      },
-      "preview_pnl_known": 16,
-      "preview_pnl_usd": -70.80788417381565
-    },
-    {
-      "reason": "V168_SYMBOL_BUSY",
-      "n": 30,
-      "signal_n": 16,
-      "status": {
-        "LIMIT_TTL_NO_CHART_FILL": 9,
-        "TIMEOUT_240M": 3,
-        "CENSORED_POST_FILL": 15,
-        "SL": 3
-      },
-      "preview_pnl_known": 3,
-      "preview_pnl_usd": -17.26856945371436
-    },
-    {
-      "reason": "V1711_FLAT_WITHOUT_BREAK",
-      "n": 25,
-      "signal_n": 15,
-      "status": {
-        "SL": 1,
-        "TIMEOUT_240M": 14,
-        "LIMIT_TTL_NO_CHART_FILL": 2,
-        "TP": 2,
-        "CENSORED_POST_FILL": 6
-      },
-      "preview_pnl_known": 3,
-      "preview_pnl_usd": 12.88845910720411
-    },
-    {
-      "reason": "ALFA_PRIMARY_NET_TP_LT_10",
-      "n": 15,
-      "signal_n": 8,
-      "status": {
-        "SL": 2,
-        "LIMIT_TTL_NO_CHART_FILL": 2,
-        "TIMEOUT_240M": 9,
-        "CENSORED_POST_FILL": 2
-      },
-      "preview_pnl_known": 2,
-      "preview_pnl_usd": -12.219211015280758
-    },
-    {
-      "reason": "ALFA_PRIMARY_DEPTH_UNKNOWN",
-      "n": 8,
-      "signal_n": 8,
-      "status": {
-        "TIMEOUT_240M": 4,
-        "LIMIT_TTL_NO_CHART_FILL": 2,
-        "TP": 1,
-        "SL": 1
-      },
-      "preview_pnl_known": 2,
-      "preview_pnl_usd": 2.665000007877051
-    },
-    {
-      "reason": "PHASE2_PENDING_REPLACEMENT_UNPROVEN",
-      "n": 8,
-      "signal_n": 7,
-      "status": {
-        "LIMIT_TTL_NO_CHART_FILL": 5,
-        "TIMEOUT_240M": 2,
-        "SL": 1
-      },
-      "preview_pnl_known": 1,
-      "preview_pnl_usd": -7.04666631416269
-    },
-    {
-      "reason": "ALFA_PRIMARY_ALT_TARGET_HORIZON_UNKNOWN",
-      "n": 8,
-      "signal_n": 6,
-      "status": {
-        "TIMEOUT_240M": 2,
-        "SL": 5,
-        "CENSORED_POST_FILL": 1
-      },
-      "preview_pnl_known": 5,
-      "preview_pnl_usd": -27.80607852383646
-    },
-    {
-      "reason": "V1711_LOCAL_OPPOSING",
-      "n": 3,
-      "signal_n": 3,
-      "status": {
-        "TIMEOUT_240M": 3
-      },
-      "preview_pnl_known": 0,
-      "preview_pnl_usd": 0
-    },
-    {
-      "reason": "CAT_A_HTF_NEUTRAL_BOTH_ZERO",
+      "k": "HIGH_FREQ_FRESH_GEOMETRY",
       "n": 1,
-      "signal_n": 1,
-      "status": {
-        "LIMIT_TTL_NO_CHART_FILL": 1
+      "ready": 1,
+      "win": 1,
+      "net12": 0.07425653206650175,
+      "net16": 0.03744893111638328,
+      "gain12": 0.07425653206650175,
+      "loss12": 0,
+      "outcomes": {
+        "TIMEOUT_240M": 1
       },
-      "preview_pnl_known": 0,
-      "preview_pnl_usd": 0
+      "plannedUSD_n": 0,
+      "plannedUSD_TP_SL": 0,
+      "adverse_stop_gap_n": 0,
+      "pf12": null,
+      "ev12": 0.07425653206650175
     },
     {
-      "reason": "V176_BTC_BEARISH_LONG_LAGGARD",
+      "k": "JIT_DEALS_TRADE_FLOW_INVALID",
       "n": 1,
-      "signal_n": 1,
-      "status": {
-        "LIMIT_TTL_NO_CHART_FILL": 1
+      "ready": 1,
+      "win": 0,
+      "net12": -0.3692962962962934,
+      "net16": -0.39362962962962667,
+      "gain12": 0,
+      "loss12": 0.3692962962962934,
+      "outcomes": {
+        "TIMEOUT_240M": 1
       },
-      "preview_pnl_known": 0,
-      "preview_pnl_usd": 0
-    },
-    {
-      "reason": "CAT_A_EXHAUSTED_IMPULSE",
-      "n": 1,
-      "signal_n": 1,
-      "status": {
-        "TP": 1
-      },
-      "preview_pnl_known": 1,
-      "preview_pnl_usd": 10.022830071949487
+      "plannedUSD_n": 0,
+      "plannedUSD_TP_SL": 0,
+      "adverse_stop_gap_n": 0,
+      "pf12": 0,
+      "ev12": -0.3692962962962934
     }
-  ],
-  "edge_fixtures": "Node --selftest 4/4 PASS (strict LIMIT trade-through, SL-first, fill-bar ambiguity, partial minute and missing data). Reconstructed full compact input parity with script analyze: exact 377 matched, 226 unique, 225 blocked; 1001 terminal outcomes and all first-event-route-group results identical. Hosted CI not yet evaluated.",
-  "recommendation": "NO-GO for changing any gate; cost and net-TP protective in this proxy; FLAT small conditional positive but only 13 mature event-route cases; capacity and fresh-data protections remain requirements; JIT specific exact reasons cannot be tied to variant schema from public best rows, hence P&L UNKNOWN. Combined LIMIT too far/not resting not distinguishable."
+  ]
 }

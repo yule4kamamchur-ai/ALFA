@@ -8,18 +8,18 @@ import {createHash} from 'node:crypto';
 const sha=s=>createHash('sha256').update(s,'utf8').digest('hex');
 const inc=(o,k,n=1)=>{o[k]=(o[k]||0)+n;};
 const has=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);
-function replay(a,map,ttl=60,horizon=240){const get=t=>map[a.sym+"|"+(t/1000)]?.k;const start=Math.ceil(a.time/60000)*60000,part=Math.floor(a.time/60000)*60000;const hitSL=k=>a.side===1?k[3]<=a.S:k[2]>=a.S;const hitTP=k=>a.side===1?k[2]>=a.T:k[3]<=a.T;const limitTouch=k=>a.side===1?k[3]<=a.E-a.tick+1e-10:k[2]>=a.E+a.tick-1e-10;const out=(status,time=null,fill=null)=>({status,time,fill});if(![a.E,a.S,a.T,a.tick].every(x=>Number.isFinite(x)&&x>0)||a.side*(a.E-a.S)<=0||a.side*(a.T-a.E)<=0)return out("UNKNOWN_GEOMETRY");let fill=a.order==="MARKET"?a.time:null,from=start;
+function replay(a,map,ttl=60,horizon=240){const get=t=>map[a.sym+"|"+(t/1000)]?.k;const start=Math.ceil(a.time/60000)*60000,part=Math.floor(a.time/60000)*60000;const hitSL=k=>a.side===1?k[3]<=a.S:k[2]>=a.S;const hitTP=k=>a.side===1?k[2]>=a.T:k[3]<=a.T;const limitTouch=k=>a.side===1?k[3]<=a.E-a.tick+1e-10:k[2]>=a.E+a.tick-1e-10;const out=(status,time=null,fill=null,exit=null)=>({status,time,fill,exit});const slExit=k=>a.side===1?Math.min(a.S,k[1]):Math.max(a.S,k[1]);if(![a.E,a.S,a.T,a.tick].every(x=>Number.isFinite(x)&&x>0)||a.side*(a.E-a.S)<=0||a.side*(a.T-a.E)<=0)return out("UNKNOWN_GEOMETRY");let fill=a.order==="MARKET"?a.time:null,from=start;
 if(part!==start){const k=get(part);if(!k)return out("CENSORED_START");if(a.order==="LIMIT"&&limitTouch(k))return out("UNKNOWN_PLACEMENT_PARTIAL_MINUTE");if(a.order==="MARKET"&&(hitSL(k)||hitTP(k)))return out("UNKNOWN_ENTRY_PARTIAL_MINUTE",part,fill);}
-if(a.order==="LIMIT"){const expiry=a.time+ttl*60000;let t=start;for(;t+60000<=expiry;t+=60000){const k=get(t);if(!k)return out("CENSORED_TTL");if(!limitTouch(k))continue;fill=t;from=t+60000;if(hitSL(k))return out("SL",t,fill);if(hitTP(k))return out("UNKNOWN_FILL_BAR_TARGET",t,fill);break;}
+if(a.order==="LIMIT"){const expiry=a.time+ttl*60000;let t=start;for(;t+60000<=expiry;t+=60000){const k=get(t);if(!k)return out("CENSORED_TTL");if(!limitTouch(k))continue;fill=t;from=t+60000;if(a.side===1?k[1]<=a.S:k[1]>=a.S)return out("UNKNOWN_FILL_BAR_GAP",t,fill);if(hitSL(k))return out("SL",t,fill,a.S);if(hitTP(k))return out("UNKNOWN_FILL_BAR_TARGET",t,fill);break;}
 if(fill===null){if(t<expiry){const k=get(t);if(!k)return out("CENSORED_TTL");if(limitTouch(k))return out("UNKNOWN_TTL_PARTIAL_MINUTE",t);}return out("LIMIT_TTL_NO_CHART_FILL",expiry);}}
 else if(a.order!=="MARKET")return out("UNKNOWN_ORDER");
 let end=fill+horizon*60000;
-for(let t=from;t+60000<=end;t+=60000){const k=get(t);if(!k)return out("CENSORED_POST_FILL",t,fill);if(hitSL(k))return out("SL",t,fill);if(hitTP(k))return out("TP",t,fill);}
+for(let t=from;t+60000<=end;t+=60000){const k=get(t);if(!k)return out("CENSORED_POST_FILL",t,fill);if(hitSL(k))return out("SL",t,fill,slExit(k));if(hitTP(k))return out("TP",t,fill,a.T);}
 return out("TIMEOUT_240M",end,fill);}
 // Fail closed: missing candles, exact causal partial boundaries, strict chart-only fill witness,
 // both-touch SL-first. Fixed 240m mark is a sensitivity, not ALFA's native exit policy.
 function economics(a,z,map){
-  let gross=z.status==='TP'?a.rr:z.status==='SL'?-1:null;
+  let gross=z.status==='TP'?a.rr:z.status==='SL'?a.side*(z.exit-a.E)/Math.abs(a.E-a.S):null;
   let mark=gross;
   if(z.status==='TIMEOUT_240M'){
     const t=Math.floor(z.time/60000)*60000-60000;
@@ -28,15 +28,15 @@ function economics(a,z,map){
   }
   const r12=.0012*a.E/Math.abs(a.E-a.S),r16=.0016*a.E/Math.abs(a.E-a.S);
   const previewUSD=z.status==='TP'&&Number.isFinite(a.plannedTP)?a.plannedTP:
-    z.status==='SL'&&Number.isFinite(a.plannedRisk)?-a.plannedRisk:null;
+    z.status==='SL'&&z.exit===a.S&&Number.isFinite(a.plannedRisk)?-a.plannedRisk:null;
   return {...z,grossR:gross,netR12:gross===null?null:gross-r12,netR16:gross===null?null:gross-r16,
     simulatedUSD:previewUSD,markGrossR:mark,markNetR12:mark===null?null:mark-r12,markNetR16:mark===null?null:mark-r16};
 }
 function summarize(rows){
   const groups={};
   for(const x of rows){
-    const a=groups[x.why]??={n:0,ready:0,win:0,net12:0,net16:0,gain12:0,loss12:0,outcomes:{}};
-    a.n++;inc(a.outcomes,x.status);
+    const a=groups[x.why]??={n:0,ready:0,win:0,net12:0,net16:0,gain12:0,loss12:0,outcomes:{},plannedUSD_n:0,plannedUSD_TP_SL:0,adverse_stop_gap_n:0};
+    a.n++;inc(a.outcomes,x.status);if(x.status==='SL'&&x.exit!==x.S)a.adverse_stop_gap_n++;if(x.simulatedUSD!==null){a.plannedUSD_n++;a.plannedUSD_TP_SL+=x.simulatedUSD;}
     if(x.markNetR12!==null){a.ready++;a.net12+=x.markNetR12;a.net16+=x.markNetR16;if(x.markNetR12>0){a.win++;a.gain12+=x.markNetR12}else{a.loss12-=x.markNetR12}}
   }
   return Object.entries(groups).map(([k,v])=>({k,...v,pf12:v.loss12?v.gain12/v.loss12:null,ev12:v.ready?v.net12/v.ready:null}));
@@ -82,7 +82,7 @@ function analyze(snapshots,start,end){
    const r=matching[0],out=r.target_outcomes?.clean||{};
    let why=b.final_admission_reason||b.reason||b.admission;
    if(!(out[why]>0)){if(b.eligible&&Object.keys(out).length===1&&out.ADMITTED===1)why='ADMITTED';else continue;}
-   const j=(m.primary_depth_final_gate?.jit_records||[]).filter(j=>(j.requote_reject||j.reason)&&j.event_sha256===sha(event)&&j.symbol===sym&&j.side===side&&j.order_type===order);
+   const j=(m.primary_depth_final_gate?.jit_records||[]).filter(j=>(j.requote_reject||j.reason)&&j.event_sha256===sha(JSON.stringify(event))&&j.symbol===sym&&j.side===side&&j.order_type===order);
    const jitWhy=why==='ALFA_PRIMARY_DEPTH_UNKNOWN'&&j.length===1&&r.clean_targets===1?(j[0].requote_reject||j[0].reason):null;
    candidates.push({sha:commit,time:rec.decision_ms,sym,event:sha(event),signal:sha(rawsignal),route:b.route,side,E,S,T,order,why,jitWhy,rr:b.rr,tick:a.tick,quote:a.quote_ts,plannedRisk:b.planned_loss_usd,plannedTP:b.net_tp_usd});
   }
@@ -93,7 +93,7 @@ function analyze(snapshots,start,end){
  const unique=new Map();for(const a of candidates){const key=JSON.stringify([a.signal,a.sym,a.side,a.E,a.S,a.T,a.order]);if(!unique.has(key))unique.set(key,a);}
  const blocked=[...unique.values()].filter(a=>a.why!=='ADMITTED').map(a=>({...a,...economics(a,replay(a,map),map)}));
  const dedupEvents=new Map();for(const a of blocked){const key=JSON.stringify([a.event,a.route,a.why]);if(!dedupEvents.has(key))dedupEvents.set(key,a);}
- return {builds:[...builds],manifest,aggregate,m1:{rows:m1rows,unique:Object.keys(map).length,conflicts:[...conflicts]},exact:{matched:candidates.length,unique:unique.size,blocked:blocked.length},by_unique_geometry:summarize(blocked),by_first_event_route_reason:summarize([...dedupEvents.values()])};
+ return {builds:[...builds],manifest,aggregate,m1:{rows:m1rows,unique:Object.keys(map).length,conflicts:[...conflicts]},exact:{matched:candidates.length,unique:unique.size,blocked:blocked.length},by_unique_geometry:summarize(blocked),by_first_event_route_reason:summarize([...dedupEvents.values()]),by_jit_exact_bound:summarize(blocked.filter(x=>x.jitWhy).map(x=>({...x,why:x.jitWhy})))};
 }
 function selftest(){
  const m=(sym,t,o,h,l,c)=>({[sym+'|'+t/1000]:{k:[t/1000,o,h,l,c,1]}});
@@ -106,7 +106,11 @@ function selftest(){
  const b={...a,time:61000};
  if(replay(b,map).status!=='UNKNOWN_PLACEMENT_PARTIAL_MINUTE')throw Error('partial placement');
  if(replay(a,{}).status!=='CENSORED_TTL')throw Error('missing data');
- console.log('4/4 replay edge fixtures PASS');
+ // Adverse stop gap after known MARKET start; never assume an exact stop fill.
+ const c={...a,order:'MARKET'};let mg=m('X',60000,96,97,95,96);
+ const gap=replay(c,mg);if(gap.status!=='SL'||gap.exit!==96||economics(c,gap,mg).grossR!==-2)throw Error('adverse stop gap');
+ if(replay(a,mg).status!=='UNKNOWN_FILL_BAR_GAP')throw Error('LIMIT gap through fill and stop');
+ console.log('6/6 replay edge fixtures PASS');
 }
 if(process.argv[2]==='--selftest'){selftest();}
 else if(!process.argv[2])throw Error('Supply immutable snapshot directory or --selftest');
