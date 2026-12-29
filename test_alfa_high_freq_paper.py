@@ -406,6 +406,49 @@ class OwnerScopedGateTests(unittest.TestCase):
                 self.assertFalse(p._cat_a_admit_check({'consumed_signals':{c['signal_id']:self.NOW}},c,self.NOW)[0])
             self.assertFalse(p._cat_a_admit_check({},c,self.NOW)[0])
 
+    def test_upper_original_native_only_with_exact_next_receipt(self):
+        import alfa_high_freq_paper as hf
+        import alfa_hf_next_structural_tp as nt
+        import mexc_profit_v168 as p
+        for side in (1,-1):
+            with patch.dict(os.environ,self.ENV),clean.cycle(True),hf.cycle(True):
+                c=candidate(side,'CONFIRMED_LIQUIDITY')
+                c.update(tp=100.+side*9.,signal_id='high-r-native',signal_event_key='high-r-event',
+                         signal_known_ts=self.NOW-60000,v171_runner=True,
+                         alpha_exit_policy='V171_PROFIT_LOCK_RUNNER')
+                hf.issue(c,100.-side*1.9,self.NOW-1800000,.1,100.-side,self.NOW)
+                x=100.+side
+                zone=dict(side=-side,low=x if side==1 else x-.1,high=x+.1 if side==1 else x,
+                          kind='FVG',step=900000,known=self.NOW-900000,touches=0)
+                build=lambda q:p.potential_targets(q,([],[],[],[],[]),self.NOW,[zone],clean_primary=True,high_freq=True)
+                self.assertEqual(build(c),[])
+                with patch.dict(os.environ,{'ALFA_HF_RELAX_V168_TARGET_R_RANGE':'true'}):
+                    selected,=build(c)
+                    self.assertEqual(selected['primary_target_origin'],'NATIVE_DETECTOR')
+                    self.assertEqual(selected['rr'],4.5)
+                    self.assertTrue(nt.valid(selected))
+                    self.assertIsNone(p._primary_target_origin_reason(selected,required=True))
+                    high_spread=dict(c,spread_cost_rate=.005)
+                    self.assertEqual(build(high_spread),[])
+                    forged={**selected,'primary_target_origin':'ALTERNATIVE_EXT'}
+                    self.assertIsNotNone(p._primary_target_origin_reason(forged,required=True))
+
+    def test_passive_quality_exceptions_require_cost_at_any_gross_rr(self):
+        import alfa_high_freq_paper as hf
+        import mexc_profit_v168 as p
+        import alfa_hf_owner_gates as gates
+        env={**self.ENV,'ALFA_HF_ALLOW_CAT_A_NEUTRAL':'true','ALFA_HF_ALLOW_V171_QUARANTINE':'true'}
+        with patch.dict(os.environ,env),clean.cycle(True),hf.cycle(True):
+            c=self.pick(rr=2.25)
+            self.assertTrue(gates.enabled(c,gates.CAT_FLAG))
+            self.assertTrue(gates.enabled(c,gates.QUARANTINE_FLAG))
+            for bad in ({**c,'spread_cost_rate':.005},{k:v for k,v in c.items() if k!='spread_cost_rate'}):
+                self.assertFalse(gates.enabled(bad,gates.CAT_FLAG))
+                self.assertFalse(gates.enabled(bad,gates.QUARANTINE_FLAG))
+                bad.update(v178_context={'htf_state':'TRANSITION','alt_trend_v1':{'h1_side':0,'m15_side':0,'confirmation':'BREAK_ONLY'},'local_move_atr':1.},
+                           sizing={'v168_net_tp_usd':10.,'portfolio_reserved_risk_usd':6.},quote_ts=self.NOW)
+                self.assertFalse(p._cat_a_admit_check({},bad,self.NOW)[0])
+
     def test_quarantine_passive_rechecks_remaining_vetoes(self):
         import alfa_high_freq_paper as hf
         with patch.dict(os.environ,self.ENV),clean.cycle(True),hf.cycle(True):

@@ -19,6 +19,12 @@ def enabled(c,flag):
     import atlas_intraday as pilot
     import mexc_profit_v168 as p
     if flag not in (RR_FLAG,QUARANTINE_FLAG,CAT_FLAG) or os.getenv(flag)!='true':return False
+    # Only the new exceptions (not the baseline permission) demand a positive
+    # native cost proof, even for gross >=2. RR scope must also diagnose a
+    # failed proof, so it intentionally does not grant an admission here.
+    if flag in (QUARANTINE_FLAG,CAT_FLAG):
+        proof=clean.cost_proof(c)
+        if proof is None or proof['within_cap'] is not True or clean.gross_reason(c):return False
     return (p._primary_budget_enabled() and clean.structural_scope(c) and hf.registered(c)
             and c.get('_clean_v2_primary_target') is True
             and not pilot.marked(c) and not c.get('_clean_v2_adaptive_primary')
