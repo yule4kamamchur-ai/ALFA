@@ -141,18 +141,26 @@ def _rest_ok(entry, invalidation, q, tick, side):
             (entry - invalidation) / e <= .03 + 1e-12)
 
 
-def _body_target(rows, side, step, q):
-    """Opposite prior body extremum, plus one-tick pad as advisory provenance.
+def _body_target(rows, observed, side, step, entry, q, tick):
+    """Nearest prior opposite-polarity body edge; never jump a failed one.
 
-    Do not choose a farther level after failure. Native causal TP proof and
-    nearest-natural-target selection remain authoritative.
+    All prices here are side-normalized. Select on distance from entry alone,
+    prior to reachability/PD/RR. The earliest source wins a same-price tie.
+    If that selected source was later penetrated or is no longer ahead of
+    the resting quote plus the one-tick front-run, fail closed, not farther.
+    The native host verifies the exact closed body and its causal timestamp.
     """
-    if not rows:
+    eps=tick*1e-8
+    sources=[b for b in rows if b.c < b.o and b.body_hi > entry+eps]
+    if not sources:
         return None
-    b = max(rows, key=lambda x: (x.body_hi, -x.ts))
-    return {'target_level': side*b.body_hi, 'target_known_ms': b.ts+step,
-            'target_type': 'PRIOR_CANDLE_BODY_LIQUIDITY',
-            'target_pad_ticks': 1, 'target_ahead_quote': b.body_hi > q}
+    b=min(sources,key=lambda x:(x.body_hi,x.ts))
+    if (b.body_hi-q<2*tick-eps or
+            any(x.ts>b.ts and x.h>=b.body_hi+tick-eps for x in observed)):
+        return None
+    return {'target_level':side*b.body_hi, 'target_known_ms':b.ts+step,
+            'target_candle_ts':b.ts,'target_type':'PRIOR_CANDLE_BODY_LIQUIDITY',
+            'target_pad_ticks':1,'target_ahead_quote':True}
 
 
 def _proposal(route, side, tf, step, confirmed, origin, entry, anchor, tags):
@@ -181,7 +189,7 @@ def _rejection(rows, side, q, tick, tf, step):
             b.c <= b.o):
         return None
     entry = b.body_lo
-    target = _body_target(prior, side, step, q)
+    target = _body_target(prior, rows, side, step, entry, q, tick)
     # A freshly reclaimed body edge and a not-yet-traversed opposite prior
     # body level. One tick is the documented natural TP pad, native host
     # may impose additional conservative rounding; do not stretch target.
@@ -243,7 +251,9 @@ def _false_flag(rows, side, q, tick, tf, step):
         anchor = min([sweep,ob],key=lambda x:(x.l,x.ts))
         if not _rest_ok(entry,anchor.l,q,tick,side):
             continue
-        target = _body_target(impulse,side,step,q)
+        target = _body_target(impulse,rows,side,step,entry,q,tick)
+        if target is None:
+            continue
         return _proposal(FALSE_FLAG,side,tf,step,br,ob,entry,anchor,{
             'impulse_start_ms':impulse[0].ts, 'impulse_known_ms':impulse[-1].ts+step,
             'flag_start_ms':flag[0].ts, 'flag_known_ms':flag[-1].ts+step,
@@ -299,7 +309,7 @@ def detect(series, side, quote, tick, now):
     for route in (REJECTION,FALSE_FLAG):
         p=out.get(route)
         if p is None: continue
-        k=(p['route'],p['entry'],p['invalidation'],p['known_ms'])
+        k=(route,p['entry'],p['invalidation'],p['known_ms'])
         if k in seen:continue
         seen.add(k)
         proposals.append(p)
