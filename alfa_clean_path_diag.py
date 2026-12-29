@@ -11,6 +11,11 @@ FLAG='ALFA_CLEAN_PATH_DIAGNOSTICS_ENABLED'
 KEY='clean_path_diagnostics'
 VERSION='ALFA_CLEAN_PATH_DIAGNOSTICS_V1'
 MAX_RECORDS=128
+MAX_H1_BELOW_MIN=64
+MAX_SOURCE_LEVELS=1024
+MAX_SAME_PRICE_OTHERS=4
+_TIMEFRAMES={300000:'M5',900000:'M15',3600000:'H1',14400000:'H4'}
+_TARGET_TRACE=ContextVar('alfa_clean_target_trace',default=None)
 _CONTEXT=ContextVar('alfa_clean_path_diag',default=None)
 _SAFE_CODE=re.compile(r'^[A-Z0-9_]{1,80}$')
 
@@ -53,7 +58,8 @@ class Cycle:
             limit_reason='NOT_EVALUATED',market_reason='NOT_EVALUATED',
             limit_entries=0,market_entries=0,entries_before_retry=0,entries_after_retry=0,
             targets_returned=0,duplicate_targets=0,clean_targets=0,baseline_targets=0,
-            generation_reason='UNKNOWN',checks={},nearest_targets=[],nearest_targets_omitted=0,dna_path='NOT_EVALUATED',pre_clean_reason=None,clean_ref_targets=0,clean_marker_scope_lost_targets=0,target_outcomes={'clean':{},'baseline':{}},horizon_status={})
+            generation_reason='UNKNOWN',checks={},nearest_targets=[],nearest_targets_omitted=0,
+            h1_below_min_stop_pct=[],h1_below_min_stop_pct_omitted=0,dna_path='NOT_EVALUATED',pre_clean_reason=None,clean_ref_targets=0,clean_marker_scope_lost_targets=0,target_outcomes={'clean':{},'baseline':{}},horizon_status={})
         if len(self.records)<MAX_RECORDS:
             self.records.append(rec)
             if rec['raw_id'] is not None:self.by_raw[rec['raw_id']]=rec
@@ -165,8 +171,11 @@ def scope(cycle,rec,stage):
         yield
         return
     token=_CONTEXT.set((cycle,rec,stage))
+    trace_token=_TARGET_TRACE.set({'raw':{},'groups':{},'targets':{},'selected':None,'omitted':0} if stage=='target' else None)
     try:yield
-    finally:_CONTEXT.reset(token)
+    finally:
+        _TARGET_TRACE.reset(trace_token)
+        _CONTEXT.reset(token)
 
 def note(reason):
     ctx=_CONTEXT.get()
@@ -193,7 +202,113 @@ def h1_refusal(stop,distance,entry,quote_gap,floor,ceiling,*,old_stop_ok=True,sp
         elif not spread_ok:reason='H1_SPREAD_GT_20_PERCENT_RISK'
         else:reason='H1_REFUSAL_UNKNOWN'
         note(reason)
+        if reason=='H1_STOP_BELOW_MIN_1_2_PCT':
+            cycle,rec,stage=_CONTEXT.get()
+            pct=100*distance/entry
+            if stage not in ('market','limit') or not math.isfinite(pct):
+                cycle.errors+=1
+            elif len(rec['h1_below_min_stop_pct'])>=MAX_H1_BELOW_MIN:
+                rec['h1_below_min_stop_pct_omitted']+=1
+            else:
+                rec['h1_below_min_stop_pct'].append({'stage':stage,'stop_pct':pct})
     except Exception:_CONTEXT.get()[0].errors+=1
+
+def _source_guard(fn):
+    """The ephemeral sidecar only observes the existing native loop."""
+    def call(*args):
+        trace=_TARGET_TRACE.get()
+        if trace is None:return
+        try:return fn(trace,*args)
+        except Exception:
+            ctx=_CONTEXT.get()
+            if ctx is not None:ctx[0].errors+=1
+    return call
+
+def _level_number(value):
+    if type(value) not in (int,float) or not math.isfinite(value) or not 0<value<=1e15:
+        raise ValueError('source price unavailable')
+    return float(value)
+
+def _source_clock(value):
+    if type(value) is not int or not 0<value<=_CONTEXT.get()[0].now:
+        raise ValueError('source clock unavailable')
+    return value
+
+def _source_key(c):
+    # Identity matching is only for attaching the observation after tag_target
+    # copies the candidate; no candidate receives diagnostic attributes.
+    return tuple(c.get(k) for k in ('side','order_type','entry','stop','tp','target_kind'))
+
+def _trace_raw(trace,raw,source):
+    if len(trace['raw'])>=MAX_SOURCE_LEVELS:
+        trace['omitted']+=1
+        return
+    trace['raw'][id(raw)]=source
+
+@_source_guard
+def target_source_pivot(trace,raw,step,level,center,confirmed,crossed):
+    if step not in _TIMEFRAMES or type(crossed) is not bool:
+        raise ValueError('pivot provenance unavailable')
+    _trace_raw(trace,raw,dict(source_type='SWING',timeframe=_TIMEFRAMES[step],
+        source_price=_level_number(level),confirmed_ms=_source_clock(confirmed),
+        pivot_center_ms=_source_clock(center),zone_kind=None,zone_touch_count=None,
+        native_crossed=crossed,native_untouched=not crossed))
+
+@_source_guard
+def target_source_zone(trace,raw,zone,level):
+    step=zone['step'];touches=zone['touches'];kind=_reason(zone['kind'])
+    if step not in _TIMEFRAMES or type(touches) is not int or not 0<=touches<=1_000_000 or kind=='UNKNOWN':
+        raise ValueError('zone provenance unavailable')
+    _trace_raw(trace,raw,dict(source_type='OPPOSING_ZONE',timeframe=_TIMEFRAMES[step],
+        source_price=_level_number(level),confirmed_ms=_source_clock(zone['known']),
+        pivot_center_ms=None,zone_kind=kind,zone_touch_count=touches,
+        zone_low=_level_number(zone['low']),zone_high=_level_number(zone['high']),
+        native_crossed=None,native_untouched=not touches))
+
+@_source_guard
+def target_source_representative(trace,group,raw):
+    if len(trace['groups'])>=MAX_SOURCE_LEVELS:
+        trace['omitted']+=1
+        return
+    trace['groups'][id(group)]=dict(representative=trace['raw'].get(id(raw)),same_price_other_sources=[],same_price_other_sources_omitted=0)
+
+@_source_guard
+def target_source_exact_merge(trace,group,raw):
+    data=trace['groups'].get(id(group))
+    if data is None:return
+    source=trace['raw'].get(id(raw))
+    if source is None or len(data['same_price_other_sources'])>=MAX_SAME_PRICE_OTHERS:
+        data['same_price_other_sources_omitted']+=1
+    else:data['same_price_other_sources'].append(source)
+
+@_source_guard
+def target_source_candidate(trace,c,group):
+    if len(trace['targets'])>=MAX_SOURCE_LEVELS:
+        trace['omitted']+=1
+        return
+    data=trace['groups'].get(id(group))
+    if data is not None:
+        trace['targets'][id(c)]=dict(**data,merged_group=dict(level_count=group['touches'],
+            strongest_timeframe=_TIMEFRAMES.get(group['strength']),
+            any_native_untouched=group['untouched'] is True))
+
+@_source_guard
+def target_source_selected(trace,c,detector_native):
+    if c is None:return
+    data=trace['targets'].get(id(c))
+    trace['selected']=(_source_key(c),data,detector_native is True)
+
+def _selected_source(c):
+    trace=_TARGET_TRACE.get()
+    chosen=trace['selected'] if trace is not None else None
+    data=None;detector=False
+    if chosen is not None and chosen[0]==_source_key(c):
+        data,detector=chosen[1:]
+    data=data or dict(representative=None,same_price_other_sources=[],
+        same_price_other_sources_omitted=0,merged_group=None)
+    return dict(source_status='OBSERVED' if data['representative'] is not None else 'UNKNOWN',
+        target_origin='DETECTOR_NATIVE' if detector else 'STRUCTURAL_REPRESENTATIVE' if data['representative'] is not None else 'UNKNOWN',
+        **data,source_trace_omitted=trace['omitted'] if trace is not None else 0)
 
 def observe_nearest(c):
     ctx=_CONTEXT.get()
@@ -205,5 +320,6 @@ def observe_nearest(c):
         rr=c.get('rr')
         rr=float(rr) if type(rr) in (float,int) and math.isfinite(rr) else None
         rec['nearest_targets'].append(dict(order_type=_reason(c.get('order_type')),kind=_reason(c.get('target_kind')),
-            gross_rr=rr,band=_reason(c.get('v168_tp_band')) if c.get('v168_tp_band') is not None else None))
+            gross_rr=rr,band=_reason(c.get('v168_tp_band')) if c.get('v168_tp_band') is not None else None,
+            **({'tp_price':_level_number(c['tp']),**_selected_source(c)} if c.get('v168_tp_band') is None else {})))
     except Exception:cycle.errors+=1
