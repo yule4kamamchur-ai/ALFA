@@ -13,6 +13,7 @@ import mexc_paper_session_reset as paper_session
 import alfa_clean_profile as clean_profile
 import alfa_clean_path_diag as clean_diag
 import alfa_high_freq_paper as hf
+import alfa_hf_next_structural_tp as next_tp
 import alfa_hf_funded_margin as hf_margin
 import alfa_evaluation_epoch as evaluation_epoch
 from mexc_risk_v172 import (MAX_LEVERAGE, MIN_LEVERAGE, MAX_RISK,
@@ -522,6 +523,8 @@ def _leverage_witness(c,z,lev,now,f,admission,*,min_funded_risk=None,clean=False
             if k in c:candidate[k]=deepcopy(c[k])
         if hf.KEY in c:
             candidate[hf.KEY]=deepcopy(c[hf.KEY]);candidate['limit_ttl_min']=c.get('limit_ttl_min')
+        if next_tp.KEY in c:
+            candidate[next_tp.KEY]=deepcopy(c[next_tp.KEY]);candidate['tp_mode']=c['tp_mode']
         witness.update(funded_economics_policy=CLEAN_ECONOMICS_V2_POLICY,min_gross_rr=1.70,
                        cost_proof=clean_profile.cost_proof(c),risk_exception=deepcopy(exception))
     if funded_margin_policy is not None:
@@ -580,6 +583,9 @@ def _valid_primary_leverage_record(a,z):
             if c.get(k)!=a.get(k):return False
         if c['entry']!=a['entry'] or c['stop']!=a['initial_stop']:return False
         if c[PRIMARY_TARGET_ORIGIN]!=a.get(PRIMARY_TARGET_ORIGIN):return False
+        if next_tp.required(c) or next_tp.required(a):
+            if (not v2_receipt or c.get(next_tp.KEY)!=a.get(next_tp.KEY) or c.get('tp_mode')!=a.get('tp_mode')
+                    or not next_tp.valid(c,historical=True)):return False
         if c[PRIMARY_TARGET_ORIGIN]=='ALTERNATIVE_BASE':
             if legacy_rr or c.get(alt_horizon.DIGEST)!=a.get(alt_horizon.DIGEST) or not alt_horizon.historical_verified(c,now,opposing_zone=True):return False
             depth=a.get('primary_depth_admission') or {}
@@ -803,6 +809,7 @@ def _primary_target_origin_reason(c,*,required=False):
     Never accept candidate booleans, inferred execution or ALT_EXT.
     """
     if independent_shadow.current_policy() is not None:return None
+    if next_tp.required(c) and not next_tp.valid(c):return 'ALFA_HF_NEXT_STRUCTURAL_TARGET_PROOF_UNKNOWN'
     origin=c.get(PRIMARY_TARGET_ORIGIN)
     if c.get('v167_route') in ict.ROUTES and (not ict.registered(c) or origin!='NATIVE_DETECTOR'):
         return 'ICT_NATIVE_TARGET_PROOF_REQUIRED'
@@ -1405,7 +1412,13 @@ def potential_targets(c,series,now,smc_zones=(),*,clean_primary=False,high_freq=
                 alt_horizon.note_diagnostic(x,now,'NOT_ATTEMPTED_INPUT_CLOCK' if not alt_horizon.active() else
                     'NOT_ATTEMPTED_SOURCE_MISSING' if source is None else 'NOT_ATTEMPTED_FRAME_MISSING')
     if clean_primary:
-        for x in out:x['_clean_v2_primary_target']=True
+        proved=[]
+        for x in out:
+            x['_clean_v2_primary_target']=True
+            if next_tp.KEY in x and not next_tp.issue(x):
+                clean_diag.note('NEXT_STRUCTURAL_TARGET_PROOF_UNKNOWN');continue
+            proved.append(x)
+        out=proved
     return out
 
 
@@ -2413,6 +2426,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                    if clean_ref else size(c,{'_v168_asof':now,'_v167_slots':[]},cap,research=True))
                 option=dict(route=c['v167_route'],rr=c['rr'],tp=c['tp'],entry=c['entry'],stop=c['stop'],side=c['side'],order_type=c['order_type'],band=c.get('v168_tp_band'),barriers=c.get('v168_barrier_count',0),barrier_levels=c.get('v1684_barrier_levels',[])[:20],entry_zone=c.get('v1686_zone'),target_zone=c.get('v1686_target_zone'),target_kind=c.get('target_kind'),projection=c.get('v1688_projection'),stop_pct=100*c['risk']/c['entry'],research_only=name in RESEARCH_ROUTES,eligible=False,money_ok=False)
                 if PRIMARY_TARGET_ORIGIN in c:option[PRIMARY_TARGET_ORIGIN]=c[PRIMARY_TARGET_ORIGIN]
+                if next_tp.KEY in c:option.update(tp_mode=c['tp_mode'],**{next_tp.KEY:deepcopy(c[next_tp.KEY])})
                 d['target_options'].append(option)
                 audit.target(audit_id,c,option)
                 if private_policy is None:

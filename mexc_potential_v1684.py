@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import alfa_clean_path_diag as clean_diag
 import alfa_high_freq_paper as hf
+import alfa_hf_next_structural_tp as next_tp
 import alfa_alt_target_receipt_provenance as alt_receipts
 import alfa_primary_alt_horizon as horizon_diag
 from statistics import median
@@ -18,13 +19,13 @@ HORIZONS=(15,60,240,1080)
 def complete(rows,step,now):
     return [b for b in closed_prefix(rows or [],step,now) if all(math.isfinite(x) for x in (b.open,b.high,b.low,b.close)) and 0<b.low<=min(b.open,b.close)<=max(b.open,b.close)<=b.high]
 
-def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None,high_freq=False,_observe=True):
+def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None,high_freq=False,_observe=True,_next_capture=False):
     """Confirmed multi-scale pivots. Use nearest edge, merge redundant levels.
     Prior penetrations weaken a level; the confirmed pivot remains a possible barrier.
     Reject targets passed after the current signal, not all earlier crossings.
     """
     e,s,tick,d=float(c['entry']),int(c['side']),float(c['tick']),float(c['risk'])
-    levels=[];sources={};zone_sources={}
+    levels=[];sources={};zone_sources={};next_sources={}
     for step,bars in zip(STEPS[1:],series[1:]):
         r=complete(bars,step,now)[-145:];a=scale(r)
         depth=2 if step==300000 else 1
@@ -40,6 +41,7 @@ def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None,high_
             if high_freq and not hf.target_ok(c,directional_round(p,tick,-s)):
                 clean_diag.note('HIGH_FREQ_MICRO_TP_EXCLUDED');continue
             raw=(s*(p-e),step,not crossed);levels.append(raw)
+            if _next_capture:next_sources[id(raw)]=dict(type='SWING',step=step,price=p,center=b.ts,known=b.ts+step*(depth+1),crossed=crossed)
             if _observe:clean_diag.target_source_pivot(raw,step,p,b.ts,b.ts+step*(depth+1),crossed)
             if _observe:horizon_diag.source_raw(_source_trace,raw,'SWING',step)
             if capture_alt and step in horizon_diag.SWING_SOURCE_STEPS:sources[id(raw)]=dict(step=step,center_ts=b.ts,native_level=p,distance=raw[0],confirmed_ms=b.ts+step*(depth+1))
@@ -52,6 +54,7 @@ def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None,high_
             if high_freq and not hf.target_ok(c,directional_round(p,tick,-s)):
                 clean_diag.note('HIGH_FREQ_MICRO_TP_EXCLUDED');continue
             raw=(s*(p-e),zone["step"],not zone["touches"]);levels.append(raw)
+            if _next_capture:next_sources[id(raw)]=dict(type='OPPOSING_ZONE',price=p,**{k:zone.get(k) for k in ('step','known','low','high','side','kind','touches')})
             if _observe:clean_diag.target_source_zone(raw,zone,p)
             allow_zone=(capture_alt and c.get('v167_route')!='MEMORY_RETEST' and
                     horizon_diag.opposing_zone_enabled() and zone['step'] in horizon_diag.SWING_SOURCE_STEPS)
@@ -76,6 +79,7 @@ def zones(c,series,now,smc_zones=(),*,capture_alt=False,_source_trace=None,high_
             if _observe:horizon_diag.source_merge(_source_trace,out[-1],raw,new=False,exact=distance==out[-1]['distance'])
         else:
             out.append(dict(distance=distance,strength=step,touches=1,untouched=untouched))
+            if _next_capture:out[-1]['_next_source']=next_sources[id(raw)]
             if _observe:clean_diag.target_source_representative(out[-1],raw)
             if _observe:alt_receipts.representative(out[-1],raw)
             if capture_alt and id(raw) in sources:out[-1]['_primary_alt_source']=sources[id(raw)]
@@ -93,6 +97,8 @@ def levels(c,series,now,smc_zones=(),*,capture_alt=False,clean_primary=False,hig
     trace=horizon_diag.source_trace(now) if capture_alt else None
     clean=clean_primary is True
     high_freq=high_freq is True and clean
+    next_capture=high_freq and next_tp.scope(c)
+    next_sources={}
     if clean:
         # The caller's native structure map is causal. Do not let malformed
         # or future zones create a structural target even in a direct fixture.
@@ -102,7 +108,7 @@ def levels(c,series,now,smc_zones=(),*,capture_alt=False,clean_primary=False,hig
         # Preserve native barriers for safety/score; omit micro prices only
         # from the target-selection set, BEFORE redundant-level grouping.
         info_z=zones(c,series,now,smc_zones,_observe=False)
-        z=zones(c,series,now,smc_zones,capture_alt=capture_alt,_source_trace=trace,high_freq=True)
+        z=zones(c,series,now,smc_zones,capture_alt=capture_alt,_source_trace=trace,high_freq=True,_next_capture=next_capture)
     else:
         z=zones(c,series,now,smc_zones,capture_alt=True,_source_trace=trace) if capture_alt else zones(c,series,now,smc_zones)
         info_z=z
@@ -127,6 +133,8 @@ def levels(c,series,now,smc_zones=(),*,capture_alt=False,clean_primary=False,hig
         native=False;clean_diag.note('HIGH_FREQ_MICRO_DETECTOR_TP_EXCLUDED')
     out=[{**c,**{'v1684_'+k:v for k,v in info(float(c['tp'])).items()}}] if native and reachable(float(c['tp'])) else []
     detector_target=out[0] if out else None
+    if next_capture and detector_target is not None:
+        next_sources[id(detector_target)]=dict(type='DETECTOR',price=detector_target['tp'],known=c.get('signal_known_ts'),target_kind=c.get('target_kind'),signal_id=c.get('signal_id'))
     for x in z:
         tp=directional_round(e+s*x['distance'],tick,-s)
         if clean:
@@ -137,6 +145,7 @@ def levels(c,series,now,smc_zones=(),*,capture_alt=False,clean_primary=False,hig
         kind=next((q['kind'] for q in smc_zones if q['side']==-s and abs((q['low'] if s==1 else q['high'])-tp)<=tick),None)
         out.append({**c,'tp':tp,'target_kind':'V1684_CONFIRMED_ZONE',**({'v1686_target_zone':kind} if kind else {}),**{'v1684_'+k:v for k,v in info(tp).items()}})
         if clean:clean_diag.target_source_candidate(out[-1],x)
+        if next_capture:next_sources[id(out[-1])]=x['_next_source']
         alt_receipts.target_level(out[-1],x)
         if capture_alt and '_primary_alt_source' in x:out[-1]['_primary_alt_source']=x['_primary_alt_source']
         horizon_diag.source_target(trace,x,out[-1],now)
@@ -151,6 +160,9 @@ def levels(c,series,now,smc_zones=(),*,capture_alt=False,clean_primary=False,hig
             # Do not mutate a detector's cycle-issued Adaptive identity.
             clean_diag.note('ADAPTIVE_NEAREST_TARGET_IDENTITY_MISMATCH')
             return []
+        if next_capture:
+            nearest,reason=next_tp.select(c,out,next_sources,detector_target,now)
+            if reason:clean_diag.note(reason)
         clean_diag.target_source_selected(nearest,nearest is detector_target)
         return [nearest] if nearest is not None else []
     # Measured move from a real, closed pre-break range. Projection, not an
