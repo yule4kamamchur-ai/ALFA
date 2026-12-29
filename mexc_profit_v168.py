@@ -990,7 +990,14 @@ def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,ta
         if gross_reason:return fail(gross_reason)
     rr=s*(tp-e)/d
     if not math.isfinite(rr) or (rr<1.8-1e-8 and not ((clean_v2 or (research and clean_reference is True and clean_profile.structural_scope(c))) and not clean_profile.gross_reason(c))):return fail('V168_TARGET_R_RANGE')
-    if rr>MAX_RR+1e-8 and not (c.get('target_kind') in ('V1684_CONFIRMED_ZONE','V1688_MEASURED_MOVE') and c.get('model_schema') in SCHEMAS and str(c.get('model_schema')).startswith(('MEXC_V1684_','MEXC_V171_',dna.SCHEMA_PREFIX))):return fail('V168_TARGET_R_RANGE')
+    if rr>MAX_RR+1e-8 and not (
+            (c.get('target_kind') in ('V1684_CONFIRMED_ZONE','V1688_MEASURED_MOVE') and c.get('model_schema') in SCHEMAS
+             and str(c.get('model_schema')).startswith(('MEXC_V1684_','MEXC_V171_',dna.SCHEMA_PREFIX)))
+            or ((clean_v2 or (research and clean_reference is True)) and _clean_hf_native_high_rr(c)
+                and c.get(PRIMARY_TARGET_ORIGIN)=='NATIVE_DETECTOR'
+                and c.get('_clean_v2_primary_target') is True
+                and not _primary_target_origin_reason(c,required=True))):
+        return fail('V168_TARGET_R_RANGE')
     if primary_final and not research and independent_shadow.current_policy() is None and not _primary_native_cost_known(c):
         return fail('ALFA_PRIMARY_NET_TP_UNKNOWN')
     try:
@@ -1326,6 +1333,16 @@ def structural_tp(c,m15,h1,now):
         out.append(tag_target({**c,'tp':tp,'target_kind':'V168_CONFIRMED_SWING'},barriers(tp)))
     return out
 
+def _clean_hf_native_high_rr(c):
+    """Only registered ICT clean V2 observed detector target kinds.
+    Never grants target identity, financial admission, or legacy/Shadow scope.
+    """
+    return (independent_shadow.current_policy() is None and _primary_budget_enabled()
+            and clean_profile.structural_scope(c) and ict.registered(c)
+            and c.get('target_kind') in ('CONFIRMED_LIQUIDITY','V168_CONFIRMED_SWING')
+            and not clean_profile.gross_reason(c))
+
+
 def potential_targets(c,series,now,smc_zones=(),*,clean_primary=False,high_freq=False):
     """Structural candidates for every route, with separate policy schemas.
     Retain the existing policy as control. All changed targets are new evidence.
@@ -1340,7 +1357,9 @@ def potential_targets(c,series,now,smc_zones=(),*,clean_primary=False,high_freq=
             clean_diag.note('NEAREST_TARGET_R_BAND_NONE')
             continue
         # Current path only allows >4R at an actual observed level.
-        if x['rr']>4.0+1e-8 and x.get('target_kind') not in ('V1684_CONFIRMED_ZONE','V1688_MEASURED_MOVE'):
+        if x['rr']>4.0+1e-8 and x.get('target_kind') not in ('V1684_CONFIRMED_ZONE','V1688_MEASURED_MOVE') and not (
+                clean_primary is True and high_freq is True and x.get('tp')==c.get('tp')
+                and x.get('target_kind')==c.get('target_kind') and _clean_hf_native_high_rr(x)):
             clean_diag.note('EXT_TARGET_KIND_BLOCKED')
             continue
         changed=x.get('target_kind') in ('V1684_CONFIRMED_ZONE','V1688_MEASURED_MOVE') or c.get('v1684_entry_optimizer') or c.get('v1684_reconstructed') or c.get('v1684_deferred_target')
