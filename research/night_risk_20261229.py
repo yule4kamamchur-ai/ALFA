@@ -88,14 +88,23 @@ def pick_cohort():
  return base,good,[candidate(r) for r in d.values()]
 def touch(side,level,b,profit=False):return (b.high>=level if side==1 else b.low<=level) if profit else (b.low<=level if side==1 else b.high>=level)
 def stop_fill(s,level,b):return min(level,b.open) if s==1 else max(level,b.open)
+def limit_event(c,b):
+ s=c['side'];e=c['entry'];tick=c['tick'];sl=c['stop'];tp=c['tp']
+ hit=(b.low<=e-tick+1e-10 if s==1 else b.high>=e+tick-1e-10)
+ missed=touch(s,e+.75*(tp-e),b,True)
+ if hit and (missed or s*(b.open-sl)<=0):
+  return 'UNKNOWN_INTRABAR_ORDER'
+ return 'FILL' if hit else 'LIMIT_MISSED_TARGET' if missed else None
 def fill_chart(c):
  t=c['now']; s=c['side']; e=c['entry']; tick=c['tick'];sl=c['stop'];tp=c['tp']
  if c['order']=='MARKET':return dict(fill=t,fill_bar=None,deadline=t)
  deadline=t+c['ttl_min']*MIN
  for b in subset(c['symbol'],'M1',t,deadline):
-  if (b.low<=e-tick+1e-10 if s==1 else b.high>=e+tick-1e-10):
-   return dict(fill=b.ts+MIN,fill_bar=b,deadline=b.ts+MIN)
-  if touch(s,e+.75*(tp-e),b,True):return dict(fill=None,deadline=b.ts+MIN,status='LIMIT_MISSED_TARGET')
+  status=limit_event(c,b)
+  if status=='UNKNOWN_INTRABAR_ORDER':
+   return dict(fill=None,deadline=b.ts+MIN,status=status,unresolved=True)
+  if status=='FILL':return dict(fill=b.ts+MIN,fill_bar=b,deadline=b.ts+MIN)
+  if status=='LIMIT_MISSED_TARGET':return dict(fill=None,deadline=b.ts+MIN,status=status)
  return dict(fill=None,deadline=deadline,status='LIMIT_EXPIRED')
 def target_lock(c,n,price,stop,accrued,stress):
  # Solve modeled net floor at +2 price-R, directionally round, no retroactive installation.
@@ -124,7 +133,7 @@ def model_context(symbol,fill):
  return item,trends,Context(item,hi)
 def path(c,exit2=False,lock3=False,stress=1.):
  f=fill_chart(c)
- if f['fill'] is None:return dict(status=f['status'],end=f['deadline'],fill=None,net_unit=0.,peak=0,locks=0)
+ if f['fill'] is None:return dict(status=f['status'],end=f['deadline'],fill=None,net_unit=None if f.get('unresolved') else 0.,peak=0,locks=0)
  t=f['fill']; e=c['entry'];s=c['side'];d=c['risk'];initial=c['stop'];stop=initial
  a={**c,'phase':'OPEN','opened_ts':t,'funding_r':0.,'peak_r':0.,'be_armed':False}
  end=t+HORIZON;peak=0.;locks=0
@@ -217,6 +226,11 @@ def marked_mdd(closed,stress):
   eq+=delta;peak=max(peak,eq);dd=max(dd,peak-eq)
  assert abs(eq-(500+sum(a['net'] for a in closed)))<1e-6
  return dd
+def require_terminal(row):
+ # Unknown fills/cash outcomes cannot silently release capacity nor become
+ # zero realized cash. Stop downstream portfolio attribution once terminal
+ # ambiguity has become known; do not use a future label to skip admission.
+ if row['net'] is None:raise ValueError('UNRESOLVED_TERMINAL_NO_DOWNSTREAM_ATTRIBUTION')
 def simulation(cohort,paths,mode,stress=1.):
  active=[]; closed=[]; balances=500.; lastloss=False; prev_loss_seed=False;stats=Counter(); last={}
  for c in cohort:
@@ -225,6 +239,7 @@ def simulation(cohort,paths,mode,stress=1.):
   # future labels, same-time outcomes, or pending LIMIT as closed trades.
   done=sorted([a for a in active if a['end']<now],key=lambda r:(r['end'],r['symbol']))
   for a in done:
+   require_terminal(a)
    active.remove(a)
    if a['net'] is not None and a['fill'] is not None:
     balances+=a['net'];closed.append(a);lastloss=a['net']<0
@@ -265,6 +280,7 @@ def simulation(cohort,paths,mode,stress=1.):
   if outcome['locks']:stats['LOCK3_CHANGED']+=1
   if outcome['fill'] is None:stats['UNFILLED']+=1
  for a in sorted(active,key=lambda r:(r['end'],r['symbol'])):
+  require_terminal(a)
   if a['fill'] is not None and a['net'] is not None:closed.append(a)
  closed.sort(key=lambda r:(r['end'],r['symbol']))
  return {'metrics':{**metrics(closed),'marked_mdd_close_proxy':marked_mdd(closed,stress)},'stats':dict(stats),'closed':[{k:v for k,v in a.items() if k in ('symbol','event','order','now','fill','end','status','risk','net_tp','net','recovery','peak','locks')} for a in closed]}
@@ -300,6 +316,15 @@ def primitive_checks():
  # Net lock not retroactively installed through an already-crossed price.
  assert target_lock(c,2.,103.,98.,0.,1.)==98.
  assert target_lock(c,2.,106.,98.,0.,1.)>104.
+ c.update(stop=98.,tp=104.)
+ assert limit_event(c,SimpleNamespace(open=100.,low=99.99,high=100.5))=='FILL'
+ assert limit_event(c,SimpleNamespace(open=100.,low=99.995,high=100.5)) is None
+ assert limit_event(c,SimpleNamespace(open=100.,low=99.9,high=103.1))=='UNKNOWN_INTRABAR_ORDER'
+ assert limit_event(c,SimpleNamespace(open=97.9,low=97.5,high=99.))=='UNKNOWN_INTRABAR_ORDER'
+ assert limit_event({**c,'side':-1,'stop':102.,'tp':96.},SimpleNamespace(open=100.,high=100.02,low=96.5))=='UNKNOWN_INTRABAR_ORDER'
+ try:require_terminal({'net':None})
+ except ValueError as exc:assert str(exc)=='UNRESOLVED_TERMINAL_NO_DOWNSTREAM_ATTRIBUTION'
+ else:raise AssertionError('Unresolved terminal cannot become zero cash')
 def main():
  primitive_checks()
  base,good,cohort=pick_cohort()
@@ -313,7 +338,7 @@ def main():
   for c in cohort:
    for name in ('BASE','EXIT2','LOCK3'):
     k=(c['native_event'],name);paths[k]=path(c,exit2=name=='EXIT2',lock3=name=='LOCK3',stress=stress)
-  print('PATH',stress,Counter(x['status'] for (ev,a),x in paths.items() if a=='BASE'))
+  print('PATH',stress,Counter(x['status'] for (ev,a),x in paths.items() if a=='BASE')); assert all(x['net_unit'] is not None for x in paths.values()), 'A candidate path is unresolved; do not attribute downstream exact cohort P&L'
   for mode in ('BASE','HALF_TARGET_SOFT','HALF_CAP_HARD','RECOVERY_EXIT2','LOCK3'):
    result=simulation(cohort,paths,mode,stress)
    # Prefix check: admission decisions/known terminal outcomes cannot change
