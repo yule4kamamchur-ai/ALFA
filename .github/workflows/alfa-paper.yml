@@ -218,6 +218,7 @@ jobs:
           ALFA_ICT_LIQUIDITY_VOID_ENABLED: ${{ vars.ALFA_ICT_LIQUIDITY_VOID_ENABLED == 'true' }}
           ALFA_ICT_PROPULSION_ENABLED: ${{ vars.ALFA_ICT_PROPULSION_ENABLED == 'true' }}
           ALFA_ICT_TRAPS_ENABLED: ${{ vars.ALFA_ICT_TRAPS_ENABLED == 'true' }}
+          ALFA_ICT_REASON_DIAG_ENABLED: ${{ vars.ALFA_ICT_REASON_DIAG_ENABLED == 'true' }}
           # Owner authorized passive diagnostics for the ordinary clean PAPER only; one variable rollback.
           ALFA_CLEAN_PATH_DIAGNOSTICS_ENABLED: ${{ vars.ALFA_CLEAN_PATH_DIAGNOSTICS_ENABLED != 'false' }}
           ALFA_SWEEP_RECLAIM_SCORE_ENABLED: ${{ vars.ALFA_SWEEP_RECLAIM_SCORE_ENABLED == 'true' }}

@@ -28,6 +28,8 @@ class _Bar:
     low: float
     close: float
 
+import alfa_ict_reason_diag as _rd
+
 def _field(row, name):
     return row[name] if isinstance(row, dict) else getattr(row, name)
 
@@ -138,16 +140,16 @@ def _breaker(rows, first, mid, last, side, tick):
     # First actual sweep must be at least one tick through the already
     # confirmed first pivot, with intermediate pivot also known by that bar.
     if side*_decimal(first[2])-side*_decimal(last[2]) < _decimal(tick):
-        return None
+        return _rd.failed(ROUTES[0],side,'detector','NO_SWEEP_TICK')
     def extreme(b):return b.low if side==1 else b.high
     swept=next((j for j in range(mid[1]+1,last[1]+1)
                 if side*(_decimal(first[2])-_decimal(extreme(rows[j])))>=_decimal(tick)),None)
     if swept is None or rows[swept].ts<max(first[3],mid[3]):
-        return None
+        return _rd.failed(ROUTES[0],side,'detector','SWEEP_NOT_CAUSALLY_CONFIRMED')
     a=next((j for j in range(swept-1,mid[1]-1,-1)
             if side*(rows[j].close-rows[j].open)>0),None)
     if a is None:
-        return None
+        return _rd.failed(ROUTES[0],side,'detector','NO_BREAKER_SOURCE_CANDLE')
     return a,last[2],last[3],{"sweep_bar_ms":rows[swept].ts,
                              "swept_level":first[2]}
 
@@ -158,17 +160,17 @@ def _mitigation(rows, first, mid, last, side, tick, break_idx):
     confirm_i=last[1]+DEPTH
     prefix=rows[:confirm_i+1]
     if len(prefix)<15:
-        return None
+        return _rd.failed(ROUTES[1],side,'detector','INSUFFICIENT_PREPATTERN_HISTORY')
     tol=max(2*tick,.25*_atr(prefix))
     if abs(last[2]-first[2])>tol:
-        return None
+        return _rd.failed(ROUTES[1],side,'detector','DOUBLE_PIVOT_TOLERANCE')
     # Candle A = latest same-direction candle in second-leg approach, before
     # the second peak/trough. Full wick range, not body; do not choose using
     # the later break. LONG bullish/SHORT bearish.
     a=next((j for j in range(last[1]-1,mid[1],-1)
             if side*(rows[j].close-rows[j].open)>0),None)
     if a is None:
-        return None
+        return _rd.failed(ROUTES[1],side,'detector','NO_MITIGATION_SOURCE_CANDLE')
     b=rows[a];invalidation=b.low if side==1 else b.high
     return a,invalidation,b.ts+STEP,{"double_pivot_tolerance":tol}
 
@@ -189,25 +191,27 @@ def detect(series, side, quote, tick, now):
         qt=quote["quote_ts"]
         if (bid>ask or type(qt) is not int or not 0<=now-qt<=QUOTE_AGE
                 or quote.get("quote_valid") is False):
-            return []
+            _rd.both(ROUTES,side,'detector','QUOTE_INVALID_OR_STALE');return []
         rows=_rows(series,now)
         if not rows:
-            return []
+            _rd.both(ROUTES,side,'detector','CLOSED_M15_HISTORY');return []
         tail=_tail_m1(series,rows[-1].ts+STEP,now)
-        if tail is None:return []
+        if tail is None:
+            _rd.both(ROUTES,side,'detector','M1_SUFFIX_INVALID');return []
         pivots=_pivots(rows,side)
+        if len(pivots)<3:_rd.both(ROUTES,side,'detector','INSUFFICIENT_CONFIRMED_PIVOTS')
         result=[];latest={route:0 for route in ROUTES}
         for first,mid,last in zip(pivots,pivots[1:],pivots[2:]):
             if (first[0],mid[0],last[0])!=(0,1,0):
-                continue
+                _rd.both(ROUTES,side,'detector','PIVOT_TRIPLE_PATTERN');continue
             if not first[1]<mid[1]<last[1]:
-                continue
+                _rd.both(ROUTES,side,'detector','PIVOT_TRIPLE_ORDER');continue
             j=_first_break(rows,mid,last,side)
             if j is None:
-                continue
+                _rd.both(ROUTES,side,'detector','NO_FIRST_BREAK');continue
             known=rows[j].ts+STEP
             if not 0<=now-known<MAX_AGE:
-                continue
+                _rd.both(ROUTES,side,'detector','BREAK_STALE');continue
             for route, spec in (
                 (ROUTES[0],_breaker(rows,first,mid,last,side,tick)),
                 (ROUTES[1],_mitigation(rows,first,mid,last,side,tick,j))):
@@ -216,8 +220,10 @@ def detect(series, side, quote, tick, now):
                 a,anchor,anchor_known,extra=spec
                 latest[route]=max(latest[route],known)
                 zone=_zone(rows[a],side)
-                if zone["high"]-zone["low"]<tick or not _first_retest(rows,j,zone,side,q,anchor,tail):
-                    continue
+                if zone["high"]-zone["low"]<tick:
+                    _rd.note(route,side,'detector','ZONE_BELOW_TICK');continue
+                if not _first_retest(rows,j,zone,side,q,anchor,tail):
+                    _rd.note(route,side,'detector','FIRST_RETEST_ALREADY_TOUCHED_OR_INVALID');continue
                 prox=zone["high"] if side==1 else zone["low"]
                 levels=[("PROXIMAL",prox)]
                 if route==ROUTES[0]:
@@ -227,7 +233,7 @@ def detect(series, side, quote, tick, now):
                     entry=directional_round(raw_level,tick,-side)
                     if (entry in seen or not zone["low"]<=entry<=zone["high"]
                             or side*(entry-anchor)<=0 or not _distance_ok(entry,q,tick,side)):
-                        continue
+                        _rd.note(route,side,'detector','RESTING_GEOMETRY');continue
                     seen.add(entry)
                     result.append({"route":route,"side":side,"order_type":"LIMIT",
                         "entry":entry,"invalidation":anchor,"known_ms":known,
@@ -240,7 +246,10 @@ def detect(series, side, quote, tick, now):
                             **extra}})
         # Keep most recent confirmed identity per route, no retrospective
         # optimal-price selection. Both fixed Breaker variants remain paired.
-        return [r for r in result if r["known_ms"]==latest[r["route"]]]
+        returned=[r for r in result if r["known_ms"]==latest[r["route"]]]
+        for r in returned:_rd.note(r['route'],side,'detector','PROPOSAL_RETURNED')
+        return returned
     except (KeyError,IndexError,AttributeError,TypeError,ValueError,OverflowError,InvalidOperation):
-        return []
+        _rd.both(ROUTES,side,'detector','DETECTOR_INPUT_EXCEPTION');return []
+
 

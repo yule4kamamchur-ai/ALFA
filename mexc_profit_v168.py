@@ -23,6 +23,7 @@ import mexc_supertrend_v166 as st
 import mexc_entry_v1683 as entries
 import mexc_potential_v1684 as potential
 import alfa_ict_paper as ict
+import alfa_ict_reason_diag as ict_reason_diag
 import mexc_setups_v1684 as setups
 import mexc_shadow_quota_v1685 as quota
 import mexc_smc_v1686 as smc
@@ -2242,7 +2243,8 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                 if hf.active():hf_converted.add(id(a))
         seen=set();seen_clean=set()
         # New model receipts never enter legacy/Shadow or confluence pools.
-        ict_new=ict.nominate(base,series,now,smc_zones) if private_policy is None and phase2 and hf.active() else []
+        ict_new,ict_reasons=ict.nominate_observed(base,series,now,smc_zones) if private_policy is None and phase2 and hf.active() else ([],None)
+        if ict_reasons is not None:d['ict_reason_diagnostics']=ict_reasons
         if hf.active() and private_policy is None:
             d['entry_routes'].update({r:('READY' if any(x['setup']==r for x in ict_new) else 'NO_ICT_CAUSAL_GEOMETRY') for r in ict.ROUTES if ict.enabled(r)})
         htf_ctx = st.context(m15, h1, now) if confluence.enabled() or dna.enabled() or paired.enabled() else None
@@ -2731,12 +2733,14 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         summary['cat_a_entry_audit']={'version':cat_a.VERSION,'enabled':True,'min_net_rr':cfg.min_net_rr,
             'relative_opposed':cfg.enable_relative_opposed_guard,'counts':deepcopy(book.get('cat_a_counts',{}))}
         if _primary_budget_enabled():summary['cat_a_entry_audit'].update(max_net_rr=PRIMARY_MAX_NET_RR,min_gross_rr=PRIMARY_MIN_GROSS_RR)
+        if _primary_budget_enabled():summary['cat_a_entry_audit'].update(ict_reason_diag.conditional_rr_fields(PRIMARY_MIN_GROSS_RR))
     if measure_depth:summary['depth_target_freshness']=depth_target_counts
     if (state.get('health') or {}).get('microstructure_schedule')=='TWO_PHASE':
         summary['two_phase_scan']={**(state['health'].get('two_phase_scan') or {}),
             'stage1_targets':len(audit.targets),'stage1_funded_pool':len(pool),
             'stage1_ranked_pool':len(eligible),'stage2_enabled':phase2,
             'stage2':jit_cycle.phase2_report(selected) if phase2 else {'status':'NO_AUTHORIZED_FINALISTS_OR_DRAIN'}}
+        if private_policy is None:summary['two_phase_scan'].update(ict_reason_diag.target_lane_counts(audit.targets))
         if alpha_report:summary['two_phase_scan']['alpha_ranking']=alpha_report
     if native_depth_required:
         from alfa_primary_depth_gate import report as final_depth_report
@@ -2744,6 +2748,8 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         if jit_cycle is not None:summary['primary_depth_final_gate'].update(jit_cycle.report(selected))
     summary['weak_route_paper_filter']=weak_report
     summary['decision_audit']=audit.finish(diag,atr_audit_rows(pool),atr_audit_rows(audit_available),atr_audit_rows(audit_after_gate),atr_audit_rows(audit_after_pressure),selected,after_pilot=atr_audit_rows(eligible),pilot_reasons=pilot_reasons,final_rejections=final_rejections,native_active=active,unavailable_reasons=unavailable) or {'version':'ALFA_DECISION_COVERAGE_1','status':'INCOMPLETE'}
+    ict_observed={sym:d['ict_reason_diagnostics'] for sym,d in diag.items() if 'ict_reason_diagnostics' in d}
+    if ict_observed:summary['ict_reason_diagnostics']=ict_observed
     if clean_diag_requested:
         summary[clean_diag.KEY]=(clean_path.report(audit.targets,audit.target_horizons,audit_errors=audit.errors,native_raw_count=audit.counts['raw_candidates']) if clean_path is not None else None) or {'version':clean_diag.VERSION,'status':'INCOMPLETE'}
     if atr_native:

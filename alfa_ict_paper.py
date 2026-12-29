@@ -8,6 +8,7 @@ from decimal import Decimal, InvalidOperation
 import math
 import os
 import json
+import alfa_ict_reason_diag as _rd
 
 ROUTE_FLAGS={
     'ICT_BREAKER_BLOCK':'ALFA_ICT_BREAKER_ENABLED',
@@ -224,30 +225,32 @@ def _build(base,series,now,zones,proposal):
     from mexc_opportunity import rates, cost_r
     from alfa_ict_risk_targets import select_target,prior_block_range
     route=proposal['route'];s=proposal['side'];order=proposal['order_type'];tf=proposal['anchor_tf']
-    if not enabled(route) or type(s) is not int or s not in (-1,1) or order not in ('MARKET','LIMIT') or tf!='M15':return None
+    if not enabled(route) or type(s) is not int or s not in (-1,1) or order not in ('MARKET','LIMIT') or tf!='M15':return _rd.failed(route,s,'build','ROUTE_SIDE_ORDER_OR_TF')
     sym=base['symbol'];tick=float(base['tick']);bid,ask=base['bid'],base['ask'];q=ask if s==1 else bid
     e=directional_round(float(proposal['entry']),tick,s if order=='MARKET' else -s)
-    if order=='MARKET' and e!=directional_round(q,tick,s):return None
+    if order=='MARKET' and e!=directional_round(q,tick,s):return _rd.failed(route,s,'build','MARKET_NOT_DIRECT_QUOTE')
     known=proposal['known_ms'];anchor_known=proposal['anchor_known_ms']
     qt=base.get('quote_ts')
     if (base.get('quote_valid') is not True or not all(type(v) is int and v>0 for v in (known,anchor_known,qt))
-            or not anchor_known<=known<=qt<=now or now-qt>60000):return None
+            or not anchor_known<=known<=qt<=now or now-qt>60000):return _rd.failed(route,s,'build','QUOTE_OR_CAUSAL_CLOCK')
     # User-authorized model invalidation, not the generic M15 fractal path.
     anchor=float(proposal['anchor_price']);original=float(proposal['invalidation'])
     f=complete(series[FRAMES.index(tf)],TF[tf],now)
-    if not contiguous(f,TF[tf],15) or now-f[-1].ts-TF[tf]>=TF[tf]:return None
+    if not contiguous(f,TF[tf],15) or now-f[-1].ts-TF[tf]>=TF[tf]:return _rd.failed(route,s,'build','M15_HISTORY_OR_FRESHNESS')
     proposal_tags=_json_safe(proposal.get('ict_tags') or {})
     center=(proposal_tags.get('second') or {}).get('center_ms') if route=='ICT_BREAKER_BLOCK' else anchor_known-TF[tf]
     matched=[x for x in f if x.ts==center]
-    if len(matched)!=1 or (matched[0].low if s==1 else matched[0].high)!=anchor or original!=anchor:return None
+    if len(matched)!=1 or (matched[0].low if s==1 else matched[0].high)!=anchor or original!=anchor:return _rd.failed(route,s,'build','ANCHOR_SOURCE_MISMATCH')
     suffix=[x for x in f if x.ts>=center]
-    if not contiguous(suffix,TF[tf],len(suffix)):return None
+    if not contiguous(suffix,TF[tf],len(suffix)):return _rd.failed(route,s,'build','ANCHOR_SUFFIX_GAP')
     anchor_source=dict(center_ms=center,step=TF[tf],low=matched[0].low,high=matched[0].high)
     a=scale(f)
-    if not a or not math.isfinite(a):return None
+    if not a or not math.isfinite(a):return _rd.failed(route,s,'build','ATR_UNAVAILABLE')
     b=max(2*tick,.1*a)
     stop=directional_round(anchor-s*b,tick,-s);d=s*(e-stop)
-    if d<=0 or not .006<=d/e<=.03 or s*(original-stop)+tick*1e-6<b or ask-bid>.2*d:return None
+    if d<=0 or not .006<=d/e<=.03:return _rd.failed(route,s,'build','STOP_OUTSIDE_BAND')
+    if s*(original-stop)+tick*1e-6<b:return _rd.failed(route,s,'build','STOP_INSIDE_INVALIDATION_BUFFER')
+    if ask-bid>.2*d:return _rd.failed(route,s,'build','WIDE_SPREAD')
     fees=rates(sym,order)
     ident=f'{sym}:{s}:{route}:{anchor_known}:{known}:{order}:{e}'
     event=signal_event_key(sym,s,known)
@@ -263,23 +266,23 @@ def _build(base,series,now,zones,proposal):
        'valid':True,'rejection_codes':[],'structural_stop':original,'reference':q,'retest_level':e,'alpha_limit_strict':True,
        'limit_ttl_min':hf.TTL_MIN,'maker_pullback':order=='LIMIT','trail_atr_m5':scale(series[1]),
        'risk_multiplier':1.,'score':0.,'v1684_deferred_target':True}
-    if order=='LIMIT' and not hf.resting(c):return None
+    if order=='LIMIT' and not hf.resting(c):return _rd.failed(route,s,'build','LIMIT_NOT_RESTING')
     frames=frame_map(series)
     rng=prior_block_range(frames,s,proposal_tags,known,base,now) if route in BLOCK_ROUTES else None
-    if route in BLOCK_ROUTES and rng is None:return None
+    if route in BLOCK_ROUTES and rng is None:return _rd.failed(route,s,'build','PREPATTERN_RANGE_UNPROVEN')
     t=select_target(c,frames,now,zones=zones,**({'dealing_range':rng} if rng is not None else {'body_hint':proposal_tags}))
-    if not isinstance(t,dict):return None
+    if not isinstance(t,dict):return _rd.failed(route,s,'build','STRUCTURAL_TARGET_UNAVAILABLE')
     # Model source proof shape normalized by the pure selector. Preserve
     # exact observed origin and one-tick offset, reject UNKNOWN.
     proof=_json_safe(t)
     c.update(tp=proof['tp'],target_kind=proof['target_kind'])
-    if not _target_ok(proof,c,now):return None
+    if not _target_ok(proof,c,now):return _rd.failed(route,s,'build','TARGET_WITNESS_INVALID')
     # Do not leap over a nearer meaningful native barrier for PD or money.
     source=float(proof['unoffset_level'])
     nearest=native_zones(c,series,now,zones,high_freq=True,_observe=False)
-    if any(s*(directional_round(e+s*z['distance'],tick,-s)-source)<-tick*.5 for z in nearest):return None
+    if any(s*(directional_round(e+s*z['distance'],tick,-s)-source)<-tick*.5 for z in nearest):return _rd.failed(route,s,'build','NEARER_NATIVE_BARRIER')
     if rng is not None:
-        if proof['known']>known:return None
+        if proof['known']>known:return _rd.failed(route,s,'build','TARGET_AFTER_SIGNAL')
         proof['block_range']=_json_safe(rng['_block_path'])
     proof['target_authority']='ICT_NATIVE_DETECTOR_SOURCE_V1'
     rr=s*(c['tp']-e)/d
@@ -289,9 +292,10 @@ def _build(base,series,now,zones,proposal):
         signal_id=ident,signal_event_key=event,signal_known_ts=known,tp=c['tp'],target_kind=c['target_kind'],
         target=proof,evidence=proposal_tags)
     c[TAG]={'entry':proposal_tags,'target':proof}
-    if not geometry_ok(c):return None
+    if not geometry_ok(c):return _rd.failed(route,s,'build','NATIVE_GEOMETRY_RECEIPT_INVALID')
     hf._SCOPE.get().add(hf._key(c[hf.KEY]))
     annotate(c,series,now)
+    _rd.note(route,s,'build','GEOMETRY_READY')
     return c
 
 def nominate(base,series,now,zones):
@@ -302,20 +306,40 @@ def nominate(base,series,now,zones):
         try:
             from importlib import import_module
             detector=import_module(module).detect
-        except Exception:continue
+        except Exception:
+            for side in (1,-1):_rd.both(rs,side,'result','DETECTOR_IMPORT_FAILED')
+            continue
         frames=frame_map(series)
         # M15 causal pattern/anchor only. M5-only reversal research is not
         # a M15-derived retest and cannot become an active model proposal.
         if module=='alfa_ict_reversal_routes':frames={'M1':frames.get('M1',()),'M15':frames.get('M15',())}
         for side in (1,-1):
+            _rd.both(rs,side,'invoke','DETECTOR_CALLED')
             try:candidates=detector(frames,side,base,float(base['tick']),now)
-            except Exception:continue
-            if not isinstance(candidates,(tuple,list)):continue
+            except Exception:
+                _rd.both(rs,side,'result','DETECTOR_EXCEPTION');continue
+            if not isinstance(candidates,(tuple,list)):
+                _rd.both(rs,side,'result','INVALID_DETECTOR_RETURN');continue
+            for r in rs:
+                _rd.note(r,side,'result','DETECTOR_RETURNED')
             for proposal in candidates[:8]:
                 try:
                     if proposal.get('route') not in rs or proposal.get('side')!=side:continue
+                    route=proposal['route']
+                    _rd.note(route,side,'proposal','BUILD_ATTEMPT')
                     c=_build(base,series,now,zones,proposal)
                     if c is not None and c['signal_id'] not in seen:
                         seen.add(c['signal_id']);out.append(c)
-                except Exception:continue
+                        _rd.note(route,side,'result','NOMINATED')
+                    elif c is not None:_rd.note(route,side,'result','DUPLICATE_NOMINATION')
+                except Exception:
+                    _rd.note(proposal.get('route') if isinstance(proposal,dict) else None,side,'result','PROPOSAL_BUILD_EXCEPTION');continue
     return out
+
+
+def nominate_observed(base,series,now,zones):
+    """One native invocation, with an optional bounded passive observation."""
+    with _rd.observe(r for r in ROUTES if enabled(r)) as report:
+        result=nominate(base,series,now,zones)
+        return result,report
+
