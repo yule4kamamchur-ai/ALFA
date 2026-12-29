@@ -15,7 +15,8 @@ import alfa_evaluation_epoch as epoch
 import mexc_multi_scanner as scanner
 import mexc_asset_dna_v171 as dna
 import test_alfa_runtime as stock
-from test_alfa_clean_cutover_transport import CleanTransport
+import test_alfa_clean_cutover_transport as transport_fixtures
+from test_atlas_persistent_coexistence import ts
 from test_alfa_clean_structural import candidate
 from test_dna_limit_reachability import bar
 import atlas_roster
@@ -40,7 +41,7 @@ class HighFreqRuntime(unittest.TestCase):
     def cutover(self,top):
         # Actual generated native manual cutover: existing ledger and immutable
         # closure events, not a forged epoch marker or production data.
-        fx=CleanTransport(methodName='runTest');self.addCleanup(fx.doCleanups)
+        fx=transport_fixtures.CleanTransport(methodName='runTest');self.addCleanup(fx.doCleanups)
         root=top/'alfa-private'/'.alfa-state'
         before,_,positions=fx.seed(root)
         env=fx.env(top,'a'*40,positions)
@@ -59,7 +60,7 @@ class HighFreqRuntime(unittest.TestCase):
             ALFA_CLEAN_PROFILE_EXPORT_APPROVED='false',ALFA_ATLAS_NATIVE_ALLOWED='true',
             ALFA_NATIVE_DNA_AB_SOURCE_CAPTURE='false',ALFA_PRIMARY_DEPTH_LAST='true',
             ALFA_ATLAS_PERSISTENT_COEXISTENCE_ENABLED='true',ALFA_ATLAS_24H_ENTRY_ENABLED='true')
-        return root,env,now+120000
+        return root,env,max(now+120000,ts(28,12))
 
     def combined(self,root,env,now,flag,*,fallback=True):
         arm={**env,'RUNNER_TEMP':str(root.parent.parent),'HIGH_FREQ_PAPER':flag}
@@ -70,12 +71,14 @@ class HighFreqRuntime(unittest.TestCase):
         def observe(*args,**kwargs):
             seen.append(dict(clean=clean.enabled(),hf=hf.active(),probe=m15_probe()))
             return original(*args,**kwargs)
-        with patch.dict(os.environ,arm,clear=True),patch('time.time',return_value=now/1000),patch('time.time_ns',return_value=now*1000000),patch('time.monotonic',return_value=1.),patch.object(market.MarketSession,'__call__',new=collect),patch.object(market.MarketSession,'fetch_jit_scoped',side_effect=AssertionError('unexpected finalist')),patch.object(scanner,'run_cycle',new=observe):
+        with patch.dict(os.environ,arm,clear=True),patch('time.time',return_value=now/1000),patch('time.time_ns',return_value=now*1000000),patch('time.monotonic',return_value=1.),patch.object(market.MarketSession,'__call__',new=collect),patch.object(market.MarketSession,'fetch_jit_scoped',side_effect=AssertionError('unexpected finalist')),patch.object(market.MarketSession,'fetch_jit',side_effect=AssertionError('unexpected live request')),patch.object(scanner,'run_cycle',new=observe):
             state=runtime.run_one(root,**runtime._ordinary_atlas_cli(root,False),jit_deals_refresh=True,two_phase=True,depth_fallback=fallback)
         self.assertFalse(hf.active())
         self.assertEqual(state['manual_control']['mode'],'DISABLED')
         self.assertEqual(len(seen),1)
+        self.assertTrue(state['main_summary']['two_phase_scan']['stage2_enabled'])
         self.assertEqual(state['main_summary']['two_phase_scan']['stage2']['attempts'],0)
+        self.assertFalse(any('/deals/' in u or '/depth/' in u for u in calls))
         return state,seen[0],sorted(calls)
 
     def test_native_combined_protected_hf_on_off_and_planb_rollback(self):
@@ -116,6 +119,8 @@ class HighFreqRuntime(unittest.TestCase):
                     with self.assertRaises(ReachedScanner):runtime.run_one(root,**options)
                 self.assertEqual((root/'current').resolve(),saved)
                 self.assertFalse(hf.active())
+            with patch.dict(os.environ,env,clear=True),patch.object(scanner,'run_cycle',side_effect=AssertionError('bootstrap reached scanner')):
+                with self.assertRaises(ValueError):runtime.run_one(root,bootstrap=True,**combined)
             refused=({'GITHUB_RUN_ATTEMPT':'2'},{'GITHUB_REF_PROTECTED':'false'},{'ALFA_SHADOW_PREPARE':'success'},
                      {'ALFA_NATIVE_DNA_AB_SOURCE_CAPTURE':'true'},{'ALFA_OWNER_SESSION_RESET_V2_APPROVED':'true'},
                      {'ALFA_CANDIDATE_ONLY_REQUESTED':'true'},{'ALFA_CLEAN_PROFILE_CUTOVER':'{}'})
