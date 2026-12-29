@@ -73,3 +73,19 @@ class FrozenICTCalibration(unittest.TestCase):
   self.assertEqual(r.PURGE,19*3600000)
   self.assertAlmostEqual(sum(r.SPLIT_DAYS.values()),12.625)
   for (_,a,z),(_,b,_) in zip(r.SPLITS,r.SPLITS[1:]):self.assertEqual(b,z)
+
+ def test_unknown_gap_fill_and_portfolio_do_not_assume_zero(self):
+  now=1_800_000_000_000
+  c={'entry':100.,'risk':1.,'stop':99.,'tp':102.,'side':1,'entry_fee_rate':.0002,'exit_fee_rate':.0002,'entry_slip_rate':0.,'exit_slip_rate':.0001,'spread_cost_rate':.0004}
+  xs=[r.B(now+i*60000,100.2,101.,100.,100.4,1.) for i in range(1141)]
+  xs[1]=r.B(xs[1].ts,98.9,100.2,98.7,99.6,1.)
+  o=r.outcome(c,{'qty':4.5},([x.ts for x in xs],xs),([],[]),now,.10)
+  self.assertEqual(o['result'],'UNKNOWN')
+  self.assertNotIn('net',o)
+  gap=dict(o,now=now,symbol='A',side=1,known=now,risk_all=6.,notional=100.)
+  later=dict(gap,now=now+3600000,end=now+7200000,result='TP',net=10.,symbol='B')
+  selected=r.portfolio([gap,later])
+  self.assertEqual(selected,[gap])
+  stats=r.mkstats(selected)
+  self.assertEqual(stats['status'],'UNKNOWN')
+  for k in ('fills','WR','PF','EV','net','MDD'):self.assertIsNone(stats[k])

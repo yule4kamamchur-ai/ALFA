@@ -41,7 +41,9 @@ do not commit its contents, emitted candidate rows, or report outputs.
   to realized model results.
 - Strict chart LIMIT one-tick-through fill within 60 minutes. Never give
   credit to a TP in the unknown intraminute order of the fill candle.
-  SL-first when both touched; 18h timeout closing quote proxy. Portfolio
+  SL-first when both touched; 18h timeout closing quote proxy. A fill candle
+  opening beyond invalidation is UNKNOWN; uncertain modeled order never releases
+  capacity as zero P&L. Portfolio
   model applies same-symbol occupancy, 2 slots, 15 USDT risk cap and 1h
   cooldown after filled-trade terminal. No MEXC BBO, depth, JIT, native
   funding mark, liquidation receipt or proof of real execution.

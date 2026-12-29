@@ -139,6 +139,9 @@ def outcome(c,z,m,ft,now,tick):
   if (row.low<=e-tick+eps if side==1 else row.high>=e+tick-eps):
    fill=i;break
  if fill is None:return dict(result='EXPIRED',end=now+3600000)
+ # Opening beyond the invalidation makes the exact LIMIT fill/exit path
+ # unidentifiable from OHLC; never silently credit either terminal.
+ if side*(bars[fill].open-sl)<=0:return dict(result='UNKNOWN',end=bars[fill].ts+60000)
  max_end=bars[fill].ts+18*3600000
  end=bisect.bisect_left(ts,max_end)
  if end>len(bars) or not end or bars[end-1].ts+60000!=max_end:return dict(result='UNKNOWN',end=max_end)
@@ -173,7 +176,11 @@ def mkstats(rows):
  gains=sum(max(0,x) for x in pnl); losses=-sum(min(0,x) for x in pnl)
  eq=peak=mdd=0.
  for x in seq:eq+=x['net'];peak=max(peak,eq);mdd=max(mdd,peak-eq)
- return dict(orders=len(rows),fills=len(pnl),TP=sum(x['result']=='TP' for x in rows),SL=sum(x['result']=='SL' for x in rows),TIMEOUT=sum(x['result']=='TIMEOUT' for x in rows),EXPIRED=sum(x['result']=='EXPIRED' for x in rows),UNKNOWN=sum(x['result']=='UNKNOWN' for x in rows),WR=100*sum(x>0 for x in pnl)/len(pnl) if pnl else None,PF=gains/losses if losses else None,EV=sum(pnl)/len(pnl) if pnl else None,net=sum(pnl),MDD=mdd if pnl else None)
+ unknown=sum(x['result']=='UNKNOWN' for x in rows)
+ result=dict(orders=len(rows),fills=len(pnl),known_fills=len(pnl),TP=sum(x['result']=='TP' for x in rows),SL=sum(x['result']=='SL' for x in rows),TIMEOUT=sum(x['result']=='TIMEOUT' for x in rows),EXPIRED=sum(x['result']=='EXPIRED' for x in rows),UNKNOWN=sum(x['result']=='UNKNOWN' for x in rows),WR=100*sum(x>0 for x in pnl)/len(pnl) if pnl else None,PF=gains/losses if losses else None,EV=sum(pnl)/len(pnl) if pnl else None,net=sum(pnl),MDD=mdd if pnl else None,status='COMPLETE' if not unknown else 'UNKNOWN')
+ if unknown:
+  result.update(fills=None,WR=None,PF=None,EV=None,net=None,MDD=None)
+ return result
 
 def portfolio(rows):
  # Disjoint split paths; same symbol not concurrently occupied, 2 risk slots,
@@ -191,6 +198,9 @@ def portfolio(rows):
   if sum(v['risk_all'] for v in active)+r['risk_all']>15+1e-9:continue
   if sum(v['notional']/10+v['risk_all'] for v in active)+r['notional']/10+r['risk_all']>equity:continue
   active.append(r);result.append(r)
+  # Unknown fill/exit is not a zero-P&L release of a risk slot, capital or
+  # cooldown. Do not model additional orders after first admitted unknown.
+  if r['result']=='UNKNOWN':return result
  return result
 
 total=defaultdict(Counter); reasons=defaultdict(Counter); seen=defaultdict(set); candidates=[];geometry_records=[]
