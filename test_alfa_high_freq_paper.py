@@ -405,6 +405,12 @@ class OwnerScopedGateTests(unittest.TestCase):
                 self.assertFalse(p._cat_a_admit_check({},forged,self.NOW)[0])
                 self.assertFalse(p._cat_a_admit_check({'consumed_signals':{c['signal_id']:self.NOW}},c,self.NOW)[0])
             self.assertFalse(p._cat_a_admit_check({},c,self.NOW)[0])
+            # Rollback prevents a preexisting fake or stale passive tag on a
+            # new candidate; stored historical position records are untouched.
+            self.assertNotIn('cat_a_status',c)
+            c['cat_a_status']={'passive_guards':['FORGED']}
+            c['v178_context']={'htf_state':'TREND','alt_trend_v1':{'h1_side':1,'m15_side':1},'local_move_atr':1.}
+            self.assertTrue(p._cat_a_admit_check({},c,self.NOW)[0]);self.assertNotIn('cat_a_status',c)
 
     def test_upper_original_native_only_with_exact_next_receipt(self):
         import alfa_high_freq_paper as hf

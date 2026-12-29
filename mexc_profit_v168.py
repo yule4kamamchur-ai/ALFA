@@ -1648,6 +1648,8 @@ def _cat_a_admit_check(book,pick,now,diag=None):
     Applies to both MARKET and LIMIT entries on primary PAPER only.
     Never modifies Shadow books, SL/TP/BE, Profit Lock, Runner, or risk rules.
     """
+    # New-entry-only telemetry: never retain an injected or stale old tag.
+    pick.pop('cat_a_status',None)
     if independent_shadow.current_policy() is not None or not cat_a.guards_enabled():
         return True,None
     # A misconfigured activation may hold new admissions only; management continues.
@@ -1969,6 +1971,7 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
                     ok,_r=_cat_a_admit_check(trial,staged,decision_ms,diag=deepcopy({staged["symbol"]:diag.get(staged["symbol"],{})}))
                     if not ok or _primary_final_floor_reason(staged,z.get('v168_net_tp_usd')):
                         return None
+                    candidate.pop('cat_a_status',None)
                     if 'cat_a_status' in staged:candidate['cat_a_status']=deepcopy(staged['cat_a_status'])
                     return z
             # Optional ATR child. Only the baseline remains in the rank queue;
@@ -2499,6 +2502,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                             meta=dna.admission(c,z,evidence_history,now,htf_ctx,local,evidence_cache=dna_cache,
                                 btc_pressure=(state.get('btc_macro') or {}).get('pressure'),rel_alpha=base.get('relative_alpha'),
                                 btc_macro=state.get('btc_macro'),passive_probation=True);c['v167_expected']=meta
+                    c.pop('v171_quarantine_status',None)
                     if 'v171_quarantine_status' in meta:
                         c['v171_quarantine_status']=deepcopy(meta['v171_quarantine_status']);option['v171_quarantine_status']=deepcopy(meta['v171_quarantine_status'])
                     if actual is None or not meta['eligible']:
