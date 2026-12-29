@@ -479,3 +479,68 @@ class MarketBreakRetest(unittest.TestCase):
         self.assertTrue(p._valid_primary_leverage_record(active,active['sizing']))
         for k in ('v168_probes','v168_probe_history','v168_probe_unfilled'):
             self.assertEqual(book.get(k),old.get(k))
+
+    def test_next_structural_target_actual_update_ordinary_phase2(self):
+        # Whole protected native update wrapper; synthetic public wire only,
+        # fresh consistent source metadata and unchanged route/target gates.
+        import os,copy
+        from unittest.mock import patch
+        import test_alfa_atr_raw_detector_fixture as native
+        import alfa_high_freq_paper as hf
+        import alfa_primary_liquidation as liq
+        import mexc_profit_v168 as p
+        q,m,f,m15,h,now=fixture(1)
+        m15[73]=replace(m15[73],low=99.2)
+        m15[45]=replace(m15[45],high=102.6)
+        m15[55]=replace(m15[55],high=101.0)
+        def source():
+            return q,(m,f,m15,h,[]),now
+        stock_state=native.state_fixture
+        def state_fixture():
+            state,inputs,flow,book,series,now=stock_state()
+            row=state['instruments'][0]
+            row['contract_spec'].update(contractSize=1.,maxLeverage=10)
+            fields=row['liquidation_metadata']['fields']
+            fields.update(contractSize=1.,maxLeverage=10)
+            fields['riskLimitCustom'][0]['maxLeverage']=10
+            row.update(price=q['ask'],bid=q['bid'],ask=q['ask'],
+                       liquidation_mark=liq.capture_mark(dict(symbol=q['symbol'],timestamp=now,
+                            bid1=q['bid'],ask1=q['ask'],fairPrice=(q['bid']+q['ask'])/2),now))
+            inputs[q['symbol']].update(price=q['ask'])
+            state['btc_macro']={'state':'NEUTRAL','side':0,'pressure':{'level':0,'pressure_side':0}}
+            row['relative_alpha']={'available':True,'label':'NEUTRAL'}
+            return state,inputs,flow,book,series,now
+        flag='ALFA_HF_NEXT_STRUCTURAL_TP_ENABLED'
+        def run(enabled):
+            with patch.dict(os.environ,{'HIGH_FREQ_PAPER':'true','ALFA_CLEAN_ECONOMICS_V2':'true',
+                    'ALFA_CLEAN_BREAK_RETEST_DEDUP_ENABLED':'true','ALFA_CLEAN_BREAK_RETEST_NONPREF_PAPER_ENABLED':'true',flag:enabled,
+                    'ALFA_CLEAN_PATH_DIAGNOSTICS_ENABLED':'true'}),hf.cycle(True), \
+                    patch.object(native,'source_bars',side_effect=source), \
+                    patch.object(native,'state_fixture',side_effect=state_fixture):
+                return native.phase2_fixture(enabled=False)
+        off,old,old_calls=run('false')
+        on,book,calls=run('true')
+        audit=lambda r:r['decision_audit']['market_limit_funnel']['native_market_break_retest']
+        a,b=audit(off),audit(on)
+        self.assertEqual(a['raw'],b['raw'])
+        self.assertEqual(a['raw'],1)
+        self.assertEqual(a['targets'],0)
+        self.assertEqual(b['targets'],1)
+        self.assertEqual(b['outcomes'],{'ADMITTED':1})
+        self.assertEqual(b['native_selected_receipts'],{'MARKET_OPEN_CONFIRMED':1})
+        self.assertEqual(old_calls,[]);self.assertEqual(len(calls),2)
+        self.assertEqual(p.positions(old),[])
+        active,=p.positions(book)
+        self.assertEqual((active['entry'],active['initial_stop'],active['tp']),(100.25,99.17,102.6))
+        self.assertEqual(active['tp_mode'],'NEXT_STRUCTURAL_RR')
+        receipt=active['tp_next_structural_receipt']
+        self.assertEqual(receipt['chosen']['tp'],102.6)
+        self.assertEqual(receipt['skipped'][0]['tp'],101.0)
+        self.assertEqual(receipt['chosen']['source']['type'],'SWING')
+        self.assertEqual(receipt['chosen']['source']['step'],900000)
+        self.assertEqual(active['primary_target_origin'],'NATIVE_BASE')
+        self.assertGreaterEqual(active['v168_barrier_count'],1)
+        self.assertGreaterEqual(active['sizing']['v168_net_tp_usd'],10.)
+        self.assertTrue(p._valid_primary_leverage_record(active,active['sizing']))
+        for k in ('v168_probes','v168_probe_history','v168_probe_unfilled'):
+            self.assertEqual(book.get(k),old.get(k))
