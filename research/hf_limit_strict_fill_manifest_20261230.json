@@ -1,0 +1,26 @@
+[
+  {
+    "sha": "ecdf0b4ef003e718986fc257ea14339a952faaea",
+    "symbol": "LINK_USDT",
+    "placed_ts": 1798556515831,
+    "opened_ts": 1798556867246
+  },
+  {
+    "sha": "b1ebb8ebbbb8e7ccdb808dbc9b34a53b27cef33d",
+    "symbol": "NEAR_USDT",
+    "placed_ts": 1798567434532,
+    "opened_ts": 1798569720000
+  },
+  {
+    "sha": "58a7cec5c874f347e4eadbe0e7e30f1e4379eafd",
+    "symbol": "NEAR_USDT",
+    "placed_ts": 1798592273624,
+    "opened_ts": 1798592580000
+  },
+  {
+    "sha": "c154dd594e0bf84b66ef45c7950718cfff867816",
+    "symbol": "DOGE_USDT",
+    "placed_ts": 1798607035033,
+    "opened_ts": 1798607580000
+  }
+]
