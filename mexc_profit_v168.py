@@ -844,6 +844,11 @@ def _primary_final_floor_reason(c,net_tp):
 
 def _primary_funded_preview_money_ok(c,z):
     """Funded economic preview only, never an admission or a reference label."""
+    if z is not None and clean_profile.no_exception_qty_increase():
+        # New funded previews only: never accept a previously computed exception
+        # receipt as new admission. The historical position validator is unchanged.
+        reserve=z.get('portfolio_reserved_risk_usd')
+        if type(reserve) not in (int,float) or not math.isfinite(reserve) or reserve>TRADE_RISK:return False
     return bool(z is not None and z.get('primary_liquidation_proof') is not None and
         not _primary_final_floor_reason(c,z.get('v168_net_tp_usd')) and
         not _active_gross_reason(c) and
@@ -911,7 +916,7 @@ def size(c,book,cap=None,*,research=False,target10_override=None,target10_contra
                 failures[leverage]=trial.get('alpha_execution_reason');continue
             if best is None or z['contracts']<best['contracts']:
                 best=z;best_trial=trial
-    if clean and clean_profile.economics_v2() and best is None:
+    if clean and clean_profile.economics_v2() and best is None and not clean_profile.no_exception_qty_increase():
         # Strict ordinary funded sizing has failed for every leverage.
         # Only a known net floor shortfall can justify this small cost/step exception.
         for leverage in range(1,maximum+1):
@@ -981,6 +986,9 @@ def _size_at_leverage(c,book,cap=None,*,research=False,target10_override=None,ta
     clean_v2=clean and clean_profile.economics_v2()
     exception_tier=clean_v2 and clean_tier=='EXCEPTION'
     if clean_tier=='EXCEPTION' and not exception_tier:return fail('ALFA_CLEAN_EXCEPTION_SCOPE')
+    # The only present exception model retries a strict net-TP shortfall at
+    # a raised cap and necessarily buys extra contracts. Opt-in forbids it.
+    if exception_tier and clean_profile.no_exception_qty_increase():return fail('ALFA_CLEAN_EXCEPTION_QTY_INCREASE_FORBIDDEN')
     exception=None
     if clean:
         why=clean_profile.final_reason(c) or (clean_profile.gross_reason(c) if clean_v2 else None)
@@ -2858,6 +2866,9 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                 summary['clean_profile']['gross_rr_floor_low_cost']=1.70
                 summary['clean_profile']['max_native_cost_r']=.12
                 summary['clean_profile']['exception_max_all_in_usd']=clean_profile.EXCEPTION_CAP_USD
+                if clean_profile.no_exception_qty_increase():
+                    summary['clean_profile']['new_exception_qty_increase_allowed']=False
+                    summary['clean_profile']['new_trade_all_in_cap_usd']=TRADE_RISK
                 if hf.active() and os.getenv(hf_margin.FLAG)=='true':
                     summary['clean_profile']['hf_funded_collateral_policy']={'version':hf_margin.VERSION,'scope':'REGISTERED_HF_ONLY','legacy_margin_ceiling_usdt':PRIMARY_ADAPTIVE_MARGIN,'current_funded_room_usdt':max(0.,cap['deposit_usdt']-margin)}
     book['last_summary']=summary;return summary

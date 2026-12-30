@@ -208,6 +208,7 @@ jobs:
           # Rollback: set ALFA_CLEAN_PROFILE_ENABLED=false (retains existing marked lifecycle).
           # Explicit OFF-by-default isolated admission policy; no lifecycle migration.
           ALFA_CLEAN_ECONOMICS_V2: ${{ vars.ALFA_CLEAN_ECONOMICS_V2 == 'true' }}
+          ALFA_CLEAN_NO_EXCEPTION_QTY_INCREASE: ${{ vars.ALFA_CLEAN_NO_EXCEPTION_QTY_INCREASE == 'true' }}
           HIGH_FREQ_PAPER: ${{ vars.HIGH_FREQ_PAPER == 'true' }}
           ALFA_CLEAN_BREAK_RETEST_DEDUP_ENABLED: ${{ vars.ALFA_CLEAN_BREAK_RETEST_DEDUP_ENABLED == 'true' }}
           ALFA_CLEAN_BREAK_RETEST_NONPREF_PAPER_ENABLED: ${{ vars.ALFA_CLEAN_BREAK_RETEST_NONPREF_PAPER_ENABLED == 'true' }}

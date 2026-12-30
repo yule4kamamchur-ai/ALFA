@@ -12,6 +12,7 @@ SYMBOLS=frozenset(s+'_USDT' for s in ('SOL','LINK','LTC','APT','ORDI','SUI','NEA
 MAX_RISK_USD=7.50
 TARGET_RISK_USD=4.50
 ECONOMICS_V2='ALFA_CLEAN_ECONOMICS_V2'
+NO_EXCEPTION_QTY_INCREASE='ALFA_CLEAN_NO_EXCEPTION_QTY_INCREASE'
 EXCEPTION_CAP_USD=8.25
 MIN_GROSS_RR=Decimal('1.70')
 MAX_COST_R=Decimal('.12')
@@ -21,6 +22,9 @@ def economics_v2():
     if not enabled() or draining() or os.getenv(ECONOMICS_V2)!='true':return False
     from alfa_target10_shadow import current_policy
     return current_policy() is None
+
+def no_exception_qty_increase():
+    return economics_v2() and os.getenv(NO_EXCEPTION_QTY_INCREASE)=='true'
 
 def structural_scope(c):
     return economics_v2() and canonical_route(c) is not None
