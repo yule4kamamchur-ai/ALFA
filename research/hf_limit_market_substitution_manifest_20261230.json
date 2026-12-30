@@ -1,0 +1,32 @@
+[
+  {
+    "sha": "adf94cf333b4c21e0780ee18e359a4ac5c5bf038",
+    "symbol": "SOL_USDT",
+    "placed_ts": 1798545114930
+  },
+  {
+    "sha": "f207a6aa58a794becac049c5ecce22eff67a0b95",
+    "symbol": "LINK_USDT",
+    "placed_ts": 1798556515831
+  },
+  {
+    "sha": "84351868c9b198fca2bda10a28c6ae42a0012ae5",
+    "symbol": "NEAR_USDT",
+    "placed_ts": 1798567434532
+  },
+  {
+    "sha": "8b42b301467f80fdb18a184fc2731871841b164a",
+    "symbol": "NEAR_USDT",
+    "placed_ts": 1798592273624
+  },
+  {
+    "sha": "1d956dffc182490b6aa6c65b51036a738a2fb404",
+    "symbol": "AVAX_USDT",
+    "placed_ts": 1798599833119
+  },
+  {
+    "sha": "bd2a43e577ab8fab710f63205256d157b5d96c64",
+    "symbol": "DOGE_USDT",
+    "placed_ts": 1798607035033
+  }
+]
