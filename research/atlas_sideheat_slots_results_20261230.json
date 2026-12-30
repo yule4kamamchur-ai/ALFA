@@ -1,0 +1,1032 @@
+{
+  "build": "b21469280e87d771608753b3581450ed3e55ee00",
+  "window": [
+    1798544514421,
+    1798614829131
+  ],
+  "snapshot_n": 585,
+  "missing": 0,
+  "observer_errors": 0,
+  "health": {
+    "OK": 585
+  },
+  "bound_total": 998,
+  "unique_geometry": 605,
+  "bar_count": 15264,
+  "bar_conflicts": 1,
+  "raw_events_intersection": 1,
+  "groups": {
+    "V173_SIDE_HEAT_CAP": {
+      "terminal": 714,
+      "raw_signal_ids": 156,
+      "raw_event_route_ids": 292,
+      "bound_obs": 313,
+      "exact_geo": 199,
+      "event_route_n": 158,
+      "capacity": {
+        "status": {
+          "NECESSARY_ONLY": 122,
+          "UNSTABLE_BOOK": 4,
+          "IMPOSSIBLE": 32
+        },
+        "failure": {
+          "NET_TP_RISK_LOWER_BOUND": 22,
+          "MARGIN_LOWER_BOUND": 22,
+          "SYMBOL_BUSY": 2
+        },
+        "narrow_alt": 1,
+        "narrow_possible": 1,
+        "stable_count": 154,
+        "any_protected": 87,
+        "all_observed_status": {
+          "NECESSARY_ONLY": 255,
+          "UNSTABLE_BOOK": 7,
+          "IMPOSSIBLE": 51
+        },
+        "all_observed_failure": {
+          "NET_TP_RISK_LOWER_BOUND": 31,
+          "MARGIN_LOWER_BOUND": 37,
+          "SYMBOL_BUSY": 4
+        },
+        "all_observed_narrow_possible": 1
+      },
+      "models": {
+        "STATIC_12_1.5": {
+          "n": 158,
+          "ready": 111,
+          "outcomes": {
+            "TIMEOUT_240M_MARK": 95,
+            "SL": 12,
+            "LIMIT_TTL_NO_CHART_FILL": 18,
+            "TP": 4,
+            "UNKNOWN_PLACEMENT_PARTIAL_MINUTE": 2,
+            "LIMIT_MISSED_TARGET": 5,
+            "CENSORED_POST_FILL": 20,
+            "CENSORED_TTL": 2
+          },
+          "wr": 0.4954954954954955,
+          "pf": 1.1411687113687874,
+          "ev": 0.03457824655441413,
+          "netR": 3.8381853675399684,
+          "seq_mddR": 12.446531863837906
+        },
+        "STATIC_16_1.5": {
+          "n": 158,
+          "ready": 111,
+          "outcomes": {
+            "TIMEOUT_240M_MARK": 95,
+            "SL": 12,
+            "LIMIT_TTL_NO_CHART_FILL": 18,
+            "TP": 4,
+            "UNKNOWN_PLACEMENT_PARTIAL_MINUTE": 2,
+            "LIMIT_MISSED_TARGET": 5,
+            "CENSORED_POST_FILL": 20,
+            "CENSORED_TTL": 2
+          },
+          "wr": 0.4774774774774775,
+          "pf": 1.0084646684314116,
+          "ev": 0.002211339550976155,
+          "netR": 0.24545869015835323,
+          "seq_mddR": 14.932106550633481
+        },
+        "PROTECT_CENSOR_12_1.5": {
+          "n": 158,
+          "ready": 79,
+          "outcomes": {
+            "TIMEOUT_240M_MARK": 70,
+            "NATIVE_PROTECTION_UNKNOWN": 32,
+            "SL": 9,
+            "LIMIT_TTL_NO_CHART_FILL": 18,
+            "UNKNOWN_PLACEMENT_PARTIAL_MINUTE": 2,
+            "LIMIT_MISSED_TARGET": 5,
+            "CENSORED_POST_FILL": 20,
+            "CENSORED_TTL": 2
+          },
+          "wr": 0.34177215189873417,
+          "pf": 0.3628037793553963,
+          "ev": -0.18714675953805474,
+          "netR": -14.784594003506324,
+          "seq_mddR": 14.78459400350633
+        },
+        "PROTECTION_PROXY_12_1.5": {
+          "n": 158,
+          "ready": 111,
+          "outcomes": {
+            "TIMEOUT_240M_MARK": 86,
+            "SL": 9,
+            "LIMIT_TTL_NO_CHART_FILL": 18,
+            "BE_PROXY": 16,
+            "UNKNOWN_PLACEMENT_PARTIAL_MINUTE": 2,
+            "LIMIT_MISSED_TARGET": 5,
+            "CENSORED_POST_FILL": 20,
+            "CENSORED_TTL": 2
+          },
+          "wr": 0.5315315315315315,
+          "pf": 1.0410156250964455,
+          "ev": 0.008573587168287329,
+          "netR": 0.9516681756798936,
+          "seq_mddR": 10.124161477955745
+        },
+        "PROTECTION_PROXY_16_1.0": {
+          "n": 158,
+          "ready": 111,
+          "outcomes": {
+            "TIMEOUT_240M_MARK": 81,
+            "PROFIT_LOCK_PROXY": 21,
+            "SL": 9,
+            "LIMIT_TTL_NO_CHART_FILL": 18,
+            "UNKNOWN_PLACEMENT_PARTIAL_MINUTE": 2,
+            "LIMIT_MISSED_TARGET": 5,
+            "CENSORED_POST_FILL": 20,
+            "CENSORED_TTL": 2
+          },
+          "wr": 0.5225225225225225,
+          "pf": 1.1161296326971895,
+          "ev": 0.02595616412378587,
+          "netR": 2.8811342177402315,
+          "seq_mddR": 10.938206712743153
+        }
+      },
+      "splits": {
+        "regime": {
+          "FLAT": {
+            "n": 50,
+            "ready": 35,
+            "outcomes": {
+              "SL": 8,
+              "TIMEOUT_240M_MARK": 25,
+              "LIMIT_TTL_NO_CHART_FILL": 7,
+              "LIMIT_MISSED_TARGET": 4,
+              "TP": 2,
+              "CENSORED_POST_FILL": 3,
+              "CENSORED_TTL": 1
+            },
+            "wr": 0.5142857142857142,
+            "pf": 1.255981994708071,
+            "ev": 0.07814098695110691,
+            "netR": 2.734934543288742,
+            "seq_mddR": 7.332492680958698
+          },
+          "TRANSITION": {
+            "n": 95,
+            "ready": 68,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 62,
+              "SL": 4,
+              "LIMIT_TTL_NO_CHART_FILL": 10,
+              "TP": 2,
+              "UNKNOWN_PLACEMENT_PARTIAL_MINUTE": 1,
+              "LIMIT_MISSED_TARGET": 1,
+              "CENSORED_POST_FILL": 15
+            },
+            "wr": 0.5147058823529411,
+            "pf": 1.108416833051192,
+            "ev": 0.024568067004268054,
+            "netR": 1.6706285562902277,
+            "seq_mddR": 5.301304099956107
+          },
+          "TREND": {
+            "n": 13,
+            "ready": 8,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 8,
+              "LIMIT_TTL_NO_CHART_FILL": 1,
+              "UNKNOWN_PLACEMENT_PARTIAL_MINUTE": 1,
+              "CENSORED_POST_FILL": 2,
+              "CENSORED_TTL": 1
+            },
+            "wr": 0.25,
+            "pf": 0.4819610604670978,
+            "ev": -0.07092221650487518,
+            "netR": -0.5673777320390014,
+            "seq_mddR": 1.0952414746091992
+          }
+        },
+        "side": {
+          "1": {
+            "n": 53,
+            "ready": 31,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 28,
+              "LIMIT_TTL_NO_CHART_FILL": 5,
+              "SL": 1,
+              "TP": 2,
+              "LIMIT_MISSED_TARGET": 2,
+              "CENSORED_POST_FILL": 15
+            },
+            "wr": 0.22580645161290322,
+            "pf": 0.7811849433308875,
+            "ev": -0.06973737443258597,
+            "netR": -2.1618586074101653,
+            "seq_mddR": 9.72466895208147
+          },
+          "-1": {
+            "n": 105,
+            "ready": 80,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 67,
+              "SL": 11,
+              "LIMIT_TTL_NO_CHART_FILL": 13,
+              "TP": 2,
+              "UNKNOWN_PLACEMENT_PARTIAL_MINUTE": 2,
+              "LIMIT_MISSED_TARGET": 3,
+              "CENSORED_POST_FILL": 5,
+              "CENSORED_TTL": 2
+            },
+            "wr": 0.6,
+            "pf": 1.3466470870957499,
+            "ev": 0.07500054968687667,
+            "netR": 6.000043974950134,
+            "seq_mddR": 6.816302183908046
+          }
+        },
+        "sym": {
+          "APT_USDT": {
+            "n": 22,
+            "ready": 20,
+            "outcomes": {
+              "SL": 4,
+              "TP": 2,
+              "LIMIT_TTL_NO_CHART_FILL": 1,
+              "TIMEOUT_240M_MARK": 14,
+              "CENSORED_POST_FILL": 1
+            },
+            "wr": 0.3,
+            "pf": 0.836604937436014,
+            "ev": -0.06891162949933308,
+            "netR": -1.3782325899866616,
+            "seq_mddR": 4.714225509333487
+          },
+          "AVAX_USDT": {
+            "n": 13,
+            "ready": 8,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 8,
+              "LIMIT_TTL_NO_CHART_FILL": 2,
+              "CENSORED_POST_FILL": 3
+            },
+            "wr": 1,
+            "pf": null,
+            "ev": 0.6459944065009929,
+            "netR": 5.1679552520079435,
+            "seq_mddR": 0
+          },
+          "BNB_USDT": {
+            "n": 5,
+            "ready": 2,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 2,
+              "CENSORED_POST_FILL": 3
+            },
+            "wr": 1,
+            "pf": null,
+            "ev": 0.38052292011019173,
+            "netR": 0.7610458402203835,
+            "seq_mddR": 0
+          },
+          "DOGE_USDT": {
+            "n": 16,
+            "ready": 14,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 11,
+              "LIMIT_TTL_NO_CHART_FILL": 2,
+              "SL": 3
+            },
+            "wr": 0.42857142857142855,
+            "pf": 0.31453929851839624,
+            "ev": -0.2955942193586699,
+            "netR": -4.138319071021379,
+            "seq_mddR": 4.425754365139019
+          },
+          "ETH_USDT": {
+            "n": 3,
+            "ready": 1,
+            "outcomes": {
+              "TP": 1,
+              "LIMIT_TTL_NO_CHART_FILL": 1,
+              "LIMIT_MISSED_TARGET": 1
+            },
+            "wr": 1,
+            "pf": null,
+            "ev": 1.6387932998324908,
+            "netR": 1.6387932998324908,
+            "seq_mddR": 0
+          },
+          "LINK_USDT": {
+            "n": 25,
+            "ready": 17,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 16,
+              "UNKNOWN_PLACEMENT_PARTIAL_MINUTE": 1,
+              "TP": 1,
+              "LIMIT_TTL_NO_CHART_FILL": 2,
+              "CENSORED_POST_FILL": 4,
+              "CENSORED_TTL": 1
+            },
+            "wr": 0.35294117647058826,
+            "pf": 1.374325522259563,
+            "ev": 0.05558271287947127,
+            "netR": 0.9449061189510116,
+            "seq_mddR": 2.483417856719416
+          },
+          "LTC_USDT": {
+            "n": 10,
+            "ready": 1,
+            "outcomes": {
+              "LIMIT_MISSED_TARGET": 1,
+              "LIMIT_TTL_NO_CHART_FILL": 2,
+              "TIMEOUT_240M_MARK": 1,
+              "UNKNOWN_PLACEMENT_PARTIAL_MINUTE": 1,
+              "CENSORED_POST_FILL": 4,
+              "CENSORED_TTL": 1
+            },
+            "wr": 1,
+            "pf": null,
+            "ev": 0.28496923076923697,
+            "netR": 0.28496923076923697,
+            "seq_mddR": 0
+          },
+          "ORDI_USDT": {
+            "n": 10,
+            "ready": 6,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 6,
+              "LIMIT_TTL_NO_CHART_FILL": 3,
+              "LIMIT_MISSED_TARGET": 1
+            },
+            "wr": 0.5,
+            "pf": 2.366491775857763,
+            "ev": 0.22816757195631698,
+            "netR": 1.369005431737902,
+            "seq_mddR": 1.0018394957983268
+          },
+          "SOL_USDT": {
+            "n": 14,
+            "ready": 11,
+            "outcomes": {
+              "LIMIT_TTL_NO_CHART_FILL": 1,
+              "TIMEOUT_240M_MARK": 10,
+              "SL": 1,
+              "LIMIT_MISSED_TARGET": 1,
+              "CENSORED_POST_FILL": 1
+            },
+            "wr": 0.2727272727272727,
+            "pf": 0.6961361538456083,
+            "ev": -0.05905014234520682,
+            "netR": -0.649551565797275,
+            "seq_mddR": 1.1322666666666668
+          },
+          "SUI_USDT": {
+            "n": 23,
+            "ready": 19,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 19,
+              "LIMIT_MISSED_TARGET": 1,
+              "LIMIT_TTL_NO_CHART_FILL": 2,
+              "CENSORED_POST_FILL": 1
+            },
+            "wr": 0.6842105263157895,
+            "pf": 2.8576664959280005,
+            "ev": 0.17666571833866446,
+            "netR": 3.3566486484346245,
+            "seq_mddR": 0.9632163300360221
+          },
+          "XRP_USDT": {
+            "n": 17,
+            "ready": 12,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 8,
+              "SL": 4,
+              "LIMIT_TTL_NO_CHART_FILL": 2,
+              "CENSORED_POST_FILL": 3
+            },
+            "wr": 0.5,
+            "pf": 0.3291584156825836,
+            "ev": -0.2932529356340257,
+            "netR": -3.5190352276083083,
+            "seq_mddR": 4.505068048121119
+          }
+        },
+        "route": {
+          "LIQUIDITY_SWEEP": {
+            "n": 1,
+            "ready": 1,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 1
+            },
+            "wr": 1,
+            "pf": null,
+            "ev": 1.2222874999999769,
+            "netR": 1.2222874999999769,
+            "seq_mddR": 0
+          },
+          "SMC_FVG": {
+            "n": 77,
+            "ready": 59,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 55,
+              "TP": 3,
+              "UNKNOWN_PLACEMENT_PARTIAL_MINUTE": 1,
+              "LIMIT_TTL_NO_CHART_FILL": 2,
+              "SL": 1,
+              "CENSORED_POST_FILL": 15
+            },
+            "wr": 0.4915254237288136,
+            "pf": 1.509206108219997,
+            "ev": 0.08949442783208664,
+            "netR": 5.280171242093112,
+            "seq_mddR": 5.570269896472056
+          },
+          "SMC_ORDER_BLOCK": {
+            "n": 77,
+            "ready": 49,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 37,
+              "SL": 11,
+              "LIMIT_TTL_NO_CHART_FILL": 15,
+              "TP": 1,
+              "LIMIT_MISSED_TARGET": 5,
+              "UNKNOWN_PLACEMENT_PARTIAL_MINUTE": 1,
+              "CENSORED_POST_FILL": 5,
+              "CENSORED_TTL": 2
+            },
+            "wr": 0.46938775510204084,
+            "pf": 0.8045776768151632,
+            "ev": -0.06707860142431037,
+            "netR": -3.286851469791208,
+            "seq_mddR": 9.188500577397946
+          },
+          "SMC_SWEEP_MSS": {
+            "n": 3,
+            "ready": 2,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 2,
+              "LIMIT_TTL_NO_CHART_FILL": 1
+            },
+            "wr": 1,
+            "pf": null,
+            "ev": 0.31128904761904375,
+            "netR": 0.6225780952380875,
+            "seq_mddR": 0
+          }
+        },
+        "order": {
+          "LIMIT": {
+            "n": 51,
+            "ready": 20,
+            "outcomes": {
+              "LIMIT_TTL_NO_CHART_FILL": 18,
+              "TIMEOUT_240M_MARK": 15,
+              "TP": 1,
+              "UNKNOWN_PLACEMENT_PARTIAL_MINUTE": 2,
+              "LIMIT_MISSED_TARGET": 5,
+              "SL": 4,
+              "CENSORED_POST_FILL": 4,
+              "CENSORED_TTL": 2
+            },
+            "wr": 0.55,
+            "pf": 1.5407471692042605,
+            "ev": 0.16528176833303282,
+            "netR": 3.3056353666606566,
+            "seq_mddR": 3.7060867325326714
+          },
+          "MARKET": {
+            "n": 107,
+            "ready": 91,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 80,
+              "SL": 8,
+              "TP": 3,
+              "CENSORED_POST_FILL": 16
+            },
+            "wr": 0.4835164835164835,
+            "pf": 1.025268614533966,
+            "ev": 0.005852197811860568,
+            "netR": 0.5325500008793117,
+            "seq_mddR": 9.927320131305237
+          }
+        },
+        "macro": {
+          "0": {
+            "n": 80,
+            "ready": 47,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 38,
+              "LIMIT_TTL_NO_CHART_FILL": 9,
+              "SL": 7,
+              "UNKNOWN_PLACEMENT_PARTIAL_MINUTE": 1,
+              "TP": 2,
+              "LIMIT_MISSED_TARGET": 1,
+              "CENSORED_POST_FILL": 20,
+              "CENSORED_TTL": 2
+            },
+            "wr": 0.3829787234042553,
+            "pf": 0.6587279174874092,
+            "ev": -0.11505609039366634,
+            "netR": -5.4076362485023175,
+            "seq_mddR": 10.382422467681632
+          },
+          "-1": {
+            "n": 78,
+            "ready": 64,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 57,
+              "SL": 5,
+              "LIMIT_TTL_NO_CHART_FILL": 9,
+              "TP": 2,
+              "UNKNOWN_PLACEMENT_PARTIAL_MINUTE": 1,
+              "LIMIT_MISSED_TARGET": 4
+            },
+            "wr": 0.578125,
+            "pf": 1.815104430948622,
+            "ev": 0.1444659627506607,
+            "netR": 9.245821616042285,
+            "seq_mddR": 4.455370552584667
+          }
+        }
+      }
+    },
+    "V168_ACTIVE_RISK_BUSY": {
+      "terminal": 196,
+      "raw_signal_ids": 46,
+      "raw_event_route_ids": 102,
+      "bound_obs": 118,
+      "exact_geo": 74,
+      "event_route_n": 58,
+      "capacity": {
+        "status": {
+          "IMPOSSIBLE": 58
+        },
+        "failure": {
+          "NET_TP_RISK_LOWER_BOUND": 58,
+          "MARGIN_LOWER_BOUND": 30
+        },
+        "narrow_alt": 0,
+        "narrow_possible": 0,
+        "stable_count": 58,
+        "any_protected": 0,
+        "all_observed_status": {
+          "IMPOSSIBLE": 118
+        },
+        "all_observed_failure": {
+          "NET_TP_RISK_LOWER_BOUND": 118,
+          "MARGIN_LOWER_BOUND": 51
+        },
+        "all_observed_narrow_possible": 0
+      },
+      "models": {
+        "STATIC_12_1.5": {
+          "n": 58,
+          "ready": 37,
+          "outcomes": {
+            "TP": 3,
+            "LIMIT_TTL_NO_CHART_FILL": 1,
+            "SL": 8,
+            "TIMEOUT_240M_MARK": 26,
+            "LIMIT_MISSED_TARGET": 1,
+            "CENSORED_POST_FILL": 17,
+            "CENSORED_TTL": 2
+          },
+          "wr": 0.5405405405405406,
+          "pf": 1.6384206914593535,
+          "ev": 0.16418088597185285,
+          "netR": 6.074692780958555,
+          "seq_mddR": 8.824023507406595
+        },
+        "STATIC_16_1.5": {
+          "n": 58,
+          "ready": 37,
+          "outcomes": {
+            "TP": 3,
+            "LIMIT_TTL_NO_CHART_FILL": 1,
+            "SL": 8,
+            "TIMEOUT_240M_MARK": 26,
+            "LIMIT_MISSED_TARGET": 1,
+            "CENSORED_POST_FILL": 17,
+            "CENSORED_TTL": 2
+          },
+          "wr": 0.5405405405405406,
+          "pf": 1.4853822032772468,
+          "ev": 0.13208161322468265,
+          "netR": 4.887019689313258,
+          "seq_mddR": 9.098698009875463
+        },
+        "PROTECT_CENSOR_12_1.5": {
+          "n": 58,
+          "ready": 22,
+          "outcomes": {
+            "NATIVE_PROTECTION_UNKNOWN": 15,
+            "LIMIT_TTL_NO_CHART_FILL": 1,
+            "SL": 6,
+            "TIMEOUT_240M_MARK": 16,
+            "LIMIT_MISSED_TARGET": 1,
+            "CENSORED_POST_FILL": 17,
+            "CENSORED_TTL": 2
+          },
+          "wr": 0.3181818181818182,
+          "pf": 0.2699660536063753,
+          "ev": -0.24188768358093587,
+          "netR": -5.321529038780589,
+          "seq_mddR": 6.5982625317968395
+        },
+        "PROTECTION_PROXY_12_1.5": {
+          "n": 58,
+          "ready": 37,
+          "outcomes": {
+            "PROFIT_LOCK_PROXY": 3,
+            "LIMIT_TTL_NO_CHART_FILL": 1,
+            "SL": 6,
+            "TIMEOUT_240M_MARK": 27,
+            "BE_PROXY": 1,
+            "LIMIT_MISSED_TARGET": 1,
+            "CENSORED_POST_FILL": 17,
+            "CENSORED_TTL": 2
+          },
+          "wr": 0.5945945945945946,
+          "pf": 1.7245537587451634,
+          "ev": 0.14274544896970212,
+          "netR": 5.281581611878979,
+          "seq_mddR": 6.59826253179684
+        },
+        "PROTECTION_PROXY_16_1.0": {
+          "n": 58,
+          "ready": 37,
+          "outcomes": {
+            "PROFIT_LOCK_PROXY": 9,
+            "LIMIT_TTL_NO_CHART_FILL": 1,
+            "SL": 6,
+            "TIMEOUT_240M_MARK": 22,
+            "LIMIT_MISSED_TARGET": 1,
+            "CENSORED_POST_FILL": 17,
+            "CENSORED_TTL": 2
+          },
+          "wr": 0.5945945945945946,
+          "pf": 1.4088250677584673,
+          "ev": 0.0858243176883556,
+          "netR": 3.1754997544691577,
+          "seq_mddR": 6.797683375729121
+        }
+      },
+      "splits": {
+        "regime": {
+          "FLAT": {
+            "n": 33,
+            "ready": 30,
+            "outcomes": {
+              "TP": 3,
+              "SL": 6,
+              "TIMEOUT_240M_MARK": 21,
+              "LIMIT_MISSED_TARGET": 1,
+              "CENSORED_POST_FILL": 2
+            },
+            "wr": 0.5333333333333333,
+            "pf": 1.6304604813855985,
+            "ev": 0.15362929274595774,
+            "netR": 4.608878782378732,
+            "seq_mddR": 6.676878308943088
+          },
+          "TRANSITION": {
+            "n": 18,
+            "ready": 7,
+            "outcomes": {
+              "LIMIT_TTL_NO_CHART_FILL": 1,
+              "TIMEOUT_240M_MARK": 5,
+              "SL": 2,
+              "CENSORED_TTL": 1,
+              "CENSORED_POST_FILL": 9
+            },
+            "wr": 0.5714285714285714,
+            "pf": 1.664813329352182,
+            "ev": 0.20940199979711754,
+            "netR": 1.4658139985798229,
+            "seq_mddR": 2.1471451984635075
+          },
+          "TREND": {
+            "n": 7,
+            "ready": 0,
+            "outcomes": {
+              "CENSORED_POST_FILL": 6,
+              "CENSORED_TTL": 1
+            },
+            "wr": null,
+            "pf": null,
+            "ev": null,
+            "netR": null,
+            "seq_mddR": null
+          }
+        },
+        "side": {
+          "1": {
+            "n": 30,
+            "ready": 11,
+            "outcomes": {
+              "TP": 3,
+              "SL": 8,
+              "LIMIT_MISSED_TARGET": 1,
+              "CENSORED_POST_FILL": 17,
+              "CENSORED_TTL": 1
+            },
+            "wr": 0.2727272727272727,
+            "pf": 0.5807855905866693,
+            "ev": -0.33628707302789124,
+            "netR": -3.6991578033068033,
+            "seq_mddR": 8.824023507406595
+          },
+          "-1": {
+            "n": 28,
+            "ready": 26,
+            "outcomes": {
+              "LIMIT_TTL_NO_CHART_FILL": 1,
+              "TIMEOUT_240M_MARK": 26,
+              "CENSORED_TTL": 1
+            },
+            "wr": 0.6538461538461539,
+            "pf": 15.141139160517143,
+            "ev": 0.37591733016405227,
+            "netR": 9.77385058426536,
+            "seq_mddR": 0.364722789791843
+          }
+        },
+        "sym": {
+          "APT_USDT": {
+            "n": 5,
+            "ready": 2,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 2,
+              "CENSORED_POST_FILL": 3
+            },
+            "wr": 1,
+            "pf": null,
+            "ev": 0.1620662068965517,
+            "netR": 0.3241324137931034,
+            "seq_mddR": 0
+          },
+          "AVAX_USDT": {
+            "n": 9,
+            "ready": 7,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 7,
+              "CENSORED_POST_FILL": 2
+            },
+            "wr": 1,
+            "pf": null,
+            "ev": 0.7666386485544097,
+            "netR": 5.366470539880868,
+            "seq_mddR": 0
+          },
+          "BNB_USDT": {
+            "n": 7,
+            "ready": 4,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 4,
+              "CENSORED_POST_FILL": 3
+            },
+            "wr": 0.25,
+            "pf": 1.5263787764805417,
+            "ev": 0.012888791011558386,
+            "netR": 0.051555164046233545,
+            "seq_mddR": 0.09794309031785091
+          },
+          "DOGE_USDT": {
+            "n": 8,
+            "ready": 7,
+            "outcomes": {
+              "LIMIT_TTL_NO_CHART_FILL": 1,
+              "TIMEOUT_240M_MARK": 5,
+              "SL": 2
+            },
+            "wr": 0.14285714285714285,
+            "pf": 0.08812392777745047,
+            "ev": -0.35196584658147756,
+            "netR": -2.463760926070343,
+            "seq_mddR": 2.4637609260703432
+          },
+          "LINK_USDT": {
+            "n": 2,
+            "ready": 0,
+            "outcomes": {
+              "CENSORED_TTL": 2
+            },
+            "wr": null,
+            "pf": null,
+            "ev": null,
+            "netR": null,
+            "seq_mddR": null
+          },
+          "LTC_USDT": {
+            "n": 3,
+            "ready": 3,
+            "outcomes": {
+              "SL": 3
+            },
+            "wr": 0,
+            "pf": 0,
+            "ev": -1.0979747852971486,
+            "netR": -3.2939243558914457,
+            "seq_mddR": 3.2939243558914453
+          },
+          "NEAR_USDT": {
+            "n": 4,
+            "ready": 3,
+            "outcomes": {
+              "TP": 3,
+              "LIMIT_MISSED_TARGET": 1
+            },
+            "wr": 1,
+            "pf": null,
+            "ev": 1.7082885680332642,
+            "netR": 5.1248657040997925,
+            "seq_mddR": 0
+          },
+          "ORDI_USDT": {
+            "n": 6,
+            "ready": 6,
+            "outcomes": {
+              "SL": 3,
+              "TIMEOUT_240M_MARK": 3
+            },
+            "wr": 0.3333333333333333,
+            "pf": 0.18366492765649614,
+            "ev": -0.4612390441925171,
+            "netR": -2.7674342651551025,
+            "seq_mddR": 3.295797818181817
+          },
+          "SOL_USDT": {
+            "n": 4,
+            "ready": 0,
+            "outcomes": {
+              "CENSORED_POST_FILL": 4
+            },
+            "wr": null,
+            "pf": null,
+            "ev": null,
+            "netR": null,
+            "seq_mddR": null
+          },
+          "SUI_USDT": {
+            "n": 8,
+            "ready": 4,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 4,
+              "CENSORED_POST_FILL": 4
+            },
+            "wr": 1,
+            "pf": null,
+            "ev": 0.9410444949849137,
+            "netR": 3.764177979939655,
+            "seq_mddR": 0
+          },
+          "XRP_USDT": {
+            "n": 2,
+            "ready": 1,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 1,
+              "CENSORED_POST_FILL": 1
+            },
+            "wr": 0,
+            "pf": 0,
+            "ev": -0.03138947368420596,
+            "netR": -0.03138947368420596,
+            "seq_mddR": 0.03138947368420596
+          }
+        },
+        "route": {
+          "SMC_FVG": {
+            "n": 26,
+            "ready": 8,
+            "outcomes": {
+              "TIMEOUT_240M_MARK": 4,
+              "SL": 4,
+              "LIMIT_MISSED_TARGET": 1,
+              "CENSORED_POST_FILL": 17
+            },
+            "wr": 0.375,
+            "pf": 0.1268635064644933,
+            "ev": -0.4836933692805103,
+            "netR": -3.8695469542440826,
+            "seq_mddR": 4.400388355891446
+          },
+          "SMC_ORDER_BLOCK": {
+            "n": 32,
+            "ready": 29,
+            "outcomes": {
+              "TP": 3,
+              "LIMIT_TTL_NO_CHART_FILL": 1,
+              "SL": 4,
+              "TIMEOUT_240M_MARK": 22,
+              "CENSORED_TTL": 2
+            },
+            "wr": 0.5862068965517241,
+            "pf": 2.9562143863475288,
+            "ev": 0.3429048184552634,
+            "netR": 9.944239735202638,
+            "seq_mddR": 4.423635151515151
+          }
+        },
+        "order": {
+          "LIMIT": {
+            "n": 5,
+            "ready": 1,
+            "outcomes": {
+              "LIMIT_TTL_NO_CHART_FILL": 1,
+              "TIMEOUT_240M_MARK": 1,
+              "LIMIT_MISSED_TARGET": 1,
+              "CENSORED_TTL": 2
+            },
+            "wr": 1,
+            "pf": null,
+            "ev": 1.0237571428571428,
+            "netR": 1.0237571428571428,
+            "seq_mddR": 0
+          },
+          "MARKET": {
+            "n": 53,
+            "ready": 36,
+            "outcomes": {
+              "TP": 3,
+              "SL": 8,
+              "TIMEOUT_240M_MARK": 25,
+              "CENSORED_POST_FILL": 17
+            },
+            "wr": 0.5277777777777778,
+            "pf": 1.5308287906675941,
+            "ev": 0.14030376772503925,
+            "netR": 5.0509356381014126,
+            "seq_mddR": 8.824023507406595
+          }
+        },
+        "macro": {
+          "0": {
+            "n": 11,
+            "ready": 0,
+            "outcomes": {
+              "CENSORED_POST_FILL": 10,
+              "CENSORED_TTL": 1
+            },
+            "wr": null,
+            "pf": null,
+            "ev": null,
+            "netR": null,
+            "seq_mddR": null
+          },
+          "1": {
+            "n": 8,
+            "ready": 0,
+            "outcomes": {
+              "CENSORED_POST_FILL": 7,
+              "CENSORED_TTL": 1
+            },
+            "wr": null,
+            "pf": null,
+            "ev": null,
+            "netR": null,
+            "seq_mddR": null
+          },
+          "-1": {
+            "n": 39,
+            "ready": 37,
+            "outcomes": {
+              "TP": 3,
+              "LIMIT_TTL_NO_CHART_FILL": 1,
+              "SL": 8,
+              "TIMEOUT_240M_MARK": 26,
+              "LIMIT_MISSED_TARGET": 1
+            },
+            "wr": 0.5405405405405406,
+            "pf": 1.6384206914593535,
+            "ev": 0.16418088597185285,
+            "netR": 6.074692780958555,
+            "seq_mddR": 8.824023507406595
+          }
+        }
+      }
+    }
+  },
+  "actual_admitted_orders": 9,
+  "actual_fills_seen": 7,
+  "native_actual_baseline": {
+    "n": 5,
+    "realized": 9.799999999999999,
+    "WR": 0.6,
+    "PF": 1.8126036484245438,
+    "EV": 1.9599999999999997,
+    "MDD": 7.16,
+    "active": 2
+  },
+  "source_blob_shas": {
+    "mexc_profit_v168.py": "79798e457b4632af0a8c3ff12a6ed32db8768776",
+    "mexc_lifecycle.py": "67c93802ae56c057ee1c5549997753e9a5eb65d9",
+    "mexc_asset_dna_v171.py": "ab1a938ee8ee462784c1b59fcf316f4b1d2c1909",
+    "mexc_adaptive_profit_lock.py": "04dd6f97963b109553c1e84d11dd43c6a944e44a",
+    "mexc_runner_v1713.py": "33b44d42db15d145ef4085a7b41fac42bd6cbfbb",
+    ".github/workflows/alfa-paper.yml": "8e99db2d6c2fe753828662e24d8c419a7528ad02"
+  },
+  "method": {
+    "scope": "13:41:54.421 Kyiv 29 Dec → 09:13:49.131 Kyiv 30 Dec, all ordinary immutable states exact PR207 b2146928; 585 refs, no omitted diagnostics or observer errors",
+    "terminal": "Only ALLOWED target_outcomes.clean terminal counts for V173_SIDE_HEAT_CAP & V168_ACTIVE_RISK_BUSY; observations can recur, distinct signals and route-event IDs separate; exact binding one-to-one PR206 receipt, native LIMIT suffix only stripped if entry matches. Keep earliest exact geometry across all terminal reasons then first event+route+reason; only identified subset replayed; cross-reason overlap possible.",
+    "capacity": "Same slot/position identities/phases and unchanged closure history in consecutive snapshots, <240s apart; no intracycle transaction claim. Most generous adjacent actual risk/margin/notional room. Candidate min qty = $10 / gross target price distance, zero costs, perfectly divisible contracts, max leverage10. If fails lower bound it cannot qualify in this frozen book; if passes, UNKNOWN until exact contract sizing, costs, all gates, JIT/BBO, correlation, ranking and path are proven. 3 slots alternative keeps standard per-trade $7.5, aggregate $15 and other gates. Directly changing MAX_UNPROTECTED would alter TRADE_RISK=PORTFOLIO_RISK/MAX_UNPROTECTED; not proposed. Native SideHeat default steps (1,.5) then zero, counts same-side OPEN/PENDING even protected. SideHeat narrow pre-registered hypothesis TREND && local expansion && verified protected same-side both consecutive snapshots && free slots both; one necessary-only case, no proof of admission.",
+    "chart_model": "Only fully closed M1 known asof scan, duplicate conflict excludes. LIMIT strict 1 tick, 60-min TTL, early cancel at 75% target travel, partial minute ambiguous. SL-first, adverse gaps execute open, conservative uncertain fill bar. Static TP/SL plus fixed 240m mark at timeout is a sensitivity only; no native fills. 12/16bp entry-notional costs approximate roundtrip incl stress; exact hypothetical fee/funding/Depth/market price absent. PROTECT_CENSOR excludes paths at +1R before native contextual protection; biased diagnostic, not comparable full results. PROTECTION_PROXY uses closed bar +1R BE then +.4R net floor at locked trigger, no artificial TP exit, but omits native post-target adaptive retention, H1/M5 SuperTrend, actual funding, quote moves; sensitivity only, do not compare two different trigger/cost assumptions causally. seq_mddR sequence across chronological independent exits, NOT portfolio MDD.",
+    "verdict": "SideHeat HOLD: aggregate static weak edge (nearly zero under 16bp), TREND subset negative; only one narrow alternative possible without executable proof. No global relaxation. Slots NO-GO expansion based on 58/58 exact stable candidate events and 118/118 exact observation capacity failures; unbound observations and new market conditions UNKNOWN. No added qualifying slots proven; cannot estimate portfolio P&L/WR/PF/MDD for 3 slot counterfactual. Native 2-slot baseline metrics from actual post-PR207 closures; not compared to chart proxies as causal effect.",
+    "missing": "Full native counterfactual final lifecycle unavailable: rejected best-potential sizing preview not authoritative admission; no executable paired fills or final depth/trade counts, full causal H1/M5/quote/funding state. Actual new native 3-slot performance UNKNOWN. No model promoted."
+  }
+}
