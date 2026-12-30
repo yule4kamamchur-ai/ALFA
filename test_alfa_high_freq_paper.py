@@ -154,6 +154,70 @@ class HighFreqTests(unittest.TestCase):
         self.assertEqual(gate.cap_pending_expiry([bad],now+240000),1)
         self.assertEqual(bad['expires_ts'],now+900000)
 
+
+    def test_passive_hf_terminal_receipt_uses_retained_native_expiry(self):
+        """A funded HF placement survives rollback; receipt cannot invent TTL."""
+        from copy import deepcopy
+        from alfa_limit_terminal_projection import _terminal
+        from test_alfa_clean_rr_policy import CleanRRPolicy
+        import alfa_high_freq_paper as hf
+        import mexc_profit_v168 as p
+        from alfa_primary_liquidation import capture_mark
+        fx=CleanRRPolicy(methodName='runTest');fx.setUp();self.addCleanup(fx.doCleanups)
+        c=fx.candidate(gain=2.5,distance=.8);placed=fx.now
+        c.update(order_type='LIMIT',alpha_limit_strict=True,limit_ttl_min=60,
+                 stop=99.2,risk=.8,tp=102.5,tick=.01,structural_stop=99.5,
+                 signal_event_key='fixture-hf-event',bid=100.01,ask=100.02)
+        fx.fx.fx.fx.native_target(c)
+        c['liquidation_metadata']['fields']['riskLimitCustom'][0]['maxLeverage']=10
+        c.update(bid=100.01,ask=100.02)
+        c['liquidation_mark']=capture_mark(dict(symbol=c['symbol'],timestamp=placed-100,
+            bid1=c['bid'],ask1=c['ask'],fairPrice=100.02),placed-100)
+        with patch.dict(os.environ,{'HIGH_FREQ_PAPER':'true','ALFA_CLEAN_ECONOMICS_V2':'true'}),clean.cycle(True),hf.cycle(True):
+            hf.issue(c,99.3,placed-900000,.1,99.5,placed)
+            self.assertIsNone(clean.final_reason(c))
+            z=p.size(c,fx.book,primary_final=True)
+            self.assertIsNotNone(z,c.get('alpha_execution_reason'))
+            a=fx.fx.fx.fx.put(c,'PENDING_LIMIT',sizing=z)
+            a.update(placed_ts=placed,expires_ts=placed+hf.TTL_MS,clean_profile=clean.PROFILE)
+        # The prior persisted funded geometry must remain valid with current HF OFF.
+        self.assertTrue(hf.retained_limit(a))
+        a['eval_events']=[dict(step='PLACED',ts=placed,observed_at_ms=placed)]
+        def row(active,why,end,observed,ttl):
+            advance='ADVANCE_EXPIRED' if why=='LIMIT_EXPIRED' else 'ADVANCE_MISSED_TARGET'
+            return dict(symbol=active['symbol'],signal_id=active['signal_id'],
+                  signal_event_key=active['signal_event_key'],placed_ts=placed,
+                  order_type='LIMIT',source='PAPER',opened_ts=None,ts=end,
+                  reason=why,cancel_reason=why,quality='OBSERVED_M1',ttl_seconds=ttl,
+                  eval_events=active['eval_events']+[
+                      dict(step=advance,ts=end,observed_at_ms=observed),
+                      dict(step='CANCEL:'+why,ts=observed,observed_at_ms=observed)])
+        expires=placed+hf.TTL_MS;now=expires+60000
+        r=row(a,'LIMIT_EXPIRED',expires,now,3600)
+        before=deepcopy((a,r))
+        projected=_terminal(r,a,now)
+        self.assertIsNotNone(projected)
+        self.assertEqual(projected['terminal_effective_ts'],expires)
+        self.assertEqual(projected['processing_delay_ms'],60000)
+        self.assertEqual((a,r),before)
+        self.assertIsNone(_terminal(dict(r,ttl_seconds=900),a,now))
+        # A confirmed earlier miss after 15 minutes is also legitimate under the frozen TTL.
+        missed=(placed//60000+31)*60000
+        miss=row(a,'LIMIT_MISSED_TARGET',missed,missed+60000,3600)
+        self.assertEqual(_terminal(miss,a,missed+60000)['reason'],'LIMIT_MISSED_TARGET')
+        # Expiry cannot be manufactured from the receipt or a feature label.
+        bad=deepcopy(a);bad[hf.KEY]['anchor_tf']='H1'
+        self.assertFalse(hf.retained_limit(bad))
+        self.assertIsNone(_terminal(r,bad,now))
+        self.assertIsNone(_terminal(miss,bad,missed+60000))
+        missing=deepcopy(a);missing['sizing'].pop('primary_leverage_witness')
+        self.assertFalse(hf.retained_limit(missing))
+        self.assertIsNone(_terminal(r,missing,now))
+        over=deepcopy(a);over['expires_ts']=expires+60000
+        self.assertFalse(hf.retained_limit(over))
+        self.assertIsNone(_terminal(r,over,now))
+
+
 """Independent generated source to native JIT admission: no exchange I/O."""
 from copy import deepcopy
 from unittest.mock import patch
