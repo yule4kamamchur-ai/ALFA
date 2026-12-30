@@ -81,13 +81,14 @@ def ladder(a):
     sym,ev,sig,side,e,s,tp,order=ident
     entry=a.get('entry'); stop=a.get('initial_stop',a.get('stop')); target=a.get('tp'); o=a.get('order_type') or a.get('route')
     if (sym,side,e,s,tp,order)!=(a.get('symbol'),a.get('side'),entry,stop,target,o):return None
+    if not isinstance(ev,str) or not ev or ev!=a.get('signal_event_key') or not isinstance(sig,str) or not sig or sig!=(a.get('signal_id') or a.get('trade_id')):return None
     risk=abs(e-s)
     if risk<=0:return None
     chosen=rec.get('chosen'); skips=rec.get('skipped')
     if not isinstance(chosen,dict) or not isinstance(skips,list) or chosen.get('tp')!=tp:return None
     rows=skips+[chosen]; last=0; out=[]
     when=rec.get('decision_ms')
-    if not num(when):return None
+    if type(when) is not int or type(a.get('placed_ts')) is not int or not 0<when<=a['placed_ts']:return None
     for q in rows:
         p=q.get('tp');ss=q.get('source') or {};rr=side*(p-e)/risk if num(p) else -1
         if rr<=last or not num(ss.get('known')) or ss['known']>when:return None
@@ -195,6 +196,47 @@ def substitution_audit(manifest,root=None,workers=6):
         result=market_same_structure_rr(matches[0]) if len(matches)==1 else None
         rows.append({'source_sha':sha,'result':(result or {}).get('result','UNKNOWN'), 'market_gross_rr':(result or {}).get('market_gross_rr'),'limit_gross_rr':(result or {}).get('limit_gross_rr')})
     return {'n':len(rows),'counts':dict(collections.Counter(a['result'] for a in rows)),'rows':rows}
+
+def strict_limit_fill_witness(x,rec):
+    """Exact simulator evidence, never an exchange execution claim."""
+    from decimal import Decimal, InvalidOperation
+    rows=[a for a in x.get('cm_slot',{}).get('active_positions',[]) if all(a.get(k)==rec.get(k) for k in ('symbol','placed_ts','opened_ts'))]
+    if len(rows)!=1:return None
+    a=rows[0];o=a.get('opened_ts');p=a.get('placed_ts'); events=a.get('eval_events')
+    if a.get('order_type')!='LIMIT' or a.get('phase')!='OPEN' or a.get('alpha_limit_strict') is not True or a.get('side') not in (-1,1):return None
+    if type(o) is not int or type(p) is not int or not p<=o or not isinstance(events,list) or len(events)!=2:return None
+    if events[0]!=dict(step='PLACED',ts=p,observed_at_ms=p):return None
+    event=events[1];step=event.get('step')
+    if event.get('ts')!=o or type(event.get('observed_at_ms')) is not int or not o<=event['observed_at_ms']<=x['updated_ts']:return None
+    inst=[i for i in x.get('instruments',[]) if i.get('symbol')==a.get('symbol')]
+    if len(inst)!=1:return None
+    i=inst[0]
+    try:
+        e,tick=Decimal(str(a['entry'])),Decimal(str(a['tick']))
+        if not e.is_finite() or not tick.is_finite() or min(e,tick)<=0:return None
+        d=Decimal(a['side'])
+        if step=='FILL_QUOTE':
+            q=i.get('ask' if d==1 else 'bid')
+            if i.get('quote_ts')!=o or a.get('last_quote_ts')!=o or a.get('last_quote')!=q:return None
+        elif step=='FILL_BAR':
+            if o%60000 or o>x['scan_started_ts']:return None
+            b=[b for b in i.get('chart_candles_1m',[]) if b.get('t')==(o-60000)//1000]
+            if len(b)!=1:return None
+            q=b[0].get('l' if d==1 else 'h')
+        else:return None
+        q=Decimal(str(q))
+        if not q.is_finite() or q<=0:return None
+        return {'result':'STRICT_ONE_TICK_WITNESSED' if d*(e-q)>=tick else 'STRICT_ONE_TICK_NOT_WITNESSED','type':step}
+    except (KeyError,TypeError,ValueError,InvalidOperation):return None
+
+def strict_fill_audit(manifest,root=None,workers=6):
+    keys={(a.get('symbol'),a.get('placed_ts'),a.get('opened_ts')) for a in manifest}
+    if not manifest or len(keys)!=len(manifest):raise ValueError('empty or duplicate fill manifest')
+    rows=[]
+    for rec,(sha,x) in zip(manifest,concurrent.futures.ThreadPoolExecutor(max_workers=workers).map(lambda m:fetch(m,root),manifest)):
+        v=strict_limit_fill_witness(x,rec) or {'result':'UNKNOWN','type':None}
+        rows.append({'source_sha':sha,**v})
+    return {'n':len(rows),'counts':dict(collections.Counter(z['result'] for z in rows)),'rows':rows}
 
 def main(manifest,root=None,workers=12):
     if not manifest or len({v['sha'] for v in manifest})!=len(manifest):raise ValueError('empty or duplicate immutable manifest')
@@ -351,8 +393,8 @@ def main(manifest,root=None,workers=12):
 
     return out
 if __name__=='__main__':
-    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--manifest',required=True);ap.add_argument('--dir');ap.add_argument('--public-github',action='store_true');ap.add_argument('--workers',type=int,default=12);ap.add_argument('--mode',choices=('replay','substitution'),default='replay')
+    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--manifest',required=True);ap.add_argument('--dir');ap.add_argument('--public-github',action='store_true');ap.add_argument('--workers',type=int,default=12);ap.add_argument('--mode',choices=('replay','substitution','fill-witness'),default='replay')
     args=ap.parse_args()
     if not args.dir and not args.public_github:ap.error('select --dir or explicit --public-github')
     manifest=json.loads(Path(args.manifest).read_text())
-    print(json.dumps((substitution_audit if args.mode=='substitution' else main)(manifest,args.dir,args.workers),indent=2,ensure_ascii=False))
+    print(json.dumps(({'replay':main,'substitution':substitution_audit,'fill-witness':strict_fill_audit}[args.mode])(manifest,args.dir,args.workers),indent=2,ensure_ascii=False))
