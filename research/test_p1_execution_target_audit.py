@@ -59,6 +59,17 @@ class ExecutionTargetAuditTests(unittest.TestCase):
     def test_sha_validation_disallows_mutable_refs(self):
         with self.assertRaises(ValueError):a.fetch({'sha':'main'},None)
 
+    def test_same_geometry_market_quote_and_identity(self):
+        for side in (1,-1):
+            row=dict(symbol='X',side=side,entry=100.,initial_stop=100-side*1.,
+                   stop=100-side*1.,tp=100+side*2.,order_type='LIMIT',placed_ts=100)
+            c={k:row[k] for k in ('symbol','side','entry','stop','tp','order_type')}
+            c.update(ask=100.2,bid=99.8)
+            row['sizing']={'primary_leverage_witness':{'verified_ts':100,'candidate':c}}
+            result=a.market_same_structure_rr(row)
+            self.assertEqual(result['result'],'GROSS_RR_BELOW_1_70')
+            row['sizing']['primary_leverage_witness']['verified_ts']=99
+            self.assertIsNone(a.market_same_structure_rr(row))
     def test_phase_window(self):
         self.assertEqual(a.phase(1798541159999),'HF_BEFORE_PR206')
         self.assertEqual(a.phase(1798541160000),'HF_PR206_BEFORE_PR207')
