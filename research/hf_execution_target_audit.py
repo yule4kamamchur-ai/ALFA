@@ -97,6 +97,8 @@ def ladder(a):
 def proxy(geo,m1,cutoff,cost):
     """Fixed 240m chart-only first passage, no invented native fill; conservative gaps
     and ambiguous partial minute/fill bar. LIMIT uses strict tick and frozen TTL 60m.
+    This does NOT reproduce native missed-target/price-away cancellation, BE,
+    Profit Lock, Runner, exact funding, quote/depth proof or economic admission.
     """
     e,s,tp,d,t,o,tick=(geo[k] for k in ('entry','stop','tp','side','decision','order_type','tick'))
     if not all(num(v) for v in (e,s,tp,t,tick)) or tick<=0 or d*(e-s)<=0 or d*(tp-e)<=0:return ('UNKNOWN_GEOMETRY',None)
@@ -160,6 +162,40 @@ def path_excursions(a,bars,cutoff):
     if num(a.get('exit')):
         z=d*(a['exit']-e)/r;mfe=max(mfe,z);mae=max(mae,-z)
     return {'mfe_lb_r':rd(mfe),'mae_lb_r':rd(mae),'closed_m1_used':len(prices),'closed_m1_expected':len(expected),'missing':len(expected)-len(prices)}
+def market_same_structure_rr(a):
+    """Immediate MARKET price sensitivity using the exact funded LIMIT's own
+    captured side-specific quote; never change SL/TP or imagine a market fill.
+    It proves exclusion only when gross RR already falls below the floor.
+    """
+    from decimal import Decimal, InvalidOperation
+    if a.get('order_type')!='LIMIT' or a.get('side') not in (1,-1) or type(a.get('placed_ts')) is not int or a['placed_ts']<=0 or not isinstance(a.get('symbol'),str):return None
+    witness=((a.get('sizing') or {}).get('primary_leverage_witness') or {})
+    c=witness.get('candidate') or {}
+    keys=('symbol','side','entry','stop','tp','order_type')
+    if witness.get('verified_ts')!=a.get('placed_ts') or any(c.get(k)!=a.get(k) for k in keys):return None
+    if a.get('initial_stop')!=a.get('stop'):return None
+    try:
+        e,sl,tp,q=[Decimal(str(v)) for v in (a['entry'],a['initial_stop'],a['tp'],c['ask' if a['side']==1 else 'bid'])]
+        d=Decimal(a['side'])
+        if not all(v.is_finite() and v>0 for v in (e,sl,tp,q)) or d*(q-e)<=0:return None
+        if d*(e-sl)<=0 or d*(tp-e)<=0 or d*(q-sl)<=0 or d*(tp-q)<=0:return None
+        rr=d*(tp-q)/(d*(q-sl));limit_rr=d*(tp-e)/(d*(e-sl))
+        return {'market_gross_rr':str(rr),'limit_gross_rr':str(limit_rr),'result':'GROSS_RR_BELOW_1_70' if rr<Decimal('1.70') else 'OTHER_ECONOMICS_AND_NATIVE_GATES_UNKNOWN'}
+    except (KeyError,TypeError,ValueError,InvalidOperation,ZeroDivisionError):return None
+
+def substitution_audit(manifest,root=None,workers=6):
+    """Each manifest record binds one public placement SHA + symbol + placed timestamp.
+    Does not simulate MARKET; compares the frozen exact structural levels only.
+    """
+    keys={(a.get('symbol'),a.get('placed_ts')) for a in manifest}
+    if not manifest or len(keys)!=len(manifest):raise ValueError('empty or duplicate placement manifest')
+    rows=[]
+    for rec,(sha,x) in zip(manifest,concurrent.futures.ThreadPoolExecutor(max_workers=workers).map(lambda m:fetch(m,root),manifest)):
+        matches=[a for a in x.get('cm_slot',{}).get('active_positions',[]) if a.get('symbol')==rec['symbol'] and a.get('placed_ts')==rec['placed_ts']]
+        result=market_same_structure_rr(matches[0]) if len(matches)==1 else None
+        rows.append({'source_sha':sha,'result':(result or {}).get('result','UNKNOWN'), 'market_gross_rr':(result or {}).get('market_gross_rr'),'limit_gross_rr':(result or {}).get('limit_gross_rr')})
+    return {'n':len(rows),'counts':dict(collections.Counter(a['result'] for a in rows)),'rows':rows}
+
 def main(manifest,root=None,workers=12):
     if not manifest or len({v['sha'] for v in manifest})!=len(manifest):raise ValueError('empty or duplicate immutable manifest')
     stamps=set();builds=collections.Counter();phase_builds=collections.defaultdict(collections.Counter);phases=collections.defaultdict(lambda:collections.Counter());order_counts=collections.defaultdict(collections.Counter)
@@ -315,8 +351,8 @@ def main(manifest,root=None,workers=12):
 
     return out
 if __name__=='__main__':
-    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--manifest',required=True);ap.add_argument('--dir');ap.add_argument('--public-github',action='store_true');ap.add_argument('--workers',type=int,default=12)
+    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--manifest',required=True);ap.add_argument('--dir');ap.add_argument('--public-github',action='store_true');ap.add_argument('--workers',type=int,default=12);ap.add_argument('--mode',choices=('replay','substitution'),default='replay')
     args=ap.parse_args()
     if not args.dir and not args.public_github:ap.error('select --dir or explicit --public-github')
     manifest=json.loads(Path(args.manifest).read_text())
-    print(json.dumps(main(manifest,args.dir,args.workers),indent=2,ensure_ascii=False))
+    print(json.dumps((substitution_audit if args.mode=='substitution' else main)(manifest,args.dir,args.workers),indent=2,ensure_ascii=False))
