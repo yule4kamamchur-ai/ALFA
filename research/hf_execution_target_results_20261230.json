@@ -1,0 +1,569 @@
+{
+  "window": {
+    "manifest_n": 733,
+    "first": {
+      "sha": "eb2d6d7e514833c54bc2eaccd61e846e5d861015",
+      "date": "2026-12-29T06:43:53Z"
+    },
+    "last": {
+      "sha": "86b5bc7486fec24c897dd4d3ee392f7c330e419b",
+      "date": "2026-12-30T07:13:55Z"
+    },
+    "cutoff_ms": 1798614829131
+  },
+  "builds": {
+    "f0f4baa5ad21c5ae80835fdc4f15ada5b69faec2": 20,
+    "d6ec1c90c5585df8059c2c23d3507b54b8f18433": 3,
+    "6ba9530d4fa1af8b95c98c091ded2ac24395fd4a": 4,
+    "de5178b0619f4335126ddd49e7f6aac15ff81435": 38,
+    "6d1755f48575534c7f04cae936455f808c31f8f9": 1,
+    "0065dbd83e1c3fe49685e8d43566f8d5e129348d": 1,
+    "dc773e224e2c2605498a8bab053aae79e265125e": 3,
+    "2a517eb8d998421b3187483df8ef4611744a268c": 1,
+    "836408b797b47a74166e333f65ba65d1122de30f": 1,
+    "01b2e7380df8bcf274f48ef222da3f50c2d7c8cc": 19,
+    "aa6a80ff0bd610106d717733b467cab2ef26fb54": 10,
+    "fd470c28cb36bb5f411dbeb9c82913cd5a1da70c": 18,
+    "f9763e0c4f28db0da433d672540e4c58593c2d01": 28,
+    "b21469280e87d771608753b3581450ed3e55ee00": 586
+  },
+  "phase_builds": {
+    "HF_BEFORE_PR206": {
+      "f0f4baa5ad21c5ae80835fdc4f15ada5b69faec2": 20,
+      "d6ec1c90c5585df8059c2c23d3507b54b8f18433": 3,
+      "6ba9530d4fa1af8b95c98c091ded2ac24395fd4a": 4,
+      "de5178b0619f4335126ddd49e7f6aac15ff81435": 38,
+      "6d1755f48575534c7f04cae936455f808c31f8f9": 1,
+      "0065dbd83e1c3fe49685e8d43566f8d5e129348d": 1,
+      "dc773e224e2c2605498a8bab053aae79e265125e": 3,
+      "2a517eb8d998421b3187483df8ef4611744a268c": 1,
+      "836408b797b47a74166e333f65ba65d1122de30f": 1,
+      "01b2e7380df8bcf274f48ef222da3f50c2d7c8cc": 19,
+      "aa6a80ff0bd610106d717733b467cab2ef26fb54": 10,
+      "fd470c28cb36bb5f411dbeb9c82913cd5a1da70c": 18,
+      "f9763e0c4f28db0da433d672540e4c58593c2d01": 1
+    },
+    "HF_PR206_BEFORE_PR207": {
+      "f9763e0c4f28db0da433d672540e4c58593c2d01": 27,
+      "b21469280e87d771608753b3581450ed3e55ee00": 1
+    },
+    "HF_PR207": {
+      "b21469280e87d771608753b3581450ed3e55ee00": 585
+    }
+  },
+  "phases": {
+    "HF_BEFORE_PR206": {
+      "cycles": 120,
+      "raw": 2164,
+      "clean_omitted": 0,
+      "target_omitted": 0,
+      "observer_errors": 0,
+      "health_ok": 120,
+      "allowed_raw": 640,
+      "clean_target_observations": 0
+    },
+    "HF_PR206_BEFORE_PR207": {
+      "cycles": 28,
+      "raw": 535,
+      "clean_omitted": 0,
+      "target_omitted": 0,
+      "observer_errors": 0,
+      "health_ok": 28,
+      "allowed_raw": 146,
+      "clean_target_observations": 132
+    },
+    "HF_PR207": {
+      "cycles": 585,
+      "raw": 9032,
+      "clean_omitted": 0,
+      "target_omitted": 0,
+      "observer_errors": 0,
+      "health_ok": 585,
+      "allowed_raw": 2599,
+      "clean_target_observations": 2498,
+      "base_diag_omitted": 7234
+    }
+  },
+  "order_funnel": {
+    "HF_BEFORE_PR206|MARKET": {
+      "raw_observations": 1491,
+      "target_observations": 10004,
+      "raw_unknown_event_observations": 0,
+      "target_unknown_event_observations": 0,
+      "allowed_raw_observations": 293,
+      "clean_target_geometry_receipt_observations": 255,
+      "nearest_targets_omitted": 0
+    },
+    "HF_BEFORE_PR206|LIMIT": {
+      "raw_observations": 660,
+      "target_observations": 28830,
+      "raw_unknown_event_observations": 0,
+      "target_unknown_event_observations": 0,
+      "allowed_raw_observations": 347,
+      "clean_target_geometry_receipt_observations": 516,
+      "nearest_targets_omitted": 0
+    },
+    "HF_BEFORE_PR206|UNKNOWN": {
+      "raw_observations": 13,
+      "target_observations": 0,
+      "raw_unknown_event_observations": 13,
+      "target_unknown_event_observations": 0
+    },
+    "HF_PR206_BEFORE_PR207|MARKET": {
+      "raw_observations": 409,
+      "target_observations": 3214,
+      "raw_unknown_event_observations": 0,
+      "target_unknown_event_observations": 0,
+      "allowed_raw_observations": 98,
+      "nearest_targets_omitted": 0,
+      "clean_target_geometry_receipt_observations": 77
+    },
+    "HF_PR206_BEFORE_PR207|LIMIT": {
+      "raw_observations": 126,
+      "target_observations": 5016,
+      "raw_unknown_event_observations": 0,
+      "target_unknown_event_observations": 0,
+      "allowed_raw_observations": 48,
+      "clean_target_geometry_receipt_observations": 58,
+      "nearest_targets_omitted": 0
+    },
+    "HF_PR206_BEFORE_PR207|UNKNOWN": {
+      "raw_observations": 0,
+      "target_observations": 0,
+      "raw_unknown_event_observations": 0,
+      "target_unknown_event_observations": 0
+    },
+    "HF_PR207|MARKET": {
+      "raw_observations": 6298,
+      "target_observations": 45763,
+      "raw_unknown_event_observations": 0,
+      "target_unknown_event_observations": 0,
+      "allowed_raw_observations": 1479,
+      "clean_target_geometry_receipt_observations": 1128,
+      "nearest_targets_omitted": 0
+    },
+    "HF_PR207|LIMIT": {
+      "raw_observations": 2734,
+      "target_observations": 99801,
+      "raw_unknown_event_observations": 0,
+      "target_unknown_event_observations": 0,
+      "allowed_raw_observations": 1120,
+      "clean_target_geometry_receipt_observations": 1476,
+      "nearest_targets_omitted": 0
+    },
+    "HF_PR207|UNKNOWN": {
+      "raw_observations": 0,
+      "target_observations": 0,
+      "raw_unknown_event_observations": 0,
+      "target_unknown_event_observations": 0
+    }
+  },
+  "unique_counts": {
+    "HF_BEFORE_PR206|MARKET|raw_event_route": 173,
+    "HF_BEFORE_PR206|MARKET|raw_signal": 90,
+    "HF_BEFORE_PR206|MARKET|generated_event_route": 148,
+    "HF_BEFORE_PR206|LIMIT|raw_event_route": 90,
+    "HF_BEFORE_PR206|LIMIT|raw_signal": 96,
+    "HF_BEFORE_PR206|LIMIT|generated_event_route": 61,
+    "HF_PR206_BEFORE_PR207|MARKET|raw_event_route": 62,
+    "HF_PR206_BEFORE_PR207|MARKET|raw_signal": 33,
+    "HF_PR206_BEFORE_PR207|MARKET|generated_event_route": 49,
+    "HF_PR206_BEFORE_PR207|LIMIT|raw_event_route": 25,
+    "HF_PR206_BEFORE_PR207|LIMIT|raw_signal": 27,
+    "HF_PR206_BEFORE_PR207|LIMIT|generated_event_route": 19,
+    "HF_PR207|MARKET|raw_event_route": 880,
+    "HF_PR207|MARKET|raw_signal": 383,
+    "HF_PR207|MARKET|generated_event_route": 703,
+    "HF_PR207|LIMIT|raw_event_route": 324,
+    "HF_PR207|LIMIT|raw_signal": 334,
+    "HF_PR207|LIMIT|generated_event_route": 246
+  },
+  "identity_missing_raw_obs": 0,
+  "m1_rows": 878580,
+  "m1_unique": 18840,
+  "m1_conflicts": 2,
+  "exact_pairs": {
+    "raw_simultaneous_event_route_scan_n": 0,
+    "raw_unique_event_route_n": 0,
+    "exact_matched_geometry_scan_pairs": 0,
+    "same_event_route_across_scans_both_types_n": 12,
+    "exact_base_geometry_matches": 817,
+    "exact_best_geometry_matches": 995
+  },
+  "native": {
+    "MARKET": {
+      "orders": 3,
+      "fills": 3,
+      "closed": 2,
+      "statuses": {
+        "CLOSED": 2,
+        "OPEN": 1
+      },
+      "fill_rate": 1,
+      "verified_expiry_n": 0,
+      "net_usd": {
+        "n": 2,
+        "wins": 2,
+        "losses": 0,
+        "wr": 1,
+        "net": 10.96,
+        "pf": null,
+        "ev": 5.48,
+        "realized_mdd": 0
+      },
+      "net_r": {
+        "n": 2,
+        "wins": 2,
+        "losses": 0,
+        "wr": 1,
+        "net": 1.7328,
+        "pf": null,
+        "ev": 0.8664,
+        "realized_mdd": 0
+      },
+      "median_place_to_fill_ms": 0,
+      "median_signal_known_to_fill_ms": 227166,
+      "median_admitted_quote_distance_pct": 0,
+      "median_peak_r_closed": 1.88695,
+      "median_mae_lb_r_closed": 0.7143018,
+      "median_cost_r_closed": 0.072,
+      "median_funding_r_closed": -0.00085
+    },
+    "LIMIT": {
+      "orders": 6,
+      "fills": 4,
+      "closed": 3,
+      "statuses": {
+        "DISAPPEARED_UNKNOWN": 1,
+        "CLOSED": 3,
+        "TERMINAL_UNFILLED": 1,
+        "OPEN": 1
+      },
+      "fill_rate": 0.66666667,
+      "verified_expiry_n": 0,
+      "net_usd": {
+        "n": 3,
+        "wins": 1,
+        "losses": 2,
+        "wr": 0.33333333,
+        "net": -1.16,
+        "pf": 0.90381426,
+        "ev": -0.38666667,
+        "realized_mdd": 7.16
+      },
+      "net_r": {
+        "n": 3,
+        "wins": 1,
+        "losses": 2,
+        "wr": 0.33333333,
+        "net": -0.2045,
+        "pf": 0.90839455,
+        "ev": -0.06816667,
+        "realized_mdd": 1.1771
+      },
+      "median_place_to_fill_ms": 448191,
+      "median_signal_known_to_fill_ms": 503623,
+      "median_admitted_quote_distance_pct": 0.49377209,
+      "median_peak_r_closed": 0.8043,
+      "median_mae_lb_r_closed": 1,
+      "median_cost_r_closed": 0.0619,
+      "median_funding_r_closed": 0.0036
+    },
+    "ALL": {
+      "n": 5,
+      "wins": 3,
+      "losses": 2,
+      "wr": 0.6,
+      "net": 9.8,
+      "pf": 1.81260365,
+      "ev": 1.96,
+      "realized_mdd": 7.16
+    }
+  },
+  "missing_closed_placement_keys": 0,
+  "target_summary": {
+    "all_ladder_n": 9,
+    "chosen_rank_distribution": {
+      "4": 1,
+      "6": 1,
+      "7": 1,
+      "8": 1,
+      "9": 2,
+      "10": 2,
+      "11": 1
+    },
+    "first_target_below_1_70_n": 9,
+    "closed_n": 5,
+    "closed_first3_peak_hits": [
+      3,
+      3,
+      3
+    ],
+    "closed_chosen_hits": 2,
+    "filled_chosen_hits_so_far": 2,
+    "open_censored": 2,
+    "chosen_source_counts": {
+      "SWING|14400000": 3,
+      "OPPOSING_ZONE|3600000": 1,
+      "SWING|300000": 1,
+      "OPPOSING_ZONE|14400000": 2,
+      "OPPOSING_ZONE|300000": 1,
+      "SWING|900000": 1
+    },
+    "closed_exit_reasons": {
+      "STOP": 2,
+      "PROFIT_LOCK_STOP": 2,
+      "BE_STOP": 1
+    },
+    "median_peak_over_planned_gross_tp_closed": 0.73638897,
+    "native_initial_tp_known_minutes": [
+      340,
+      147.2139
+    ],
+    "closed_m1_expected": 1677,
+    "closed_m1_missing": 1
+  },
+  "research_status": "GO_RESEARCH_ONLY_HOLD_STRATEGY",
+  "baseline": "b21469280e87d771608753b3581450ed3e55ee00",
+  "boundary_flag_witnesses": [
+    {
+      "sha": "d740244d43d978eecb1c398e965addd39c513a25",
+      "kyiv": "29.12.2026 12:43",
+      "build": "f9763e0c4f28db0da433d672540e4c58593c2d01",
+      "workflow_run": "52503520405",
+      "flags": [
+        "ALFA_HF_NEXT_STRUCTURAL_TP_ENABLED: false"
+      ]
+    },
+    {
+      "sha": "35f2b440876fe1e1715beba7b2a774d87b609402",
+      "kyiv": "29.12.2026 12:46",
+      "build": "f9763e0c4f28db0da433d672540e4c58593c2d01",
+      "workflow_run": "52503926733",
+      "flags": [
+        "ALFA_HF_NEXT_STRUCTURAL_TP_ENABLED: true"
+      ]
+    },
+    {
+      "sha": "9c7ea0191acc5f184e02103b4d1b618b9341f2f3",
+      "kyiv": "29.12.2026 13:39",
+      "build": "b21469280e87d771608753b3581450ed3e55ee00",
+      "workflow_run": "52512635467",
+      "flags": [
+        "ALFA_HF_NEXT_STRUCTURAL_TP_ENABLED: true",
+        "ALFA_HF_RELAX_V168_TARGET_R_RANGE: false",
+        "ALFA_HF_ALLOW_V171_QUARANTINE: false",
+        "ALFA_HF_ALLOW_CAT_A_NEUTRAL: false"
+      ]
+    },
+    {
+      "sha": "1dbbc44faf766fc7f7fa4c74295f0d52abc79ed0",
+      "kyiv": "29.12.2026 13:41",
+      "build": "b21469280e87d771608753b3581450ed3e55ee00",
+      "workflow_run": "52512966028",
+      "flags": [
+        "ALFA_HF_NEXT_STRUCTURAL_TP_ENABLED: true",
+        "ALFA_HF_RELAX_V168_TARGET_R_RANGE: true",
+        "ALFA_HF_ALLOW_V171_QUARANTINE: true",
+        "ALFA_HF_ALLOW_CAT_A_NEUTRAL: true"
+      ]
+    }
+  ],
+  "actual_execution_extra": {
+    "scope": "PAPER ledger only; no actual exchange fills",
+    "by_closed_route": {
+      "LIMIT|SMC_ORDER_BLOCK": {
+        "n": 1,
+        "net_usd": -7.16
+      },
+      "LIMIT|SMC_FVG": {
+        "n": 2,
+        "net_usd": 6
+      },
+      "MARKET|SMC_FVG": {
+        "n": 1,
+        "net_usd": 0.52
+      },
+      "MARKET|SMC_ORDER_BLOCK": {
+        "n": 1,
+        "net_usd": 10.44
+      }
+    },
+    "median_closed_planned_net_rr": 1.4855707983789213,
+    "median_closed_realized_net_r": 0.0894,
+    "net_r_closed": 1.5282999999999998,
+    "ev_r_closed": 0.30565999999999993,
+    "admission_cost_rate_summary": {
+      "MARKET": {
+        "admission_n": 3,
+        "median_roundtrip_fee_bps": 4,
+        "median_roundtrip_slip_bps": 2,
+        "median_spread_cost_bps": 5.266784899923741,
+        "source": "native sizing witness planned rates; not independently realized venue costs"
+      },
+      "LIMIT": {
+        "admission_n": 6,
+        "median_roundtrip_fee_bps": 4,
+        "median_roundtrip_slip_bps": 1,
+        "median_spread_cost_bps": 4.991445647355889,
+        "source": "native sizing witness planned rates; not independently realized venue costs"
+      }
+    },
+    "ttl": {
+      "LIMIT_n": 6,
+      "filled_n": 4,
+      "unfilled_n": 2,
+      "expired_confirmed_n": 0,
+      "admin_price_moved_away_n": 1,
+      "terminal_unknown_n": 1,
+      "expiry_rate_lower": 0,
+      "expiry_rate_upper_if_unknown_was_expiry": 0.16666666666666666
+    },
+    "risk": {
+      "planned_standard_n": 8,
+      "exception_over_standard_n": 1,
+      "hard_cap_exceeded_n": 0,
+      "exception_scope": "Existing native documented cost/quantity step exception; owner interpretation of qty increase under review; no claim of compliance"
+    }
+  },
+  "market_same_frozen_structure_substitution": {
+    "n": 6,
+    "counts": {
+      "GROSS_RR_BELOW_1_70": 6
+    },
+    "rows": [
+      {
+        "source_sha": "adf94cf333b4c21e0780ee18e359a4ac5c5bf038",
+        "result": "GROSS_RR_BELOW_1_70",
+        "market_gross_rr": "1.412844036697247706422018349",
+        "limit_gross_rr": "1.988636363636363636363636364"
+      },
+      {
+        "source_sha": "f207a6aa58a794becac049c5ecce22eff67a0b95",
+        "result": "GROSS_RR_BELOW_1_70",
+        "market_gross_rr": "1.097087378640776699029126214",
+        "limit_gross_rr": "1.842105263157894736842105263"
+      },
+      {
+        "source_sha": "84351868c9b198fca2bda10a28c6ae42a0012ae5",
+        "result": "GROSS_RR_BELOW_1_70",
+        "market_gross_rr": "1.169491525423728813559322034",
+        "limit_gross_rr": "2.047619047619047619047619048"
+      },
+      {
+        "source_sha": "8b42b301467f80fdb18a184fc2731871841b164a",
+        "result": "GROSS_RR_BELOW_1_70",
+        "market_gross_rr": "1.467741935483870967741935484",
+        "limit_gross_rr": "2.326086956521739130434782609"
+      },
+      {
+        "source_sha": "1d956dffc182490b6aa6c65b51036a738a2fb404",
+        "result": "GROSS_RR_BELOW_1_70",
+        "market_gross_rr": "1.46875",
+        "limit_gross_rr": "2.098039215686274509803921569"
+      },
+      {
+        "source_sha": "bd2a43e577ab8fab710f63205256d157b5d96c64",
+        "result": "GROSS_RR_BELOW_1_70",
+        "market_gross_rr": "1.123893805309734513274336283",
+        "limit_gross_rr": "1.857142857142857142857142857"
+      }
+    ],
+    "meaning": "Immediate MARKET at exact persisted side-specific admission quote, unchanged structural SL/TP; no native MARKET candidate or fill. All six fail gross floor before costs; lost profitable or avoided loss counts UNKNOWN."
+  },
+  "strict_limit_simulator_fill_witness": {
+    "n": 4,
+    "counts": {
+      "STRICT_ONE_TICK_WITNESSED": 4
+    },
+    "rows": [
+      {
+        "source_sha": "ecdf0b4ef003e718986fc257ea14339a952faaea",
+        "result": "STRICT_ONE_TICK_WITNESSED",
+        "type": "FILL_QUOTE"
+      },
+      {
+        "source_sha": "b1ebb8ebbbb8e7ccdb808dbc9b34a53b27cef33d",
+        "result": "STRICT_ONE_TICK_WITNESSED",
+        "type": "FILL_BAR"
+      },
+      {
+        "source_sha": "58a7cec5c874f347e4eadbe0e7e30f1e4379eafd",
+        "result": "STRICT_ONE_TICK_WITNESSED",
+        "type": "FILL_BAR"
+      },
+      {
+        "source_sha": "c154dd594e0bf84b66ef45c7950718cfff867816",
+        "result": "STRICT_ONE_TICK_WITNESSED",
+        "type": "FILL_BAR"
+      }
+    ]
+  },
+  "ladder_identity_validation": [
+    {
+      "source_sha": "39ab5719d4b3626b48107834bd3ba798c98ba744",
+      "rank": 9,
+      "expected": 9,
+      "pass_": true
+    },
+    {
+      "source_sha": "adf94cf333b4c21e0780ee18e359a4ac5c5bf038",
+      "rank": 11,
+      "expected": 11,
+      "pass_": true
+    },
+    {
+      "source_sha": "f207a6aa58a794becac049c5ecce22eff67a0b95",
+      "rank": 9,
+      "expected": 9,
+      "pass_": true
+    },
+    {
+      "source_sha": "84351868c9b198fca2bda10a28c6ae42a0012ae5",
+      "rank": 7,
+      "expected": 7,
+      "pass_": true
+    },
+    {
+      "source_sha": "8b42b301467f80fdb18a184fc2731871841b164a",
+      "rank": 4,
+      "expected": 4,
+      "pass_": true
+    },
+    {
+      "source_sha": "1d956dffc182490b6aa6c65b51036a738a2fb404",
+      "rank": 6,
+      "expected": 6,
+      "pass_": true
+    },
+    {
+      "source_sha": "ad725ee522a217c872e7297ec88eec361e2e5bab",
+      "rank": 10,
+      "expected": 10,
+      "pass_": true
+    },
+    {
+      "source_sha": "bd2a43e577ab8fab710f63205256d157b5d96c64",
+      "rank": 8,
+      "expected": 8,
+      "pass_": true
+    },
+    {
+      "source_sha": "c420786589b7494c71a1ffb4a10dbf3f28b1a23a",
+      "rank": 10,
+      "expected": 10,
+      "pass_": true
+    }
+  ],
+  "method": {
+    "source": "Two full read-only runs over all 733 public immutable runtime state refs; final v2 re-run independently fixes exact close-minute exclusion. Final v4 additions verified on all nine actual placements (9/9 same rank) and four strict fill refs; unchanged aggregate method.",
+    "phase_scope": "First verified flag windows (prior same-code flags OFF) 08:43-12:46, 12:46-13:41, 13:41-09:13. Build changes/market regime prevent causal comparison between nonconcurrent periods.",
+    "dedup": "Native order identity (symbol, placed_ts, exact signal/trade ID and entry/side on later states). Raw funnel counts are observations, event-route IDs dedup by phase/order. Same-cycle exact paired candidates require unique raw hash/event hash/route/side/order/RR/terminal outcome, exact same decision time.",
+    "matching_limits": "12 same event-route/side both order types across scans (time/price confounding), 0 simultaneous clean target geometry receipts of both types and 0 exact pair. Base context omitted 7234 observations; no causal MARKET preference or counterfactual P&L from mismatched candidates. Fixed same-structure quote substitution is separate necessary exclusion only.",
+    "chart_sensitivity": "No exact paired cases therefore no model returns emitted. Any chart proxy is fixed 240m first passage, 60m strict one-tick TTL, adverse gaps and SL-first, 12/16bps, partial ambiguity/missing censor, NOT actual native early missed-target/price-away, BE/PL/Runner, funding, JIT or economic proof.",
+    "excursions": "Closed M1 known by scan, conflicting duplicates excluded, no forward fill. Native MFE peak separate; chart MFE/MAE lower bound strict interior bars excluding opening and terminal minute (when close timestamp is candle end also exclude candle ending there), include exact actual ledger exit. One missing conflict; no false full coverage.",
+    "targets": "Ordinal distinct price in exact native skipped+chosen receipt after HF micro/structural filter. All skipped nearer candidates remain real barriers and gross<1.70; chosen rank4-11, native peak/runner reached evidence, not execution. No valid nearest target trade with unchanged RR; actual expectancy uplift from PR206 alone UNKNOWN. Open censored, no profit/loss assigned.",
+    "projection": "Separate draft PR212 repairs passive HF terminal receipt TTL validation for future exact retained witnesses, not native expiry, no retrospective SOL reclassification.",
+    "verdict": "HOLD MARKET/LIMIT preference and NEXT_STRUCTURAL_RR changes: actual small cohort, no causal comparability, two chosen targets reached; no new restrictions or relaxations. GO to owner review for passive telemetry correctness only."
+  }
+}
