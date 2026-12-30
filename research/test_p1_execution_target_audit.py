@@ -16,17 +16,20 @@ class ExecutionTargetAuditTests(unittest.TestCase):
         self.assertIsNone(a.clean_match([r],dict(b,tp=102.1)))
         self.assertIsNone(a.clean_match([dict(r,target_outcomes={'baseline':{'COST':1}})],b))
     def test_ladder_order_and_timestamp(self):
-        b=dict(symbol='X_USDT',side=1,entry=100,initial_stop=99,tp=102,order_type='LIMIT')
+        b=dict(symbol='X_USDT',side=1,entry=100,initial_stop=99,tp=102,order_type='LIMIT',signal_event_key='event',signal_id='signal',placed_ts=200)
         q=lambda t,rr:dict(tp=t,gross_rr=str(rr),target_kind='V1684_CONFIRMED_ZONE',source=dict(type='SWING',known=100,step=300000))
         r=dict(identity=['X_USDT','event','signal',1,100,99,102,'LIMIT'],decision_ms=200,skipped=[q(100.5,.5),q(101,1),q(101.5,1.5)],chosen=q(102,2))
         b['tp_next_structural_receipt']=r
         self.assertEqual(len(a.ladder(b)),4)
-        for change in ['future','dup','identity']:
+        for change in ['future','dup','identity','future_decision','event_identity','signal_identity']:
             c=deepcopy(b)
             z=c['tp_next_structural_receipt']
             if change=='future':z['chosen']['source']['known']=201
             if change=='dup':z['skipped'][1]=z['skipped'][0]
             if change=='identity':z['identity'][4]=99.5
+            if change=='future_decision':z['decision_ms']=201
+            if change=='event_identity':z['identity'][1]='wrong'
+            if change=='signal_identity':z['identity'][2]='wrong'
             self.assertIsNone(a.ladder(c))
     def test_strict_tick_near_touch_no_fill(self):
         g=dict(symbol='X',side=1,entry=100,stop=99,tp=102,order_type='LIMIT',decision=60000,tick=.1)
@@ -70,6 +73,25 @@ class ExecutionTargetAuditTests(unittest.TestCase):
             self.assertEqual(result['result'],'GROSS_RR_BELOW_1_70')
             row['sizing']['primary_leverage_witness']['verified_ts']=99
             self.assertIsNone(a.market_same_structure_rr(row))
+    def test_strict_fill_witness_quote_and_bar(self):
+        r=dict(symbol='X',placed_ts=60000,opened_ts=120000)
+        v=dict(**r,order_type='LIMIT',phase='OPEN',alpha_limit_strict=True,side=1,entry=100.,tick=.1)
+        def ev(step):return [dict(step='PLACED',ts=60000,observed_at_ms=60000),dict(step=step,ts=120000,observed_at_ms=130000)]
+        v.update(eval_events=ev('FILL_QUOTE'),last_quote=99.9,last_quote_ts=120000)
+        i=dict(symbol='X',ask=99.9,bid=99.8,quote_ts=120000,chart_candles_1m=[])
+        x=dict(cm_slot={'active_positions':[v]},instruments=[i],scan_started_ts=130000,updated_ts=130000)
+        self.assertEqual(a.strict_limit_fill_witness(x,r)['result'],'STRICT_ONE_TICK_WITNESSED')
+        i['quote_ts']=120001
+        self.assertIsNone(a.strict_limit_fill_witness(x,r))
+        v['eval_events']=ev('FILL_BAR');i['chart_candles_1m']=[dict(t=60,l=99.9,h=100.3)]
+        self.assertEqual(a.strict_limit_fill_witness(x,r)['result'],'STRICT_ONE_TICK_WITNESSED')
+        i['chart_candles_1m'][0]['l']=100
+        self.assertEqual(a.strict_limit_fill_witness(x,r)['result'],'STRICT_ONE_TICK_NOT_WITNESSED')
+        v['side']=-1;i['chart_candles_1m'][0]['h']=100.1
+        self.assertEqual(a.strict_limit_fill_witness(x,r)['result'],'STRICT_ONE_TICK_WITNESSED')
+        x['scan_started_ts']=119999
+        self.assertIsNone(a.strict_limit_fill_witness(x,r))
+
     def test_phase_window(self):
         self.assertEqual(a.phase(1798541159999),'HF_BEFORE_PR206')
         self.assertEqual(a.phase(1798541160000),'HF_PR206_BEFORE_PR207')
