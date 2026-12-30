@@ -57,7 +57,12 @@ def publish(sc,state,memory):
     day=sc._kyiv_day(now)
     all_hist=[]
     for k,g in GROUPS:
-        ah=[a for a in active if groups.get(a['symbol'])==g]
+        # Pending observer cache is bounded private state, not a public receipt.
+        from alfa_entry_context import PENDING_KEY, copy_receipts
+        receipt_keys=(PENDING_KEY,'placement_context','entry_context')
+        ah=[({**{k:v for k,v in a.items() if k not in receipt_keys},**copy_receipts(a)}
+             if any(k in a for k in receipt_keys) else a)
+            for a in active if groups.get(a['symbol'])==g]
         ah.sort(key=lambda a:(a.get('placed_ts') or a.get('opened_ts') or 0),reverse=True)
         hh=sorted(({**h,'slot':g} for h in hist if groups.get(h['symbol'])==g),key=lambda h:h['closed_ts'])
         all_hist.extend(hh);today=[h for h in hh if sc._kyiv_day(h['closed_ts'])==day]
@@ -80,6 +85,7 @@ def publish(sc,state,memory):
     state['portfolio']={**cap,'allocation_mode':state['main_policy'].get('allocation_mode'),'collateral_slots':state['main_policy'].get('collateral_slots'),'risk_policy':'V168_TWO_RISK_SLOTS','allocation':'TWO_UNPROTECTED_ASSETS','used_risk_usd':summary.get('reserved_usdt') if valid else None,'used_notional_usd':summary.get('reserved_notional_usdt') if valid else None,'margin_used_usdt':summary.get('margin_used_usdt') if valid else None,'open_count':len(active),'free_slots':summary.get('free_slots',0) if valid else 0,'protected_count':summary.get('protected_count',0) if valid else 0,'unprotected_count':summary.get('unprotected_count',len(active)) if valid else len(active),'free_margin_usdt':summary.get('free_margin_usdt') if valid else None,'status':('OVER_CAP' if summary.get('over_cap') else 'OK') if valid else 'ERROR'}
     for row in state['instruments']:
         sym=row['symbol']; a=by_sym.get(sym); d=diag.get(sym,{})
+        for key in ('placement_context','entry_context'):row.pop(key,None)
         # Strip old trade/idea fields and never expose a legacy READY or position.
         row.update(main_profile=PROFILE,status='WATCH',status_ua='СПОСТЕРІГАЄМО',side=0,side_ua='—',setup=None,setup_ua=None,family=None,entry=None,stop=None,tp=None,rr=None,sizing=None,order_type=None,phase=None,signal_id=None,signal_event_key=None,opened_ts=None,stop_effective_ts=None,be_trigger=None,be_armed=False,tp1=None,tp1_enabled=False,tp1_hit=False,stale_tightened=False,action_alert=None,time_stop_countdown_min=None,research_variant=None,geometry_reason=None,min_rr=None,cluster_locked=False,rejection_codes=[],candidate_count=d.get('candidates',0),reason_ua='Очікуємо структурну можливість',score=0)
         for f in ('profit_lock_trigger_price','profit_lock_peak_r','profit_lock_trigger_r','grandfathered_5_7'):row.pop(f,None)
@@ -108,6 +114,7 @@ def publish(sc,state,memory):
         if a:
             fields=('phase','side','side_ua','setup','setup_ua','family','entry','stop','initial_stop','tp','rr','risk','peak_r','sizing','order_type','score','signal_id','signal_event_key','opened_ts','opened_kyiv','stop_effective_ts','be_trigger','be_armed','tp1','tp1_enabled','tp1_hit','action_alert','stale_tightened','time_stop_countdown_min','geometry_policy','target_kind','trail_reason','model_schema','trigger_tf','trigger_offset','v167_route','v167_expected','v168_tp_band','v1686_zone','v1686_target_zone','alpha_profile','funding_regime','funding_pct','risk_multiplier','v171_runner','v171_asset_class','v171_entry','v171_locked','v1713_runner_state','v1712_post_target_policy','v1713_release_status','v1713_policy','v1715_decision','v1715_policy')
             row.update({k:a[k] for k in fields if k in a})
+            row.update(copy_receipts(a))
             row.update(status='IN_TRADE',status_ua='ЛІМІТКА ОЧІКУЄ' if a.get('phase')=='PENDING_LIMIT' else 'В УГОДІ',reason_ua='V168_PROFIT_5_7 · '+str(a.get('v167_route',''))+(' · PAPER: структурний вхід, прогноз невалідований' if (a.get('v167_expected') or {}).get('structural_pilot') else ''),lifecycle_quality=a.get('quality'))
             row['v168_locked_profit_usd']=locked_profit(a,now) if valid else None
             z=a.get('sizing') or {};row['grandfathered_5_7']=float(z.get('deposit_usdt',0))>position_margin_limit()+1e-8 or not compatible_reservation(a)
