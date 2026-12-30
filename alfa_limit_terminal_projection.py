@@ -137,15 +137,17 @@ def _terminal(row, active, now):
     if advance:
         if events[1]['ts']!=ts or events[1]['observed_at_ms']!=now:
             return None
-        # Ordinary guarded runtime clears inherited BZU_* overrides before
-        # the native v176 cap (default maximum 15 minutes). The only supported
-        # ordinary shortening is that exact documented frozen-placement cap.
-        # The quiet cutoff must already be evidenced by the prior placement;
-        # a newly supplied unsupported shortening stays UNKNOWN.
+        # Mirror the native v176 pending-expiry policy: a retained, funded HF
+        # LIMIT has a verified persisted 60-minute placement witness. Do not
+        # manufacture this exemption from a profile tag, an environment flag,
+        # or the receipt itself; reuse the native validator on the prior row.
+        # All other placements retain the ordinary 15-minute cap. Quiet cutoff
+        # and terminal chronology still require the exact preceding record.
         expiry=active.get('expires_ts')
         if not _stamp(expiry) or expiry<placed:
             return None
-        effective=min(expiry,placed+900000)
+        import alfa_high_freq_paper as hf
+        effective=expiry if hf.retained_limit(active) else min(expiry,placed+900000)
         quiet=active.get('alfa_night_expiry_ts')
         if reason=='LIMIT_QUIET_HOURS':
             if quiet!=expiry or ts!=expiry or expiry>effective:
