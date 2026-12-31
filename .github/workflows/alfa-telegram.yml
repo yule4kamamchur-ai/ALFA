@@ -1,0 +1,89 @@
+name: ALFA PAPER Telegram notifications
+on:
+  workflow_run:
+    workflows: ['ALFA PAPER market cycle']
+    types: [completed]
+  workflow_dispatch:
+permissions: {}
+# Per-source-run isolation prevents cancellation of another distinct cycle.
+# Durable CAS claims, not workflow concurrency, deduplicate across cycles.
+concurrency:
+  group: alfa-telegram-notification-${{ github.event.workflow_run.id || github.run_id }}
+  cancel-in-progress: false
+jobs:
+  notify:
+    if: >-
+      github.repository == 'yule4kamamchur-ai/ALFA' &&
+      github.repository_id == '1503999681' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event.repository.private == false && github.run_attempt == 1 &&
+      (vars.ALFA_TELEGRAM_ALERTS_ENABLED == '' || vars.ALFA_TELEGRAM_ALERTS_ENABLED == 'true') &&
+      ((github.event_name == 'workflow_run' &&
+        github.event.action == 'completed' &&
+        github.event.workflow_run.workflow_id == 461041859 &&
+        github.event.workflow_run.path == '.github/workflows/alfa-paper.yml' &&
+        github.event.workflow_run.event == 'workflow_dispatch' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.run_attempt == 1 &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.id == 1503999681 &&
+        github.event.workflow_run.repository.id == 1503999681 &&
+        github.event.workflow_run.actor.id == 286479969 &&
+        github.event.workflow_run.triggering_actor.id == 286479969) ||
+       (github.event_name == 'workflow_dispatch' &&
+        github.actor_id == '286479969' && github.triggering_actor == github.actor))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Check alert credentials without exposing values
+        id: credentials
+        env:
+          ALFA_TELEGRAM_BOT_TOKEN: ${{ secrets.ALFA_TELEGRAM_BOT_TOKEN }}
+          ALFA_TELEGRAM_CHAT_ID: ${{ secrets.ALFA_TELEGRAM_CHAT_ID }}
+        run: |
+          if [[ -n "$ALFA_TELEGRAM_BOT_TOKEN" && -n "$ALFA_TELEGRAM_CHAT_ID" ]]; then
+            printf '%s\n' 'ready=true' >> "$GITHUB_OUTPUT"
+          else
+            printf '%s\n' 'ALFA Telegram disabled: credentials unavailable'
+          fi
+      - name: Checkout reviewed main notification code only
+        if: ${{ steps.credentials.outputs.ready == 'true' }}
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: '${{ github.sha }}'
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify trusted ordinary source run and successful persist
+        id: verified_source
+        if: ${{ github.event_name == 'workflow_run' && steps.credentials.outputs.ready == 'true' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: env -u GITHUB_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL timeout 15s python3 -B -m ops.alfa_telegram_receipt verify
+      - name: Send deduplicated alerts from committed Active PAPER only
+        if: ${{ github.event_name == 'workflow_run' && steps.credentials.outputs.ready == 'true' && steps.verified_source.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          ALFA_TELEGRAM_ALERTS_ENABLED: 'true'
+          ALFA_TELEGRAM_BOT_TOKEN: ${{ secrets.ALFA_TELEGRAM_BOT_TOKEN }}
+          ALFA_TELEGRAM_CHAT_ID: ${{ secrets.ALFA_TELEGRAM_CHAT_ID }}
+          GH_TOKEN: ${{ github.token }}
+          ALFA_TELEGRAM_INITIAL_TEST_ENABLED: 'true'
+          ALFA_TELEGRAM_SOURCE_RUN_ID: ${{ steps.verified_source.outputs.run_id }}
+          ALFA_TELEGRAM_SOURCE_BUILD: ${{ steps.verified_source.outputs.build }}
+          ALFA_TELEGRAM_SOURCE_CREATED_AT: ${{ steps.verified_source.outputs.created_at }}
+          ALFA_TELEGRAM_SOURCE_COMPLETED_AT: ${{ steps.verified_source.outputs.completed_at }}
+        run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL timeout 100s python3 -B -m ops.alfa_telegram_delivery --source-run "$ALFA_TELEGRAM_SOURCE_RUN_ID"
+      - name: Owner-approved once-only test alert (no scanner)
+        if: ${{ github.event_name == 'workflow_dispatch' && steps.credentials.outputs.ready == 'true' }}
+        continue-on-error: true
+        env:
+          ALFA_TELEGRAM_ALERTS_ENABLED: 'true'
+          ALFA_TELEGRAM_BOT_TOKEN: ${{ secrets.ALFA_TELEGRAM_BOT_TOKEN }}
+          ALFA_TELEGRAM_CHAT_ID: ${{ secrets.ALFA_TELEGRAM_CHAT_ID }}
+          GH_TOKEN: ${{ github.token }}
+        run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL timeout 45s python3 -B -m ops.alfa_telegram_delivery --test
