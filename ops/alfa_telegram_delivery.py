@@ -78,6 +78,12 @@ def _ms(x):
     return x
 
 
+def _iso_ms(value):
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z", value):
+        raise _Invalid()
+    return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() * 1000)
+
+
 def _new_state():
     return dict(schema=1, seen={}, smoke_claimed=False, cursor_ts=0, cursor_sha=None)
 
@@ -126,18 +132,11 @@ class Github:
             raise _Invalid()
         return obj
 
-    def direct_pair(self, previous, current, expected_blob):
-        previous, current = _sha(previous), _sha(current)
-        if previous == current:
+    def snapshot(self, row):
+        sha = _sha(row.get("sha"))
+        commit = self.expect("/git/commits/" + sha)
+        if commit.get("sha") != sha:
             raise _Invalid()
-        # A direct pair is not enough if it is detached from the actual runtime branch.
-        rc, chain = self.request("/commits?sha=alfa-runtime&per_page=20", limit=256 * 1024)
-        if rc != 200 or not isinstance(chain, list) or not any(isinstance(c, dict) and c.get("sha") == current for c in chain):
-            raise _Invalid()
-        commit = self.expect("/git/commits/" + current)
-        if commit.get("sha") != current or [p.get("sha") for p in commit.get("parents", [])] != [previous]:
-            raise _Invalid()
-        path = "/contents/" + RUNTIME_FILE + "?ref="
         tree = self.expect("/git/trees/" + _sha(commit.get("tree", {}).get("sha")))
         directory = [e for e in tree.get("tree", []) if e.get("path") == "state" and e.get("type") == "tree"]
         if tree.get("truncated") or len(directory) != 1:
@@ -148,12 +147,54 @@ class Github:
             raise _Invalid()
         meta = blobs[0]
         if (meta.get("type") != "blob" or meta.get("mode") != "100644"
-                or _sha(meta.get("sha")) != _sha(expected_blob)
                 or type(meta.get("size")) is not int or not 0 < meta["size"] <= MAX_SNAPSHOT_BYTES):
             raise _Invalid()
-        before = self.expect(path + previous, raw=True, limit=MAX_SNAPSHOT_BYTES)
-        after = self.expect(path + current, raw=True, limit=MAX_SNAPSHOT_BYTES)
-        return before, after
+        _sha(meta.get("sha"))
+        path = "/contents/" + RUNTIME_FILE + "?ref=" + sha
+        return commit, self.expect(path, raw=True, limit=MAX_SNAPSHOT_BYTES)
+
+    def discover(self, run_id, created, completed, now_ms):
+        """Locate exactly one native state published by this trusted source run."""
+        lo = max(created - 60000, now_ms - FRESH_MS)
+        hi = completed + 60000
+        rc, chain = self.request("/commits?sha=alfa-runtime&per_page=20", limit=512 * 1024)
+        if rc != 200 or not isinstance(chain, list) or not 1 <= len(chain) <= 20:
+            raise _Invalid()
+        rows = []
+        for row in chain:
+            sha = _sha(row.get("sha"))
+            meta = row.get("commit") or {}
+            published = _iso_ms((meta.get("committer") or {}).get("date"))
+            rows.append((sha, published, meta.get("message"), row))
+        # If the bounded list cannot cover the entire relevant time window,
+        # uniqueness is not provable. Never silently truncate candidates.
+        if len(rows) == 20 and min(r[1] for r in rows) >= lo:
+            raise _Invalid()
+        if len({r[0] for r in rows}) != len(rows):
+            raise _Invalid()
+        candidates = [r for r in rows if lo <= r[1] <= hi and r[2] == "ALFA PAPER: persist verified state [skip ci]"]
+        if len(candidates) > 8:
+            raise _Invalid()
+        matches = []
+        for sha, published, message, row in candidates:
+            commit, current = self.snapshot(row)
+            h = current.get("health") or {}
+            if str(h.get("run_id")) == run_id:
+                matches.append((sha, commit, current, published))
+        if len(matches) != 1:
+            raise _Invalid()
+        sha, commit, current, published = matches[0]
+        parents = commit.get("parents")
+        if not isinstance(parents, list) or len(parents) != 1:
+            raise _Invalid()
+        previous = _sha(parents[0].get("sha"))
+        if previous == sha:
+            raise _Invalid()
+        _, before = self.snapshot({"sha": previous})
+        ts = validate_pair(before, current, run_id, now_ms)
+        if not created - 60000 <= ts <= completed + 60000 or ts > published + 60000:
+            raise _Invalid()
+        return sha, before, current, ts
 
     def load(self):
         rc, item = self.request("/git/ref/heads/alfa-telegram-state")
@@ -221,14 +262,14 @@ def validate_pair(before, after, source_run, now_ms):
         ts = _ms(s.get("updated_ts"))
         if summary.get("mode") != "PAPER_SEPARATE_ACCOUNT" or summary.get("asof_ts") != ts:
             raise _Invalid()
-        return marker, ts, (summary.get("financial_session") or {}).get("id")
-    a, prior_ts, session = check(before)
-    b, ts, current_session = check(after)
+        return marker, ts, (summary.get("financial_session") or {}).get("id"), (summary.get("evaluation_epoch") or {}).get("id")
+    a, prior_ts, session, epoch = check(before)
+    b, ts, current_session, current_epoch = check(after)
     h = after.get("health") or {}
-    if (a != b or not session or session != current_session or ts <= prior_ts
+    if (a != b or not session or session != current_session or epoch != current_epoch or ts <= prior_ts
             or now_ms - ts > FRESH_MS or ts - now_ms > MAX_FUTURE_MS
             or h.get("source") != "GITHUB_ACTIONS" or str(h.get("run_id")) != source_run
-            or str(h.get("run_attempt")) != "1" or h.get("status") in ("FAILED_DATA", "FAILED_CYCLE")):
+            or str(h.get("run_attempt")) != "1" or h.get("status") not in ("OK", "DEGRADED")):
         raise _Invalid()
     return ts
 
@@ -316,7 +357,19 @@ def messages(rows):
     return out
 
 
-def deliver(previous=None, current=None, *, test=False, env=None, http=http_json,
+def smoke_once(gh, token, chat, *, http, clock, log):
+    try:
+        rows = claim_events(gh, [], None, 0, smoke=True)
+        if not rows:
+            log("ALFA_TELEGRAM: test already claimed")
+            return
+        ok = send_message(token, chat, rows[0]["text"], http=http, clock=clock)
+        log(f"ALFA_TELEGRAM: test_successful_posts={int(ok)} test_failed_posts={int(not ok)}")
+    except Exception:
+        log("ALFA_TELEGRAM: test skipped (validation/state/network failure)")
+
+
+def deliver(source_run=None, *, test=False, env=None, http=http_json,
             clock=None, collect=None, log=print):
     env = os.environ if env is None else env
     if env.get("ALFA_TELEGRAM_ALERTS_ENABLED", "").lower() != "true":
@@ -334,16 +387,24 @@ def deliver(previous=None, current=None, *, test=False, env=None, http=http_json
             raise _Invalid()
         gh = Github(env["GH_TOKEN"], http=http)
         if test:
-            results = claim_events(gh, [], None, 0, smoke=True)
+            smoke_once(gh, token, chat, http=http, clock=clock, log=log)
+            return 0
         else:
             run_id = env.get("ALFA_TELEGRAM_SOURCE_RUN_ID", "")
-            if not re.fullmatch(r"[1-9][0-9]{0,19}", run_id):
+            if not re.fullmatch(r"[1-9][0-9]{0,19}", run_id) or source_run != run_id:
                 raise _Invalid()
-            before, after = gh.direct_pair(previous, current, _sha(env.get("ALFA_TELEGRAM_EXPECTED_STATE_BLOB")))
+            _sha(env.get("ALFA_TELEGRAM_SOURCE_BUILD"))
+            created = _iso_ms(env.get("ALFA_TELEGRAM_SOURCE_CREATED_AT"))
+            completed = _iso_ms(env.get("ALFA_TELEGRAM_SOURCE_COMPLETED_AT"))
             now = clock() if clock else datetime.now(timezone.utc)
             if now.tzinfo is None:
                 raise _Invalid()
-            ts = validate_pair(before, after, run_id, int(now.timestamp() * 1000))
+            now_ms = int(now.timestamp() * 1000)
+            if not created <= completed or not now_ms - FRESH_MS <= completed <= now_ms + MAX_FUTURE_MS:
+                raise _Invalid()
+            current, before, after, ts = gh.discover(run_id, created, completed, now_ms)
+            if env.get("ALFA_TELEGRAM_INITIAL_TEST_ENABLED", "").lower() == "true":
+                smoke_once(gh, token, chat, http=http, clock=clock, log=log)
             if collect is None:
                 from alfa_telegram_events import collect_events as collect
             rows = _validate_events(collect(before, after), ts, token)
@@ -370,13 +431,11 @@ def deliver(previous=None, current=None, *, test=False, env=None, http=http_json
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--previous")
-    p.add_argument("--current")
-    p.add_argument("--test", action="store_true")
+    options = p.add_mutually_exclusive_group(required=True)
+    options.add_argument("--source-run")
+    options.add_argument("--test", action="store_true")
     a = p.parse_args()
-    if (a.test and (a.previous or a.current)) or (not a.test and not (a.previous and a.current)):
-        p.error("choose --test or --previous/--current")
-    return deliver(a.previous, a.current, test=a.test)
+    return deliver(a.source_run, test=a.test)
 
 
 if __name__ == "__main__":

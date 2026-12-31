@@ -19,6 +19,10 @@ OLD = "a" * 40
 NEW = "b" * 40
 NEWER = "c" * 40
 RUN = "123456"
+PRIOR_RUN = "123455"
+
+def iso(ms):
+    return datetime.fromtimestamp(ms/1000, timezone.utc).isoformat().replace('+00:00','Z')
 RUNTIME_TREE = "d"*40
 STATE_TREE = "e"*40
 STATE_BLOB = "f"*40
@@ -29,7 +33,9 @@ def env(**kwargs):
         "ALFA_TELEGRAM_BOT_TOKEN": TOKEN,
         "ALFA_TELEGRAM_CHAT_ID": CHAT,
         "ALFA_TELEGRAM_SOURCE_RUN_ID": RUN,
-        "ALFA_TELEGRAM_EXPECTED_STATE_BLOB": STATE_BLOB,
+        "ALFA_TELEGRAM_SOURCE_CREATED_AT": iso(TS-30000),
+        "ALFA_TELEGRAM_SOURCE_COMPLETED_AT": iso(TS+15000),
+        "ALFA_TELEGRAM_SOURCE_BUILD": "9"*40,
         "GH_TOKEN": GH,
         "GITHUB_REPOSITORY": d.REPO,
         "GITHUB_REPOSITORY_ID": d.REPO_ID,
@@ -40,12 +46,12 @@ def env(**kwargs):
     x.update(kwargs)
     return x
 
-def snapshot(ts):
+def snapshot(ts, run=RUN):
     return {
         "alfa_runtime": {"project": "ALFA", "mode": "PAPER", "schema": 1, "instance": "a"*32},
         "main_profile": "V168_PROFIT_5_7", "main_status": "OK", "updated_ts": ts,
         "main_summary": {"mode": "PAPER_SEPARATE_ACCOUNT", "asof_ts": ts, "financial_session": {"id": "TEST"}},
-        "health": {"source": "GITHUB_ACTIONS", "run_id": RUN, "run_attempt": "1", "status": "OK"},
+        "health": {"source": "GITHUB_ACTIONS", "run_id": run, "run_attempt": "1", "status": "OK"},
     }
 
 def event(tag, when=TS, kind="OPEN"):
@@ -61,7 +67,8 @@ class FakeGitHub:
         self.blobs = {}
         self.calls = []
         self.telegram = []
-        self.runtime = {OLD: snapshot(TS-240000), NEW: snapshot(TS-120000), NEWER: snapshot(TS)}
+        self.runtime = {OLD: snapshot(TS-240000,"123454"), NEW: snapshot(TS-120000,PRIOR_RUN), NEWER: snapshot(TS)}
+        self.published={OLD: TS-239000, NEW: TS-119000, NEWER: TS+1000}
         self.parents = {NEW: [OLD], NEWER: [NEW]}
         self.post_result = (200, {"ok": True, "result": {"message_id": 42}})
         self.ambiguous_claim = False
@@ -85,7 +92,7 @@ class FakeGitHub:
         assert TOKEN not in json.dumps(body) and CHAT not in json.dumps(body)
         s = url[len(d.API):]
         if s == "/commits?sha=alfa-runtime&per_page=20":
-            return 200, [{"sha": k} for k in reversed(list(self.runtime))]
+            return 200, [{"sha": k, "commit":{"committer":{"date":iso(self.published[k])}, "message":"ALFA PAPER: persist verified state [skip ci]"}} for k in reversed(list(self.runtime))]
         if s.startswith("/contents/"):
             assert headers["Accept"] == "application/vnd.github.raw+json"
             return 200, self.runtime[s.split("ref=")[-1]]
@@ -153,7 +160,10 @@ class FakeGitHub:
 class DeliveryTests(unittest.TestCase):
     def invoke(self, fake, events=None, previous=NEW, current=NEWER, **overrides):
         logs=[]
-        result=d.deliver(previous,current,env=env(**overrides),http=fake,clock=lambda:NOW,
+        if current == NEW:
+            overrides = {"ALFA_TELEGRAM_SOURCE_CREATED_AT":iso(TS-150000), "ALFA_TELEGRAM_SOURCE_COMPLETED_AT":iso(TS-105000), "ALFA_TELEGRAM_SOURCE_RUN_ID":PRIOR_RUN, **overrides}
+        source = overrides.get("ALFA_TELEGRAM_SOURCE_RUN_ID",RUN)
+        result=d.deliver(source,env=env(**overrides),http=fake,clock=lambda:NOW,
                          collect=lambda *_:events if events is not None else [event("OPEN")],log=logs.append)
         return result, logs
 
@@ -179,20 +189,22 @@ class DeliveryTests(unittest.TestCase):
         self.assertTrue(all(x["cursor_sha"]==NEWER for x in [state]))
 
     def test_stale_or_wrong_source_rejected(self):
-        for typ in ("stale","run","parent","not_ancestor","identity","mode"):
+        for typ in ("stale","run","parent","not_ancestor","identity","mode","epoch","health"):
             f=FakeGitHub()
-            if typ=="stale": f.runtime[NEWER]=snapshot(TS-d.FRESH_MS-1);f.runtime[NEW]=snapshot(TS-d.FRESH_MS-120001)
+            if typ=="stale": f.runtime[NEWER]=snapshot(TS-d.FRESH_MS-1);f.runtime[NEW]=snapshot(TS-d.FRESH_MS-120001,PRIOR_RUN)
             elif typ=="run": f.runtime[NEWER]["health"]["run_id"]="999"
-            elif typ=="parent": f.parents[NEWER]=[OLD]
+            elif typ=="parent": f.parents[NEWER]=[OLD,NEW]
             elif typ=="not_ancestor":
                 orig=f.__call__
                 def fake(url,**kw):
                     if url.endswith("/commits?sha=alfa-runtime&per_page=20"):return 200,[{"sha":OLD}]
                     return orig(url,**kw)
-                self.assertEqual(d.deliver(NEW,NEWER,env=env(),http=fake,clock=lambda:NOW,collect=lambda *_:[event("x")]),0)
+                self.assertEqual(d.deliver(RUN,env=env(),http=fake,clock=lambda:NOW,collect=lambda *_:[event("x")]),0)
                 self.assertFalse(f.telegram);self.assertIsNone(f.head);continue
             elif typ=="identity":f.runtime[NEWER]["alfa_runtime"]["instance"]="b"*32
             elif typ=="mode":f.runtime[NEWER]["main_summary"]["mode"]="SHADOW"
+            elif typ=="epoch":f.runtime[NEWER]["main_summary"]["evaluation_epoch"]={"id":"NEW_EPOCH"}
+            elif typ=="health":f.runtime[NEWER]["health"]["status"]="FAILED_DATA"
             self.assertEqual(self.invoke(f)[0],0)
             self.assertFalse(f.telegram);self.assertIsNone(f.head)
 
@@ -213,14 +225,21 @@ class DeliveryTests(unittest.TestCase):
         self.invoke(f);self.assertEqual(len(f.telegram),0);self.assertIsNotNone(f.head)
         self.invoke(f);self.assertEqual(len(f.telegram),0)
 
-    def test_receipt_blob_binding_and_degraded_valid_state(self):
+    def test_discovery_wrong_window_and_degraded_valid_state(self):
         f=FakeGitHub()
-        self.invoke(f,ALFA_TELEGRAM_EXPECTED_STATE_BLOB="1"*40)
+        self.invoke(f,ALFA_TELEGRAM_SOURCE_CREATED_AT=iso(TS+120000))
         self.assertIsNone(f.head)
         self.assertFalse(f.telegram)
         f.runtime[NEWER]["health"]["status"]="DEGRADED"
         self.invoke(f)
         self.assertEqual(len(f.telegram),1)
+
+    def test_duplicate_source_run_commit_fails_closed(self):
+        f=FakeGitHub()
+        f.runtime[NEW]["health"]["run_id"]=RUN
+        self.invoke(f,ALFA_TELEGRAM_SOURCE_CREATED_AT=iso(TS-180000))
+        self.assertFalse(f.telegram)
+        self.assertIsNone(f.head)
 
     def test_unique_claim_commit_nonce(self):
         f=FakeGitHub()
@@ -252,6 +271,30 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(state["seen"],{})
         self.invoke(f)
         self.assertEqual(len(f.telegram),2)
+
+    def test_first_ordinary_run_automatic_smoke_once(self):
+        f=FakeGitHub()
+        self.invoke(f,events=[],ALFA_TELEGRAM_INITIAL_TEST_ENABLED="true",ALFA_TELEGRAM_CHAT_ID="")
+        self.assertEqual(f.calls,[])
+        _,logs=self.invoke(f,events=[],ALFA_TELEGRAM_INITIAL_TEST_ENABLED="true")
+        self.assertIn("test_successful_posts=1",logs[-1])
+        self.assertEqual(len(f.telegram),1)
+        self.invoke(f,events=[],ALFA_TELEGRAM_INITIAL_TEST_ENABLED="true")
+        d.deliver(test=True,env=env(GITHUB_EVENT_NAME="workflow_dispatch"),http=f,clock=lambda:NOW)
+        self.assertEqual(len(f.telegram),1)
+        self.invoke(f,ALFA_TELEGRAM_INITIAL_TEST_ENABLED="true")
+        self.assertEqual(len(f.telegram),2)
+
+    def test_automatic_smoke_requires_verified_run_and_never_retries(self):
+        f=FakeGitHub();f.runtime[NEWER]["health"]["run_id"]="999"
+        self.invoke(f,events=[],ALFA_TELEGRAM_INITIAL_TEST_ENABLED="true")
+        self.assertEqual(f.telegram,[]);self.assertIsNone(f.head)
+        f.runtime[NEWER]["health"]["run_id"]=RUN;f.post_result=TimeoutError(TOKEN)
+        _,logs=self.invoke(f,events=[],ALFA_TELEGRAM_INITIAL_TEST_ENABLED="true")
+        self.assertIn("test_failed_posts=1",logs[-1])
+        self.assertEqual(len(f.telegram),1)
+        self.invoke(f,events=[],ALFA_TELEGRAM_INITIAL_TEST_ENABLED="true")
+        self.assertEqual(len(f.telegram),1)
 
     def test_kyiv_boundary_winter_and_summer(self):
         for dt,quiet in [(datetime(2026,12,31,21,59,tzinfo=timezone.utc),False),

@@ -57,35 +57,27 @@ jobs:
           ref: '${{ github.sha }}'
           persist-credentials: false
           fetch-depth: 1
-      - name: Download immutable source-run hash receipt
-        id: source_receipt
+      - name: Verify trusted ordinary source run and successful persist
+        id: verified_source
         if: ${{ github.event_name == 'workflow_run' && steps.credentials.outputs.ready == 'true' }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          ALFA_SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
-        run: |
-          set -euo pipefail
-          [[ "$ALFA_SOURCE_RUN_ID" =~ ^[1-9][0-9]{0,15}$ ]]
-          timeout 12s gh run download "$ALFA_SOURCE_RUN_ID" --repo yule4kamamchur-ai/ALFA --name alfa-telegram-receipt-v1 --dir "$RUNNER_TEMP/alfa-telegram-input" >/dev/null 2>&1 || { echo ALFA_TELEGRAM_SOURCE_RECEIPT_UNAVAILABLE; exit 2; }
-      - name: Verify exact source receipt against workflow metadata
-        id: verified_receipt
-        if: ${{ github.event_name == 'workflow_run' && steps.source_receipt.outcome == 'success' }}
-        continue-on-error: true
-        run: env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL python3 -B -m ops.alfa_telegram_receipt verify
+        run: env -u GITHUB_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL timeout 15s python3 -B -m ops.alfa_telegram_receipt verify
       - name: Send deduplicated alerts from committed Active PAPER only
-        if: ${{ github.event_name == 'workflow_run' && steps.credentials.outputs.ready == 'true' && steps.verified_receipt.outcome == 'success' }}
+        if: ${{ github.event_name == 'workflow_run' && steps.credentials.outputs.ready == 'true' && steps.verified_source.outcome == 'success' }}
         continue-on-error: true
         env:
           ALFA_TELEGRAM_ALERTS_ENABLED: 'true'
           ALFA_TELEGRAM_BOT_TOKEN: ${{ secrets.ALFA_TELEGRAM_BOT_TOKEN }}
           ALFA_TELEGRAM_CHAT_ID: ${{ secrets.ALFA_TELEGRAM_CHAT_ID }}
           GH_TOKEN: ${{ github.token }}
-          ALFA_TELEGRAM_SOURCE_RUN_ID: ${{ steps.verified_receipt.outputs.run_id }}
-          ALFA_TELEGRAM_PREVIOUS: ${{ steps.verified_receipt.outputs.previous }}
-          ALFA_TELEGRAM_CURRENT: ${{ steps.verified_receipt.outputs.current }}
-          ALFA_TELEGRAM_EXPECTED_STATE_BLOB: ${{ steps.verified_receipt.outputs.state_blob }}
-        run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL timeout 100s python3 -B -m ops.alfa_telegram_delivery --previous "$ALFA_TELEGRAM_PREVIOUS" --current "$ALFA_TELEGRAM_CURRENT"
+          ALFA_TELEGRAM_INITIAL_TEST_ENABLED: 'true'
+          ALFA_TELEGRAM_SOURCE_RUN_ID: ${{ steps.verified_source.outputs.run_id }}
+          ALFA_TELEGRAM_SOURCE_BUILD: ${{ steps.verified_source.outputs.build }}
+          ALFA_TELEGRAM_SOURCE_CREATED_AT: ${{ steps.verified_source.outputs.created_at }}
+          ALFA_TELEGRAM_SOURCE_COMPLETED_AT: ${{ steps.verified_source.outputs.completed_at }}
+        run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL timeout 100s python3 -B -m ops.alfa_telegram_delivery --source-run "$ALFA_TELEGRAM_SOURCE_RUN_ID"
       - name: Owner-approved once-only test alert (no scanner)
         if: ${{ github.event_name == 'workflow_dispatch' && steps.credentials.outputs.ready == 'true' }}
         continue-on-error: true

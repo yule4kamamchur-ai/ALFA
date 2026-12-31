@@ -315,44 +315,6 @@ jobs:
           ALFA_RESET_PRIOR_RUNTIME_SHA: ${{ steps.restore.outputs.runtime_sha }}
           ALFA_NEW_LEDGER: ${{ steps.restore.outputs.new_ledger }}
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash ops/alfa_private_git.sh persist
-      # Pin only a hash-only receipt for the independently scheduled Telegram workflow.
-      # No Telegram credentials or network calls enter this PAPER workflow.
-      - name: Pin ordinary committed PAPER transition for Telegram
-        id: telegram_receipt
-        if: >-
-          ${{ success() && (vars.ALFA_TELEGRAM_ALERTS_ENABLED == '' || vars.ALFA_TELEGRAM_ALERTS_ENABLED == 'true') &&
-          inputs.persist && !inputs.bootstrap && !inputs.reset_session_v2 && inputs.reset_session_v3_parent == '' &&
-          inputs.clean_profile_cutover == '' && !inputs.candidate_only_v2 && inputs.dna_v2_prospective_permit == '' &&
-          inputs.dna_v2_successor_permit == '' && inputs.shared_off_permit == '' &&
-          github.run_attempt == 1 && github.actor_id == '286479969' && github.triggering_actor == github.actor &&
-          github.ref_protected && steps.restore.outputs.new_ledger == 'false' &&
-          steps.ordinary_revision_guard.outcome == 'success' && steps.paper_scan.outcome == 'success' &&
-          steps.paper_persist.outcome == 'success' && steps.shadow_prepare.outcome != 'success' &&
-          steps.auto_permit.outputs.eligible != 'true' && steps.staged_permit.outputs.eligible != 'true' &&
-          !(vars.ALFA_ECONOMIC_APPROVED_BUILD == github.sha &&
-            (vars.ALFA_SHADOW_ECONOMIC_MODE == 'PILOT_3' || vars.ALFA_SHADOW_ECONOMIC_MODE == 'CONTINUOUS')) }}
-        continue-on-error: true
-        env:
-          ALFA_TELEGRAM_PARENT_SHA: ${{ steps.restore.outputs.runtime_sha }}
-          ACTUAL_PUBLIC_PERSIST_OUTCOME: ${{ steps.paper_persist.outcome }}
-          # Boolean presence only. Secret values never enter this workflow's environment.
-          ALFA_TELEGRAM_CREDENTIALS_READY: ${{ secrets.ALFA_TELEGRAM_BOT_TOKEN != '' && secrets.ALFA_TELEGRAM_CHAT_ID != '' }}
-        run: |
-          set -euo pipefail
-          if [[ "$ALFA_TELEGRAM_CREDENTIALS_READY" != true ]]; then exit 0; fi
-          env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL timeout 8s python3 -B -m ops.alfa_telegram_receipt capture
-          printf '%s\n' 'ready=true' >> "$GITHUB_OUTPUT"
-      - name: Upload hash-only Telegram transition receipt
-        if: ${{ success() && steps.telegram_receipt.outcome == 'success' && steps.telegram_receipt.outputs.ready == 'true' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: alfa-telegram-receipt-v1
-          path: '${{ runner.temp }}/alfa-telegram-receipt-v1/receipt.json'
-          if-no-files-found: error
-          retention-days: 1
-          overwrite: false
-          include-hidden-files: false
       - name: Bounded one-shot shared OFF evidence after ordinary provider push (always cleanup)
         if: ${{ always() && inputs.shared_off_permit != '' }}
         continue-on-error: true
