@@ -36,6 +36,18 @@ def active(ts, *, order='LIMIT', phase='PENDING_LIMIT', side=1):
 class EntryContextTests(unittest.TestCase):
     def setUp(self):
         self.env=patch.dict(os.environ,{ec.FLAG:'true'});self.env.start();self.addCleanup(self.env.stop)
+    def test_ordinary_workflow_owner_on_with_explicit_false_rollback(self):
+        from pathlib import Path
+        workflow = (Path(__file__).resolve().parent / '.github/workflows/alfa-paper.yml').read_text()
+        mapping = "ALFA_ENTRY_CONTEXT_TELEMETRY_ENABLED: ${{ vars.ALFA_ENTRY_CONTEXT_TELEMETRY_ENABLED != 'false' }}"
+        self.assertEqual(workflow.count(mapping), 1)
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(ec.enabled())
+        with patch.dict(os.environ, {ec.FLAG: 'false'}):
+            self.assertFalse(ec.enabled())
+        with patch.dict(os.environ, {ec.FLAG: 'true'}):
+            self.assertTrue(ec.enabled())
+
     def test_market_exact_event_and_provenance(self):
         ts=BASE+30000;state=scan(ts-2000);a=active(ts,order='MARKET',phase='OPEN')
         with ec.primary_scope(state,allowed=True):ec.note_created(a)
