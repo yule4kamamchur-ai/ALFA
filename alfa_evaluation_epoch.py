@@ -388,7 +388,9 @@ def present(book,summary,totals,now):
             if not _near(sum(z[k] for z in buckets.values()),origins['BOT'][k]):
                 return fail('RR_BUCKET_TOTAL_MISMATCH')
         bal,eq=summary.get('balance_usdt'),summary.get('equity_usdt')
-        if (not _near(bal,state['starting_balance_usdt']+delta['net_usd']) or not _number(eq)
+        from alfa_capital_adjustment400 import offset,KEY as CASH_KEY
+        cash_flow=offset(book)
+        if (not _near(bal,state['starting_balance_usdt']+delta['net_usd']+cash_flow) or not _number(eq)
                 or summary.get('asof_ts')!=now):
             return fail('NATIVE_CASH_OR_ASOF_MISMATCH')
         cycles=book['cycles']-state['baseline_cycles'];adm=book.get('admissions',0)-state['baseline_admissions']
@@ -406,6 +408,7 @@ def present(book,summary,totals,now):
             'origins':{k:_public(v) for k,v in origins.items()},
             'rr_buckets':{k:_public(v,plan=True) for k,v in buckets.items()},
             'rr_floor_bands':_floor_view(state)}
+        if CASH_KEY in book:view['capital_adjustment_usdt']=cash_flow
         state['peak_usdt']=peak;state['scan_mdd_usdt']=mdd
         state['last_present_ts']=now;state['last_present_equity']=eq
         summary['evaluation_epoch']=view
