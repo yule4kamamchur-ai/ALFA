@@ -398,6 +398,11 @@ def run_one(root: Path, *, bootstrap: bool = False, run=None, fetcher=fetch_publ
                     (keep_alive,jit_depth,opposing_zone,trade_flow_diagnostics,jit_deals_refresh,two_phase)))
                 contexts.enter_context(high_freq.cycle(clean_on and permitted and combined_native
                     and not clean_drain and clean_operation is None and not raw_cutover and not manual_requests))
+                import alfa_capital_adjustment400 as cash400
+                if (clean_on and permitted and combined_native and not clean_drain and clean_operation is None
+                        and not manual_requests and os.getenv(cash400.FLAG)=='true' and previous is not None
+                        and cash400.matches(book) and cash400.KEY not in book):
+                    contexts.enter_context(cash400.scope(os.environ['ALFA_RESET_PRIOR_RUNTIME_SHA'],int(os.environ['GITHUB_RUN_ID'])))
                 from atlas_roster import cycle as roster_cycle
                 contexts.enter_context(roster_cycle(previous_state,jit_deals_refresh is True))
                 from mexc_multi_scanner import run_cycle as run

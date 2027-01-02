@@ -75,6 +75,10 @@ def project_native_book(book,now):
         capital=book["v172_capital"]
         if type(capital) is not dict or any(k in capital and not _num(capital[k]) for k in ("starting_balance_usdt","pre_upgrade_realised_usdt")):raise ValueError("BOOK_CAPITAL_UNKNOWN")
         out["v172_capital"]={k:capital[k] for k in ("starting_balance_usdt","pre_upgrade_realised_usdt") if k in capital}
+    from alfa_capital_adjustment400 import KEY as cash_key,offset as cash_offset
+    if cash_key in book:
+        cash_offset(book)
+        out[cash_key]=deepcopy(book[cash_key])
     for slot in configured:
         k=slot+"_history"
         if k in book:

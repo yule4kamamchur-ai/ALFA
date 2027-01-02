@@ -217,7 +217,14 @@ def validate_pair(state, memory):
     offset=cap.get('pre_upgrade_realised_usdt',0)
     if sess is not None:
         require(near(offset,base['net_usd']) and cap.get('effective_ts')==start, 'session capital baseline mismatch')
-    require(seed==expected_seed and money(offset) and near(seed + sum(closed) + cold_net - offset,public['balance_usdt']),
+    import alfa_capital_adjustment400 as cash400
+    adjustment=cash400.offset(book)
+    if cash400.KEY in book:
+        require(cash400.matches(book) and public.get(cash400.KEY)==summary.get(cash400.KEY)==book[cash400.KEY]
+                and book[cash400.KEY]['applied_ts']<=when,'capital adjustment receipt mismatch')
+    else:
+        require(cash400.KEY not in public and cash400.KEY not in summary,'unbacked capital adjustment')
+    require(seed==expected_seed and money(offset) and near(seed + sum(closed) + cold_net - offset + adjustment,public['balance_usdt']),
             'cash does not reconcile with primary ledger')
     require(near(public['balance_usdt']+sum(a[9] for a in actual),public['equity_usdt']),
             'marked equity does not reconcile with stored positions')
@@ -298,6 +305,16 @@ def validate_transition(before_state,before_memory,state,memory,*,consecutive=Tr
         require(new_session.get('prior_capital')==before.get('v172_capital') and near(after['v172_capital'].get('cash_adjustment_usdt'),seed-new_session.get('prior_balance_usdt',0)), 'session cash adjustment mismatch')
     else:
         require(old_session==new_session and a['started_ts']==b['started_ts'] and a['cycles']>b['cycles'] and a['trades']>=b['trades'] and 0<=a['wins']-b['wins']<=a['trades']-b['trades'] and before.get('v172_capital',{})==after.get('v172_capital',{}),'generation, trade counts or cash policy reset')
+    import alfa_capital_adjustment400 as cash400
+    old_cash=before.get(cash400.KEY);new_cash=after.get(cash400.KEY)
+    if old_cash is not None:
+        require(old_cash==new_cash,'committed capital adjustment changed or disappeared')
+    elif new_cash is not None:
+        require(not cutover and cash400.matches(before) and cash400.matches(after)
+                and new_cash['prior_runtime_sha']==prior_runtime_sha and new_cash['applied_ts']==a['asof_ts']
+                and near(new_cash['balance_before_usdt'],b['balance_usdt']+a['realised_usdt']-b['realised_usdt'])
+                and near(a['balance_usdt'],cash400.TARGET)
+                and a['scan_mdd_usdt']+1e-7>=b['scan_mdd_usdt'], 'unauthorized capital adjustment transition')
     prior_layout=_layout(before_memory,before)
     next_layout=_layout(memory,after)
     new_closures=0

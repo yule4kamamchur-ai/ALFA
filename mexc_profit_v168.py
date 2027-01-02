@@ -18,6 +18,7 @@ import alfa_hf_owner_gates as hf_gates
 import alfa_hf_long_btc_gate as hf_btc_gate
 import alfa_hf_funded_margin as hf_margin
 import alfa_evaluation_epoch as evaluation_epoch
+import alfa_capital_adjustment400 as capital400
 from mexc_risk_v172 import (MAX_LEVERAGE, MIN_LEVERAGE, MAX_RISK,
     REFERENCE_MAX_RISK, REFERENCE_BALANCE, RISK_SCALE, TRADE_ALLOCATION)
 from copy import deepcopy
@@ -434,8 +435,13 @@ def account_equity(book):
         # Preserve the strict zero-MDD guard; no rounding or loss suppression.
         cash_delta,marked_delta=equity(book,initial=-offset)
         seed=starting_balance(book)
-        return seed+cash_delta,seed+marked_delta
-    return equity(book,initial=starting_balance(book)-offset)
+        if capital400.KEY not in book:return seed+cash_delta,seed+marked_delta
+        adjustment=capital400.offset(book)
+        return seed+cash_delta+adjustment,seed+marked_delta+adjustment
+    cash,marked=equity(book,initial=starting_balance(book)-offset)
+    if capital400.KEY not in book:return cash,marked
+    adjustment=capital400.offset(book)
+    return cash+adjustment,marked+adjustment
 
 PRIMARY_MAX_LEVERAGE=10
 PRIMARY_LEVERAGE_POLICY='ALFA_PRIMARY_ADAPTIVE_LEVERAGE_1_10_V2'
@@ -2156,6 +2162,11 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
                 sc._advance_single_slot(k,sc._slot_group(base['cluster']),{'instruments':[deepcopy(base)]},book,now_ms=now,advance_only=True,manual_request=req_for_sym if (req_for_sym and req_for_sym.get('kind')!='CANCEL_PENDING') else None)
             a=book.get(k+'_active')
             if a:mark_risk_check(a,base,now)
+    # Owner-authorized cash movement after normal lifecycle, before new sizing.
+    # No change to active positions or their own recorded economics.
+    if capital400.eligible(book) and private_policy is None and clean_cutover is None and not manual_requests:
+        bal,eq=account_equity(book)
+        capital400.apply(book,bal,eq,reservations(book,now)[2],now)
     # Chronological fills and expiry were resolved before these decisions.
     # Administrative cancellation is not a closed trade or a historical fill label.
     limit_cancellations={}
@@ -2777,6 +2788,7 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         diag.setdefault(a['symbol'],{}).update(disposition='PENDING_LIMIT' if a['phase']=='PENDING_LIMIT' else 'IN_TRADE',route=a.get('v167_route'),expected=a.get('v167_expected'))
     from alfa_rank_modifiers import copy_receipt as rank_receipt
     summary=dict(mode='PAPER_SEPARATE_ACCOUNT',started_ts=book['started_ts'],asof_ts=now,cycles=book['cycles'],initial_deposit=starting_balance(book),balance_usdt=bal,equity_usdt=eq,realised_usdt=net,policy_realised_usdt=net-float(book.get(CAPITAL_KEY,{}).get('pre_upgrade_realised_usdt',0.)),capital_migration=dict(book.get(CAPITAL_KEY,{})),trades=n,wins=wins,wr_pct=100*wins/n if n else None,pf=gp/gl if gl else None,scan_mdd_usdt=book['mdd'],reserved_usdt=used,risk_budget_usdt=cap['risk_usd'],risk_policy='V168_TWO_RISK_SLOTS',max_positions=MAX_POSITIONS,max_unprotected=MAX_UNPROTECTED,position_margin_usdt=position_margin_limit(),max_trade_risk_usdt=TRADE_RISK,portfolio_risk_usdt=PORTFOLIO_RISK,**slots,free_margin_usdt=max(0.,cap['deposit_usdt']-margin),reserved_notional_usdt=nom,margin_used_usdt=margin,notional_cap_usdt=cap['notional_usd'],over_cap=slots['unprotected_count']>MAX_UNPROTECTED or len(active)>MAX_POSITIONS or used>cap['risk_usd']+1e-6 or nom>cap['notional_usd']+1e-6 or margin>cap['deposit_usdt']+1e-6,open_count=len(active),open_positions=[{**rank_receipt(a),**passive_gates.copy_tag(a),**tape_absence.copy_tag(a),**hf_gates.copy_tags(a),**{k:a.get(k) for k in ('symbol','side','entry','stop','tp','phase','pnl_usd','v167_route','v167_expected','v168_tp_band','v168_barrier_count','v171_runner','v171_asset_class','v171_entry','v171_locked','v177_two_step_limit','v177_limit_stage','v177_distal_entry','v177_prox_entry','v177_prox_risk','v177_repriced_ts','v177_reversal_risk','v177_reversal_risk_ts')},'planned_loss_usd':exposure(a,now)[0],'locked_profit_usd':locked_profit(a,now),'net_tp_usd':a['sizing']['v168_net_tp_usd']} for a in active],recent_closed=sorted(hist,key=lambda h:h['closed_ts'],reverse=True)[:3],weekly_closed_usdt=sum(h['net_usd'] for h in hist if h['closed_ts']>=cut) if covered else None,weekly_full=covered and book['started_ts']<=cut,v168=diag,shadow_open=len(book.get('v168_probes',{})),shadow_closed=len(book.get('v168_probe_history',[])),allow_new=allow_new and not entry_quiet,quiet_hours_active=quiet_hours,quiet_hours_window=f'{_q_start:02d}:00-{_q_end:02d}:00 Europe/Kyiv',admissions=book.get('admissions',0),extra_spread_bps=4)
+    if capital400.KEY in book:summary[capital400.KEY]=deepcopy(book[capital400.KEY])
     if _primary_budget_enabled():summary.update(max_leverage=PRIMARY_MAX_LEVERAGE,primary_leverage_policy=PRIMARY_LEVERAGE_POLICY)
     pilot_report['admitted']=len(selected) if pilot_active else 0
     try:
