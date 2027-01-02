@@ -35,6 +35,10 @@ def enabled():
     return os.getenv(FLAG)=='true'
 
 
+def _capture_enabled():
+    return enabled() or os.getenv('ALFA_HF_BLOCK_LONG_BTC_DOWN')=='true'
+
+
 def _ts(value):
     return type(value) is int and value > 0
 
@@ -130,7 +134,7 @@ def remember_scan(state, data, btc_ticker, asof, btc_fresh, smt_enabled):
     receipt clock (quote_ts), not the later publication or pressure timestamp.
     """
     _SCAN.set(None)
-    if not enabled():return
+    if not _capture_enabled():return
     try:
         if not _ts(asof) or not _ts(state.get('updated_ts')) or asof>state['updated_ts']:return
         b15,b1=data.get(('BTC_USDT','Min15'),[]),data.get(('BTC_USDT','Min60'),[])
@@ -154,7 +158,7 @@ def primary_scope(state, *, allowed):
     """Only the existing primary invocation may write receipt metadata."""
     cached=_SCAN.get()
     snapshots=(cached[1] if cached is not None and cached[0] is state else {})
-    token=_SCOPE.set(snapshots if allowed is True and enabled() else None)
+    token=_SCOPE.set(snapshots if allowed is True and _capture_enabled() else None)
     try:
         yield
     finally:
@@ -279,7 +283,7 @@ def _remember_pending(a):
 
 
 def note_created(a):
-    if _SCOPE.get() is None or not _eligible(a):return
+    if not enabled() or _SCOPE.get() is None or not _eligible(a):return
     try:
         if a.get('phase')=='PENDING_LIMIT' and a.get('opened_ts') is None and a.get('order_type')=='LIMIT':
             _save(a,'placement_context','PLACEMENT',a['placed_ts'])
@@ -295,7 +299,7 @@ def after_advance(a,was_pending):
     The same-bar fill+STOP still has its actual opened_ts in the local active
     object even though the caller will subsequently remove the slot.
     """
-    if _SCOPE.get() is None or not _eligible(a):return
+    if not enabled() or _SCOPE.get() is None or not _eligible(a):return
     try:
         if was_pending and a.get('phase')=='OPEN' and _ts(a.get('opened_ts')) and a['opened_ts']>a['placed_ts']:
             _save(a,'entry_context','FILL',a['opened_ts'])

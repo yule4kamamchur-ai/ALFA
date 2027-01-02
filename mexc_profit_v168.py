@@ -15,6 +15,7 @@ import alfa_clean_path_diag as clean_diag
 import alfa_high_freq_paper as hf
 import alfa_hf_next_structural_tp as next_tp
 import alfa_hf_owner_gates as hf_gates
+import alfa_hf_long_btc_gate as hf_btc_gate
 import alfa_hf_funded_margin as hf_margin
 import alfa_evaluation_epoch as evaluation_epoch
 from mexc_risk_v172 import (MAX_LEVERAGE, MIN_LEVERAGE, MAX_RISK,
@@ -1822,6 +1823,18 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
     def snapshot(pick):
         return primary_depth_snapshots.get(pick['symbol']) if isinstance(primary_depth_snapshots,dict) else None
     queue=ranked_candidates(eligible)
+    if hf_btc_gate.enabled():
+        admitted=[]
+        for c in queue:
+            observation=hf_btc_gate.check(c,now)
+            if observation is not None:
+                d=diag.setdefault(c['symbol'],{}).setdefault('hf_long_btc_gate',{'counts':{},'examples':[]})
+                status=observation['status'];d['counts'][status]=d['counts'].get(status,0)+1
+                if len(d['examples'])<12:d['examples'].append({**observation,'route':c.get('v167_route'),'signal_id':c.get('signal_id'),'order_type':c.get('order_type')})
+                if observation['reason']:
+                    _record_final_rejection(final_rejections,c,observation['reason']);continue
+            admitted.append(c)
+        queue=admitted
     if phase2 and primary_depth_required and alpha_context is not None:
         import atlas_alpha_rank
         if atlas_alpha_rank.enabled():
@@ -2033,6 +2046,10 @@ def admit_ranked(sc,book,eligible,now,diag,limit_cancellations,replaceable=None,
                 reason=new[-1] if new else 'NATIVE_ADMISSION_NOT_OBSERVED'
                 if primary_depth_required and isinstance(pick.get('primary_depth_admission'),dict) and pick['primary_depth_admission'].get('reason'):
                     diag.setdefault(pick['symbol'],{}).setdefault('entry_routes',{})[pick['v167_route']]=reason
+                if reason==hf_btc_gate.REASON and isinstance(pick.get(hf_btc_gate.KEY),dict):
+                    d=diag.setdefault(pick['symbol'],{}).setdefault('hf_long_btc_gate',{'counts':{},'examples':[]})
+                    d['final_recheck_blocked']=d.get('final_recheck_blocked',0)+1
+                    if len(d['examples'])<12:d['examples'].append({**pick[hf_btc_gate.KEY],'route':pick.get('v167_route'),'signal_id':pick.get('signal_id'),'order_type':pick.get('order_type'),'phase':'FINAL_RECHECK'})
                 _record_final_rejection(final_rejections,pick,reason)
                 continue
             cap_night_limit(book[k+'_active'])
@@ -2789,6 +2806,8 @@ def _update(sc,book,state,inputs,transfers=(),allow_new=True,manual_requests=(),
         summary['primary_depth_final_gate']=final_depth_report(atr_audit_rows(eligible),selected)
         if jit_cycle is not None:summary['primary_depth_final_gate'].update(jit_cycle.report(selected))
     summary['weak_route_paper_filter']=weak_report
+    if hf_btc_gate.enabled():
+        summary['hf_long_btc_gate']={'enabled':True,'version':hf_btc_gate.VERSION,'by_symbol':{sym:d['hf_long_btc_gate'] for sym,d in diag.items() if 'hf_long_btc_gate' in d}}
     summary['decision_audit']=audit.finish(diag,atr_audit_rows(pool),atr_audit_rows(audit_available),atr_audit_rows(audit_after_gate),atr_audit_rows(audit_after_pressure),selected,after_pilot=atr_audit_rows(eligible),pilot_reasons=pilot_reasons,final_rejections=final_rejections,native_active=active,unavailable_reasons=unavailable) or {'version':'ALFA_DECISION_COVERAGE_1','status':'INCOMPLETE'}
     ict_observed={sym:d['ict_reason_diagnostics'] for sym,d in diag.items() if 'ict_reason_diagnostics' in d}
     if ict_observed:summary['ict_reason_diagnostics']=ict_observed
