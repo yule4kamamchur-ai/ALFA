@@ -200,6 +200,9 @@ def advance(active, item, now, *, round_price, legacy_cursor=0):
             else:
                 touched = l <= entry if side == 1 else h >= entry
             if touched and end <= expires:
+                from alfa_hf_long_btc_gate import before_fill
+                veto=before_fill(active,end,bar_start=ts)
+                if veto:return finish(veto,entry,end)
                 _ev_lim(active,'FILL_BAR',end,now)
                 fill(end)
                 if (l <= stop if side == 1 else h >= stop):
@@ -391,6 +394,9 @@ def advance(active, item, now, *, round_price, legacy_cursor=0):
         _quote_lim(active,item,now)
         if now >= expires:
             if _late_limit_fill(active,item,now,start,cursor,expires,side):
+                from alfa_hf_long_btc_gate import before_fill
+                veto=before_fill(active,quote_ts)
+                if veto:return finish(veto,entry,quote_ts)
                 _ev_lim(active,'FILL_QUOTE',quote_ts,now)
                 fill(quote_ts)
                 cursor = max(cursor, quote_ts)
@@ -402,6 +408,9 @@ def advance(active, item, now, *, round_price, legacy_cursor=0):
         elif quote_ok and quote_ts >= cursor and quote_ts > start:
             fill_quote = float(item.get('ask' if side == 1 else 'bid') or quote)
             if side * (fill_quote - entry) <= (-tick if active.get("alpha_limit_strict") else 0):
+                from alfa_hf_long_btc_gate import before_fill
+                veto=before_fill(active,quote_ts)
+                if veto:return finish(veto,entry,quote_ts)
                 _ev_lim(active,'FILL_QUOTE',quote_ts,now)
                 fill(quote_ts)
                 cursor = max(cursor, quote_ts)

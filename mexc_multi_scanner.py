@@ -1079,6 +1079,7 @@ def _advance_single_slot(
     import atlas_passive_gates as passive
     import alfa_limit_tape_absence as tape_absence
     import alfa_entry_context as entry_context
+    import alfa_hf_long_btc_gate as hf_btc_gate
     from atlas_intraday import copy_entry24
     v167=bool(memory.get("_v167_slots"))
     from mexc_profit_v167 import SCHEMAS
@@ -1103,7 +1104,9 @@ def _advance_single_slot(
     if isinstance(active, dict) and active.get("symbol") in by_sym:
         item=by_sym[active["symbol"]]
         was_pending=active.get("phase")=="PENDING_LIMIT" and active.get("opened_ts") is None
-        result=advance(active,item,now_ms,round_price=round_price,legacy_cursor=memory.get("last_run_ts",0))
+        with hf_btc_gate.pending_scope(active):
+            result=advance(active,item,now_ms,round_price=round_price,legacy_cursor=memory.get("last_run_ts",0))
+        hf_btc_gate.after_advance(active)
         # Passive attribution follows native fill, including a same-scan STOP.
         entry_context.after_advance(active,was_pending)
         if result is None and manual_request is not None:
@@ -1123,7 +1126,7 @@ def _advance_single_slot(
                 if _lim_on():
                     _ev_lim(active,'CANCEL:'+result['reason'],now_ms,now_ms)
                     limit_diag=_diag_lim(active,result['closed_ts'],result['reason'])
-                memory.setdefault(f"{slot_key}_unfilled",[]).append({**{k:active[k] for k in ("clean_profile","entry_profile","alfa_rr_plan","alfa_rank_features","sweep_score","delta_ratio","pd_pos","atr_pct","ict_tags","route_name","tp_mode","tp_next_structural_receipt","cat_a_status","v171_quarantine_status") if k in active},**limit_diag,**passive.copy_tag(active),**tape_absence.copy_tag(active),**target10_audit.receipt(active,now_ms),**({"atlas_admission_model":active["atlas_admission_model"]} if "atlas_admission_model" in active else {}),**copy_entry24(active),"signal_id":active.get("signal_id"),"reason":result["reason"],"quality":result["quality"],"ts":result["closed_ts"],**({k:active.get(k) for k in ("symbol","side","family","entry","risk","placed_ts","model_schema","alpha_exit_policy","signal_event_key","v167_route","order_type","v168_tp_band","v168_barrier_class","v1684_policy")} if v167 else {})})
+                memory.setdefault(f"{slot_key}_unfilled",[]).append({**{k:active[k] for k in ("clean_profile","entry_profile","alfa_rr_plan","alfa_rank_features","sweep_score","delta_ratio","pd_pos","atr_pct","ict_tags","route_name","tp_mode","tp_next_structural_receipt","cat_a_status","v171_quarantine_status","hf_long_btc_gate") if k in active},**limit_diag,**passive.copy_tag(active),**tape_absence.copy_tag(active),**target10_audit.receipt(active,now_ms),**({"atlas_admission_model":active["atlas_admission_model"]} if "atlas_admission_model" in active else {}),**copy_entry24(active),"signal_id":active.get("signal_id"),"reason":result["reason"],"quality":result["quality"],"ts":result["closed_ts"],**({k:active.get(k) for k in ("symbol","side","family","entry","risk","placed_ts","model_schema","alpha_exit_policy","signal_event_key","v167_route","order_type","v168_tp_band","v168_barrier_class","v1684_policy")} if v167 else {})})
             else:
                 entry=float(active["entry"]); risk=float(active["risk"]); side=int(active["side"]); exit_price=result["exit"]
                 if active.get("tp1_hit") and active.get("tp1_fill_price") is not None:
@@ -1154,7 +1157,7 @@ def _advance_single_slot(
                 execution_audit={}
                 if active.get("alpha_limit_strict"):
                     execution_audit={"initial_stop":active.get("initial_stop"),**({"tp":active["tp"],"risk":risk,**{k:active[k] for k in ("v168_tp_band","v168_barrier_count","v168_barrier_class","v1684_policy","v1684_predicted_tp","v1684_raw_tp","setup_timeframe","v1685_features","v1686_zone","v1686_target_zone","v1688_projection","target_kind","v167_expected","v171_runner","v171_asset_class","v171_entry","v178_origin","v178_context","v171_locked","v1713_policy","v1713_migrated","v1713_runner_state","v1712_post_target_policy","v1712_adaptive_lock") if k in active}} if active.get("alpha_profile")=="V168_PROFIT_5_7" else {}),**{k:(active.get("sizing") or {}).get(k) for k in ("position_usdt","contracts","contract_size","contract_step","portfolio_reserved_risk_usd")}}
-                history.append({**entry_context.copy_receipts(active),**{k:active[k] for k in ("clean_profile","entry_profile","alfa_rr_plan","alfa_rank_features","sweep_score","delta_ratio","pd_pos","atr_pct","ict_tags","route_name","tp_mode","tp_next_structural_receipt","cat_a_status","v171_quarantine_status") if k in active},**passive.copy_tag(active),**tape_absence.copy_tag(active),"close_origin":result.get("close_origin","BOT"),**{k:result[k] for k in ("manual_request_id","manual_requested_ts","manual_actor") if k in result},**execution_audit,**target10_audit.receipt(active,now_ms),**({"atlas_admission_model":active["atlas_admission_model"]} if "atlas_admission_model" in active else {}),**copy_entry24(active),**{k:active[k] for k in ("alpha_profile","alpha_exit_policy","alpha_limit_strict",*( ("v167_route","v167_expected","placed_ts") if v167 else () )) if k in active},"symbol":active["symbol"],"label":active["label"],"cluster_ua":active["cluster_ua"],
+                history.append({**entry_context.copy_receipts(active),**{k:active[k] for k in ("clean_profile","entry_profile","alfa_rr_plan","alfa_rank_features","sweep_score","delta_ratio","pd_pos","atr_pct","ict_tags","route_name","tp_mode","tp_next_structural_receipt","cat_a_status","v171_quarantine_status","hf_long_btc_gate") if k in active},**passive.copy_tag(active),**tape_absence.copy_tag(active),"close_origin":result.get("close_origin","BOT"),**{k:result[k] for k in ("manual_request_id","manual_requested_ts","manual_actor") if k in result},**execution_audit,**target10_audit.receipt(active,now_ms),**({"atlas_admission_model":active["atlas_admission_model"]} if "atlas_admission_model" in active else {}),**copy_entry24(active),**{k:active[k] for k in ("alpha_profile","alpha_exit_policy","alpha_limit_strict",*( ("v167_route","v167_expected","placed_ts") if v167 else () )) if k in active},"symbol":active["symbol"],"label":active["label"],"cluster_ua":active["cluster_ua"],
                     "side":side,"side_ua":active["side_ua"],"setup":active["setup"],"setup_ua":active.get("setup_ua"),"family":active.get("family"),"regime":active.get("regime"),
                     "trade_id":active.get("trade_id") or active.get("signal_id"),"signal_event_key":active.get("signal_event_key"),"route":active.get("order_type"),"geometry_policy":active.get("geometry_policy"),"model_schema":active.get("model_schema"),
                     "trigger_tf":active.get("trigger_tf"),"trigger_offset":active.get("trigger_offset"),"signal_known_ts":active.get("signal_known_ts"),
@@ -1246,6 +1249,19 @@ def _advance_single_slot(
             def prepare_admission(pick,jit_result,admission_now,prior_sizing,prior_flow):
                 active=None
                 coexist_checked_wall=None
+                # Causal admission veto precedes the final depth/fallback freshness
+                # work; it cannot add a late veto after the native commit.
+                hf_btc_observation=hf_btc_gate.check(pick,admission_now)
+                if hf_btc_observation is not None:
+                    pick['hf_long_btc_gate']=hf_btc_observation
+                    if hf_btc_observation['reason']:
+                        why=hf_btc_observation['reason']
+                        pick.update(status="WATCH",alpha_execution_reason=why)
+                        pick.setdefault("rejection_codes",[]).append(why)
+                        pick["sizing"]=prior_sizing
+                        if prior_flow is None:pick.pop("v176_gate",None)
+                        else:pick["v176_gate"]=prior_flow
+                        return None,None
                 risk = abs(float(pick["entry"]) - float(pick["stop"]))
                 if risk > 0:
                     if admission_observer is not None:
@@ -1485,6 +1501,8 @@ def _advance_single_slot(
                                 elif _hf.adaptive_allowed(pick):active['entry_profile']='ADAPTIVE_BASELINE'
                                 if isinstance(pick.get('ict_tags'),dict):
                                     active['ict_tags']=deepcopy(pick['ict_tags']);active['route_name']=pick.get('v167_route')
+                        if active is not None:
+                            hf_btc_gate.note_created(active,hf_btc_observation)
                         if active is not None and _eval_epoch.KEY in memory:
                             active["alfa_rr_plan"]=_eval_epoch.rr_plan(active)
                 return active,coexist_checked_wall

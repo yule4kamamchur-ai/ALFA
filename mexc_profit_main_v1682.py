@@ -59,7 +59,8 @@ def publish(sc,state,memory):
     for k,g in GROUPS:
         # Pending observer cache is bounded private state, not a public receipt.
         from alfa_entry_context import PENDING_KEY, copy_receipts
-        receipt_keys=(PENDING_KEY,'placement_context','entry_context')
+        from alfa_hf_long_btc_gate import PENDING as HF_BTC_PENDING_KEY
+        receipt_keys=(PENDING_KEY,HF_BTC_PENDING_KEY,'placement_context','entry_context')
         ah=[({**{k:v for k,v in a.items() if k not in receipt_keys},**copy_receipts(a)}
              if any(k in a for k in receipt_keys) else a)
             for a in active if groups.get(a['symbol'])==g]

@@ -209,6 +209,7 @@ jobs:
           # Explicit OFF-by-default isolated admission policy; no lifecycle migration.
           ALFA_CLEAN_ECONOMICS_V2: ${{ vars.ALFA_CLEAN_ECONOMICS_V2 == 'true' }}
           HIGH_FREQ_PAPER: ${{ vars.HIGH_FREQ_PAPER == 'true' }}
+          ALFA_HF_BLOCK_LONG_BTC_DOWN: ${{ vars.ALFA_HF_BLOCK_LONG_BTC_DOWN != 'false' }}
           ALFA_CLEAN_BREAK_RETEST_DEDUP_ENABLED: ${{ vars.ALFA_CLEAN_BREAK_RETEST_DEDUP_ENABLED == 'true' }}
           ALFA_CLEAN_BREAK_RETEST_NONPREF_PAPER_ENABLED: ${{ vars.ALFA_CLEAN_BREAK_RETEST_NONPREF_PAPER_ENABLED == 'true' }}
           ALFA_HF_NEXT_STRUCTURAL_TP_ENABLED: ${{ vars.ALFA_HF_NEXT_STRUCTURAL_TP_ENABLED == 'true' }}
