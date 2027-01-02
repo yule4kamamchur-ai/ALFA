@@ -152,3 +152,42 @@ class HfLongBtcGate(unittest.TestCase):
         with ec.primary_scope(s,allowed=True),gate.pending_scope(a):
             self.assertIsNone(gate.before_fill(a,self.ts));gate.after_advance(a)
         self.assertEqual(a,saved)
+
+    def test_actual_native_slot_records_unfilled_not_trade_and_private_cache_removed(self):
+        import mexc_multi_scanner as sc
+        a=self.pending()
+        s=scan(BASE+59000,label='NEUTRAL')
+        row=dict(symbol=SYMBOL,candles_1m=[dict(t=(BASE+60000)//1000,o=.354,h=.355,l=.352,c=.353)],
+                 quote_valid=False,tick=.0001)
+        b={'cm_active':a,'_v167_slots':['cm']}
+        with ec.primary_scope(s,allowed=True):
+            sc._advance_single_slot('cm','CRYPTO',{'instruments':[row]},b,now_ms=BASE+121000,advance_only=True)
+        self.assertIsNone(b['cm_active'])
+        self.assertFalse(b.get('cm_history'))
+        h=b['cm_unfilled'][0]
+        self.assertEqual((h['reason'],h[gate.KEY]['status']), (gate.LIMIT_REASON,'BLOCK'))
+        self.assertNotIn(gate.PENDING,h)
+        self.assertEqual(b['cm_daily']['trades'],0)
+
+    def test_full_generated_scanner_exchange_requests_unchanged(self):
+        from collections import Counter
+        from threading import Lock
+        import test_alfa_runtime as fixture
+        import alfa_runtime as runtime
+        import mexc_multi_scanner as sc
+        results=[]
+        for mode in ('false','true'):
+            calls=[];lock=Lock()
+            def fetch(url):
+                with lock:calls.append(url)
+                return fixture.fixture(url)
+            with patch.dict(os.environ,{},clear=True),patch('time.time',return_value=self.ts/1000),patch('time.time_ns',return_value=self.ts*1000000),patch('time.monotonic',return_value=1.):
+                runtime._paper_environment()
+                os.environ.update({ec.FLAG:'false',gate.FLAG:mode})
+                state=sc.run_scan(fetcher=fetch,now_ms=self.ts,primary_profit=True,two_phase=True,apply_locks=False)
+                if mode=='true':self.assertIs(ec._SCAN.get()[0],state)
+                else:self.assertIsNone(ec._SCAN.get())
+                with ec.primary_scope(state,allowed=True):pass
+                results.append((Counter(calls),state))
+        self.assertEqual(results[0],results[1])
+        self.assertTrue(results[0][0])

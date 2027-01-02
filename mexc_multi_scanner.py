@@ -1249,6 +1249,19 @@ def _advance_single_slot(
             def prepare_admission(pick,jit_result,admission_now,prior_sizing,prior_flow):
                 active=None
                 coexist_checked_wall=None
+                # Causal admission veto precedes the final depth/fallback freshness
+                # work; it cannot add a late veto after the native commit.
+                hf_btc_observation=hf_btc_gate.check(pick,admission_now)
+                if hf_btc_observation is not None:
+                    pick['hf_long_btc_gate']=hf_btc_observation
+                    if hf_btc_observation['reason']:
+                        why=hf_btc_observation['reason']
+                        pick.update(status="WATCH",alpha_execution_reason=why)
+                        pick.setdefault("rejection_codes",[]).append(why)
+                        pick["sizing"]=prior_sizing
+                        if prior_flow is None:pick.pop("v176_gate",None)
+                        else:pick["v176_gate"]=prior_flow
+                        return None,None
                 risk = abs(float(pick["entry"]) - float(pick["stop"]))
                 if risk > 0:
                     if admission_observer is not None:
@@ -1489,16 +1502,7 @@ def _advance_single_slot(
                                 if isinstance(pick.get('ict_tags'),dict):
                                     active['ict_tags']=deepcopy(pick['ict_tags']);active['route_name']=pick.get('v167_route')
                         if active is not None:
-                            hf_btc_observation=hf_btc_gate.check(pick,admission_now)
-                            if hf_btc_observation is not None:
-                                pick['hf_long_btc_gate']=hf_btc_observation
-                            if hf_btc_observation is not None and hf_btc_observation['reason']:
-                                why=hf_btc_observation['reason']
-                                pick.update(status="WATCH",alpha_execution_reason=why)
-                                pick.setdefault("rejection_codes",[]).append(why)
-                                active=None
-                            else:
-                                hf_btc_gate.note_created(active,hf_btc_observation)
+                            hf_btc_gate.note_created(active,hf_btc_observation)
                         if active is not None and _eval_epoch.KEY in memory:
                             active["alfa_rr_plan"]=_eval_epoch.rr_plan(active)
                 return active,coexist_checked_wall
