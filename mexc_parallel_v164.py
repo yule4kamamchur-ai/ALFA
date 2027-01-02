@@ -111,14 +111,16 @@ def update(sc,root,state,inputs,flow,allow_new=True,legacy_ledger=(),primary_pro
                 import atlas_intraday
                 ordinary = (primary_profit and v168_on and ab_source is None and not manual_requests
                             and opposing_zone is True and jit_depth_fetcher is not None)
-                summary=atlas_intraday.run(v168.update,ordinary,sc,book,state,inputs,transfers,allow_new=v168_on,flow=flow,
-                    passive_diagnostics=ordinary,
-                    **({"manual_requests":manual_requests} if primary_profit and manual_requests else {}),
-                    **({"jit_depth_fetcher":jit_depth_fetcher} if primary_profit and v168_on and ab_source is None and not manual_requests and jit_depth_fetcher is not None else {}),
-                    **({"jit_deals_refresh":True} if ordinary and jit_deals_refresh is True else {}),
-                    **({"opposing_zone":True} if primary_profit and v168_on and ab_source is None and not manual_requests and opposing_zone is True else {}),
-                    **({"two_phase":True} if ordinary and two_phase is True else {}),
-                    **({"depth_fallback":True} if ordinary and depth_fallback is True and two_phase is True else {}))
+                import alfa_entry_context as entry_context
+                with entry_context.primary_scope(state,allowed=primary_profit and ab_source is None and v168._primary_budget_enabled()):
+                    summary=atlas_intraday.run(v168.update,ordinary,sc,book,state,inputs,transfers,allow_new=v168_on,flow=flow,
+                        passive_diagnostics=ordinary,
+                        **({"manual_requests":manual_requests} if primary_profit and manual_requests else {}),
+                        **({"jit_depth_fetcher":jit_depth_fetcher} if primary_profit and v168_on and ab_source is None and not manual_requests and jit_depth_fetcher is not None else {}),
+                        **({"jit_deals_refresh":True} if ordinary and jit_deals_refresh is True else {}),
+                        **({"opposing_zone":True} if primary_profit and v168_on and ab_source is None and not manual_requests and opposing_zone is True else {}),
+                        **({"two_phase":True} if ordinary and two_phase is True else {}),
+                        **({"depth_fallback":True} if ordinary and depth_fallback is True and two_phase is True else {}))
                 if ab_source is not None:
                     try:ab_source_finish(ab_source,prior_primary,summary)
                     except Exception:pass

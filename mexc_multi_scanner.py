@@ -1078,6 +1078,7 @@ def _advance_single_slot(
     """Advance one paper slot, then admit a new candidate within shared budget."""
     import atlas_passive_gates as passive
     import alfa_limit_tape_absence as tape_absence
+    import alfa_entry_context as entry_context
     from atlas_intraday import copy_entry24
     v167=bool(memory.get("_v167_slots"))
     from mexc_profit_v167 import SCHEMAS
@@ -1101,7 +1102,10 @@ def _advance_single_slot(
     closed_this_cycle=False
     if isinstance(active, dict) and active.get("symbol") in by_sym:
         item=by_sym[active["symbol"]]
+        was_pending=active.get("phase")=="PENDING_LIMIT" and active.get("opened_ts") is None
         result=advance(active,item,now_ms,round_price=round_price,legacy_cursor=memory.get("last_run_ts",0))
+        # Passive attribution follows native fill, including a same-scan STOP.
+        entry_context.after_advance(active,was_pending)
         if result is None and manual_request is not None:
             from mexc_manual_v17165 import manual_result
             result=manual_result(active,item,now_ms,manual_request)
@@ -1150,7 +1154,7 @@ def _advance_single_slot(
                 execution_audit={}
                 if active.get("alpha_limit_strict"):
                     execution_audit={"initial_stop":active.get("initial_stop"),**({"tp":active["tp"],"risk":risk,**{k:active[k] for k in ("v168_tp_band","v168_barrier_count","v168_barrier_class","v1684_policy","v1684_predicted_tp","v1684_raw_tp","setup_timeframe","v1685_features","v1686_zone","v1686_target_zone","v1688_projection","target_kind","v167_expected","v171_runner","v171_asset_class","v171_entry","v178_origin","v178_context","v171_locked","v1713_policy","v1713_migrated","v1713_runner_state","v1712_post_target_policy","v1712_adaptive_lock") if k in active}} if active.get("alpha_profile")=="V168_PROFIT_5_7" else {}),**{k:(active.get("sizing") or {}).get(k) for k in ("position_usdt","contracts","contract_size","contract_step","portfolio_reserved_risk_usd")}}
-                history.append({**{k:active[k] for k in ("clean_profile","entry_profile","alfa_rr_plan","alfa_rank_features","sweep_score","delta_ratio","pd_pos","atr_pct","ict_tags","route_name","tp_mode","tp_next_structural_receipt","cat_a_status","v171_quarantine_status") if k in active},**passive.copy_tag(active),**tape_absence.copy_tag(active),"close_origin":result.get("close_origin","BOT"),**{k:result[k] for k in ("manual_request_id","manual_requested_ts","manual_actor") if k in result},**execution_audit,**target10_audit.receipt(active,now_ms),**({"atlas_admission_model":active["atlas_admission_model"]} if "atlas_admission_model" in active else {}),**copy_entry24(active),**{k:active[k] for k in ("alpha_profile","alpha_exit_policy","alpha_limit_strict",*( ("v167_route","v167_expected","placed_ts") if v167 else () )) if k in active},"symbol":active["symbol"],"label":active["label"],"cluster_ua":active["cluster_ua"],
+                history.append({**entry_context.copy_receipts(active),**{k:active[k] for k in ("clean_profile","entry_profile","alfa_rr_plan","alfa_rank_features","sweep_score","delta_ratio","pd_pos","atr_pct","ict_tags","route_name","tp_mode","tp_next_structural_receipt","cat_a_status","v171_quarantine_status") if k in active},**passive.copy_tag(active),**tape_absence.copy_tag(active),"close_origin":result.get("close_origin","BOT"),**{k:result[k] for k in ("manual_request_id","manual_requested_ts","manual_actor") if k in result},**execution_audit,**target10_audit.receipt(active,now_ms),**({"atlas_admission_model":active["atlas_admission_model"]} if "atlas_admission_model" in active else {}),**copy_entry24(active),**{k:active[k] for k in ("alpha_profile","alpha_exit_policy","alpha_limit_strict",*( ("v167_route","v167_expected","placed_ts") if v167 else () )) if k in active},"symbol":active["symbol"],"label":active["label"],"cluster_ua":active["cluster_ua"],
                     "side":side,"side_ua":active["side_ua"],"setup":active["setup"],"setup_ua":active.get("setup_ua"),"family":active.get("family"),"regime":active.get("regime"),
                     "trade_id":active.get("trade_id") or active.get("signal_id"),"signal_event_key":active.get("signal_event_key"),"route":active.get("order_type"),"geometry_policy":active.get("geometry_policy"),"model_schema":active.get("model_schema"),
                     "trigger_tf":active.get("trigger_tf"),"trigger_offset":active.get("trigger_offset"),"signal_known_ts":active.get("signal_known_ts"),
@@ -1564,6 +1568,8 @@ def _advance_single_slot(
                     memory.setdefault("consumed_signals",{})[pick["signal_id"]]=admission_now
                 if pick.get("signal_event_key"):
                     memory.setdefault("consumed_signals",{})[pick["signal_event_key"]]=admission_now
+                # Only actual created orders/positions, never rejected candidates.
+                entry_context.note_created(active)
 
     if closed_this_cycle and not v167:
         for row in state.get("instruments",[]):
@@ -2094,12 +2100,17 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
     import alfa_ict_paper as _ict
     _ict.remember_btc(btc15 if btc_fresh else [],now)
     timings["scan_s"]=round(time.monotonic()-started,3)
-    return {"version":SCANNER_VERSION,"exchange":"MEXC","updated_ts":now,"scan_started_ts":cut,
+    result={"version":SCANNER_VERSION,"exchange":"MEXC","updated_ts":now,"scan_started_ts":cut,
         "updated_kyiv":datetime.fromtimestamp(now/1000,tz=timezone.utc).astimezone(KYIV_TZ).strftime("%d.%m.%Y %H:%M"),
         "health":{"microstructure_schedule":"TWO_PHASE" if phase1 else "DEPTH_LAST" if late_depth else "ORIGINAL","status":"DEGRADED" if errors or any(r.get("status_ua")=="ДАНІ НЕСВІЖІ" or not r.get("candles_1m") for r in results) else "OK","timings":timings,"expected_interval_sec":int(os.getenv("MEXC_SCAN_INTERVAL_SEC","180")),"assets":len(results),"expected_assets":len(scan_specs),"errors":len(errors),"recovered":recovered,"derived":derived,"source":"GITHUB_ACTIONS" if os.getenv("GITHUB_RUN_ID") else "WORKER_OR_LOCAL","run_id":os.getenv("GITHUB_RUN_ID"),"run_attempt":os.getenv("GITHUB_RUN_ATTEMPT"),"api_base":MEXC_BASE,"api_http_statuses":http_statuses,"access_denied":bool(denied),"fanout_skipped":skipped,**trade_flow_report},
         "defaults":{"deposit_usdt":deposit,"risk_pct":risk_pct,"max_leverage":max_leverage},
         "btc_macro":btc_macro,"top_pick":top,"instruments":ranked,"ready_count":sum(r["status"]=="READY" for r in ranked),
         "watch_count":sum(r["status"]=="WATCH" for r in ranked),"errors":errors, **({"_v164_inputs":research_inputs,"_v164_flow":micro} if parallel_on or memory.get(parallel.KEY) else {})}
+    if primary_profit:
+        import alfa_entry_context as entry_context
+        entry_context.remember_scan(result,potential_data,tickers.get("BTC_USDT"),quote_ts,btc_fresh,
+                                    "SMT" in _ict.enhancer_flags())
+    return result
 
 
 def _json_bytes(payload: dict[str, Any]) -> bytes:
