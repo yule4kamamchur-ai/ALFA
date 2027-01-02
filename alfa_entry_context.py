@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from copy import deepcopy
 import os
 import json
+import alfa_entry_clock_telemetry as entry_clocks
 
 FLAG = 'ALFA_ENTRY_CONTEXT_TELEMETRY_ENABLED'
 VERSION = 'ALFA_ENTRY_CONTEXT_V1'
@@ -127,7 +128,7 @@ def _smt(row,alt15,btc15,asof,on):
     except Exception:return _observation('smt',asof,reason='OBSERVER_ERROR')
 
 
-def remember_scan(state, data, btc_ticker, asof, btc_fresh, smt_enabled):
+def remember_scan(state, data, btc_ticker, asof, btc_fresh, smt_enabled, *, clock_capture=None):
     """Bind the exact existing scan object to the data retrieval clock.
 
     All candle GETs precede the ticker batch in run_scan. asof is that batch's
@@ -147,7 +148,9 @@ def remember_scan(state, data, btc_ticker, asof, btc_fresh, smt_enabled):
             out[sym]=dict(symbol=sym,asof_ms=asof,fields={
                 'btc_macro':deepcopy(macro),'relative_alpha':_relative(row,alt,b15,asof),
                 'smt':_smt(row,alt,b15,asof,smt_enabled)})
+            if clock_capture is not None:entry_clocks.observe(clock_capture,'smt',sym)
         _SCAN.set((state,out))
+        if clock_capture is not None:entry_clocks.observe(clock_capture,'snapshot',state,data,btc_ticker,asof,out)
     except Exception:
         # Do not fail the scanner; native admission can record UNKNOWN.
         _SCAN.set((state,{}))
@@ -160,7 +163,8 @@ def primary_scope(state, *, allowed):
     snapshots=(cached[1] if cached is not None and cached[0] is state else {})
     token=_SCOPE.set(snapshots if allowed is True and _capture_enabled() else None)
     try:
-        yield
+        with entry_clocks.primary_scope(state,allowed):
+            yield
     finally:
         _SCOPE.reset(token)
         _SCAN.set(None)
@@ -290,6 +294,7 @@ def note_created(a):
             _remember_pending(a)
         elif a.get('phase')=='OPEN' and a.get('order_type')=='MARKET' and a.get('opened_ts')==a['placed_ts']:
             _save(a,'entry_context','FILL',a['opened_ts'])
+        entry_clocks.note_created(a,_clock(a,'FILL',a.get('opened_ts')))
     except Exception:return
 
 
@@ -306,6 +311,7 @@ def after_advance(a,was_pending):
             a.pop(PENDING_KEY,None)
         elif a.get('phase')=='PENDING_LIMIT' and a.get('opened_ts') is None:
             _remember_pending(a)
+        entry_clocks.after_advance(a,was_pending,_clock(a,'FILL',a.get('opened_ts')))
     except Exception:return
 
 
@@ -326,5 +332,5 @@ def copy_receipts(a):
             json.dumps(r,allow_nan=False)
             out[key]=deepcopy(r)
         except Exception:continue
+    out.update(entry_clocks.copy_receipt(a))
     return out
-
