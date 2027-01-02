@@ -60,7 +60,8 @@ def publish(sc,state,memory):
         # Pending observer cache is bounded private state, not a public receipt.
         from alfa_entry_context import PENDING_KEY, copy_receipts
         from alfa_hf_long_btc_gate import PENDING as HF_BTC_PENDING_KEY
-        receipt_keys=(PENDING_KEY,HF_BTC_PENDING_KEY,'placement_context','entry_context')
+        from alfa_entry_clock_telemetry import PENDING as CLOCK_PENDING, KEY as CLOCK_KEY
+        receipt_keys=(PENDING_KEY,HF_BTC_PENDING_KEY,CLOCK_PENDING,CLOCK_KEY,'placement_context','entry_context')
         ah=[({**{k:v for k,v in a.items() if k not in receipt_keys},**copy_receipts(a)}
              if any(k in a for k in receipt_keys) else a)
             for a in active if groups.get(a['symbol'])==g]
@@ -86,7 +87,7 @@ def publish(sc,state,memory):
     state['portfolio']={**cap,'allocation_mode':state['main_policy'].get('allocation_mode'),'collateral_slots':state['main_policy'].get('collateral_slots'),'risk_policy':'V168_TWO_RISK_SLOTS','allocation':'TWO_UNPROTECTED_ASSETS','used_risk_usd':summary.get('reserved_usdt') if valid else None,'used_notional_usd':summary.get('reserved_notional_usdt') if valid else None,'margin_used_usdt':summary.get('margin_used_usdt') if valid else None,'open_count':len(active),'free_slots':summary.get('free_slots',0) if valid else 0,'protected_count':summary.get('protected_count',0) if valid else 0,'unprotected_count':summary.get('unprotected_count',len(active)) if valid else len(active),'free_margin_usdt':summary.get('free_margin_usdt') if valid else None,'status':('OVER_CAP' if summary.get('over_cap') else 'OK') if valid else 'ERROR'}
     for row in state['instruments']:
         sym=row['symbol']; a=by_sym.get(sym); d=diag.get(sym,{})
-        for key in ('placement_context','entry_context'):row.pop(key,None)
+        for key in ('placement_context','entry_context','entry_clock_telemetry'):row.pop(key,None)
         # Strip old trade/idea fields and never expose a legacy READY or position.
         row.update(main_profile=PROFILE,status='WATCH',status_ua='СПОСТЕРІГАЄМО',side=0,side_ua='—',setup=None,setup_ua=None,family=None,entry=None,stop=None,tp=None,rr=None,sizing=None,order_type=None,phase=None,signal_id=None,signal_event_key=None,opened_ts=None,stop_effective_ts=None,be_trigger=None,be_armed=False,tp1=None,tp1_enabled=False,tp1_hit=False,stale_tightened=False,action_alert=None,time_stop_countdown_min=None,research_variant=None,geometry_reason=None,min_rr=None,cluster_locked=False,rejection_codes=[],candidate_count=d.get('candidates',0),reason_ua='Очікуємо структурну можливість',score=0)
         for f in ('profit_lock_trigger_price','profit_lock_peak_r','profit_lock_trigger_r','grandfathered_5_7'):row.pop(f,None)

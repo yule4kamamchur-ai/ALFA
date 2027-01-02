@@ -33,6 +33,7 @@ from mexc_direction import (context as direction_context, relative_strength, det
 from mexc_geometry import geometry, POLICY
 from threading import Lock
 import alfa_market_receipt_provenance as market_receipts
+import alfa_entry_clock_telemetry as entry_clocks
 import hashlib
 import json
 import math
@@ -254,9 +255,10 @@ def _http_json(url: str, timeout: float = 7.0) -> dict[str, Any]:
         return payload
 
 
-def fetch_all_tickers(fetcher=_http_json, *, provenance=None) -> dict[str, dict[str, Any]]:
+def fetch_all_tickers(fetcher=_http_json, *, provenance=None, clock_capture=None) -> dict[str, dict[str, Any]]:
     url = f"{MEXC_BASE}/api/v1/contract/ticker"
     payload = fetcher(url)
+    clock_received = entry_clocks.stamp(clock_capture)
     receive = market_receipts.quote_stamp(provenance)
     rows = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(rows, list):
@@ -270,6 +272,7 @@ def fetch_all_tickers(fetcher=_http_json, *, provenance=None) -> dict[str, dict[
         if isinstance(sym, str) and sym:
             out[sym] = row
     market_receipts.quote_batch(provenance,url,payload,out,receive,market_receipts.quote_stamp(provenance))
+    if clock_capture is not None:entry_clocks.observe(clock_capture,'tickers',out,clock_received)
     return out
 
 
@@ -371,14 +374,16 @@ def parse_mexc_klines(payload: dict[str, Any], step_sec: int, now_ms: int) -> li
     return sorted({b.ts:b for b in bars}.values(), key=lambda b: b.ts)
 
 
-def fetch_klines(symbol: str, interval: str, bars_needed: int, now_ms: int, fetcher=_http_json, *, provenance=None) -> list[Bar]:
+def fetch_klines(symbol: str, interval: str, bars_needed: int, now_ms: int, fetcher=_http_json, *, provenance=None, clock_capture=None) -> list[Bar]:
     step = TF_SECONDS[interval]
     end_sec = now_ms // 1000
     start_sec = end_sec - (bars_needed + 10) * step
     url = f"{MEXC_BASE}/api/v1/contract/kline/{urllib.parse.quote(symbol)}?interval={interval}&start={start_sec}&end={end_sec}"
     payload = fetcher(url)
+    clock_received = entry_clocks.stamp(clock_capture)
     receive = market_receipts.stamp(provenance)
     rows = parse_mexc_klines(payload, step, now_ms)
+    if clock_capture is not None:entry_clocks.observe(clock_capture,'bars',symbol,interval,rows,clock_received,entry_clocks.stamp(clock_capture))
     known = market_receipts.stamp(provenance)
     market_receipts.batch(provenance,symbol,interval,url,now_ms,payload,rows,receive,known)
     return rows
@@ -1801,7 +1806,7 @@ def send_telegram_message(text: str, token: str, chat_id: str) -> bool:
         return False
 
 
-def refresh_boundary_rows(data, counts, cut, sync_cut, fetcher, denied, on_error, *, provenance=None):
+def refresh_boundary_rows(data, counts, cut, sync_cut, fetcher, denied, on_error, *, provenance=None, clock_capture=None):
     """Bounded close-boundary catch-up before quoting. Preserve older observed bars.
     Failed refresh leaves the original timestamp, so downstream freshness guards
     refuse rather than silently pretending that the missing candle was received.
@@ -1809,6 +1814,7 @@ def refresh_boundary_rows(data, counts, cut, sync_cut, fetcher, denied, on_error
     if sync_cut//60000<=cut//60000:return []
     refreshed=[]
     provenance_args={'provenance':provenance} if provenance is not None else {}
+    if clock_capture is not None:provenance_args['clock_capture']=clock_capture
     with ThreadPoolExecutor(max_workers=8) as pool:
         tasks={pool.submit(fetch_klines,sym,tf,min(count,max(5,(sync_cut-cut)//(TF_SECONDS[tf]*1000)+3)),sync_cut,fetcher,**provenance_args):(sym,tf) for (sym,tf),count in counts.items() if (sym,tf) not in denied and data.get((sym,tf)) and sync_cut//(TF_SECONDS[tf]*1000)>cut//(TF_SECONDS[tf]*1000)}
         for future in as_completed(tasks):
@@ -1830,7 +1836,9 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
     """Bounded parallel data collection, independent failures, quote fetched last."""
     started=time.monotonic(); cut=now_ms if now_ms is not None else int(time.time()*1000)
     provenance=market_receipts.current()
+    clock_capture=entry_clocks.new_capture(primary_profit)
     provenance_args={'provenance':provenance} if provenance is not None else {}
+    if clock_capture is not None:provenance_args['clock_capture']=clock_capture
     memory=memory or {}; errors=[]; data={}; ticks={}; contract_specs={}; liquidation_specs={}; timings={}
     active_symbols={a["symbol"]:a for a in (memory.get("oil_active"),memory.get("cm_active"),memory.get("metal_active")) if a}
     import mexc_parallel_v164 as parallel
@@ -1994,6 +2002,7 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
     btc_macro=analyze_btc_macro(btc15,btc1,btc_price)
     btc_fresh="BTC_USDT" not in invalid_tickers and all(rows and 0<=quote_ts-rows[-1].ts-step<=step*2 for rows,step in ((btc15,900000),(btc1,3600000)))
     if not btc_fresh: btc_macro.update(side=0,state="UNKNOWN",label_ua="Дані BTC недоступні")
+    if clock_capture is not None:entry_clocks.observe(clock_capture,'macro')
     potential_data=data
     market_receipts.selected(provenance,potential_data)
     legacy_counts={"Min5":130,"Min15":110,"Min60":145,"Hour4":35}
@@ -2072,6 +2081,7 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
     except Exception:
         pass
     assign_cross_sectional_alpha(results,btc_macro=btc_macro)
+    if clock_capture is not None:entry_clocks.observe(clock_capture,'rank')
     import mexc_paired_entry_v178 as paired
     if paired.enabled() and btc_fresh:
         for row in results:
@@ -2127,7 +2137,7 @@ def run_scan(*, fetcher=_http_json, now_ms: int | None=None, deposit=100., risk_
     if primary_profit:
         import alfa_entry_context as entry_context
         entry_context.remember_scan(result,potential_data,tickers.get("BTC_USDT"),quote_ts,btc_fresh,
-                                    "SMT" in _ict.enhancer_flags())
+                                    "SMT" in _ict.enhancer_flags(),**({"clock_capture":clock_capture} if clock_capture is not None else {}))
     return result
 
 
